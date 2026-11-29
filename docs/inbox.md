@@ -72,6 +72,14 @@ Example, Why it matters, Options with the Default marked. The orchestrator turns
   - Asked by the Task 30 workers (slot 3 built it, slot 1 read job 311), 2026-11-23.
   - Card sent 2026-11-23 (orchestrator; the five gains and the four paired differences checked against `runs/early/one-40000-seed30.txt`).
 
+- **The `oracle` self-play network gained from hour 24 to 48 and then stopped gaining by hour 72. Should the app keep hour 72, hour 48 or hour 24?**
+  - What it is: Tasks 34 and 35 trained Task 29's `oracle` run on from hour 24 to hour 72 (`runs\luckless48`, same settings and engine). I checked a copy every 4 hours: against three strict `stage` on 20,000 deals, and head to head (networks only, 2v2, seats rotated, 7,500 walls) against the copy before it and against hour 24. The hour-72 end network plus three `stage` on 40,000 deals scores **+1.99 ± 0.27** points a hand. Hour 24, the network the app has now, scored +1.21 ± 0.27 on the same deals. Hours 24 to 72 rise by +0.012 a hand per hour (range +0.005 to +0.019). From hour 48 on the change is +0.004 (range −0.014 to +0.023), which is flat. Report: `docs/study-results/self-play-network.md`, "Results (slot 1, 2026-11-30): hours 28 to 72".
+  - Example: against hour 24 head to head, hour 48 scores +0.35 ± 0.26 a hand, hour 56 +0.82 ± 0.27 and hour 72 +0.52 ± 0.27. Against three `stage` on 20,000 deals: hour 48 +1.64, hour 56 +1.97, hour 72 +1.90 (each ± 0.39). Deal-in fell from 16.7 % (hour 24) to 15.6 % (hour 72), and the win rate stayed near 24.8 %.
+  - Why it matters: the game server's network is still hour 24, and hours 48 and 72 both beat it clearly. Between 48 and 72 these tests see no difference. Hour 72 is the only copy with a 40,000-deal check (hour 48's was dropped when training went on). Another 24 h of training would likely add little at this setting. No default changed and no network is in the app.
+  - Options: (a) put hour 72 (`runs\luckless48\final.mjnn`) in the app; (b) put hour 48 in the app; (c) keep hour 24; (d) (a), and stop training this setting.
+  - Default: (d): hour 72 has the best measured figure and the largest check, and the curve is flat.
+  - Asked by the Task 34 worker (slot 1), 2026-11-30; figures from `runs\luckless48\final\vs-stage-40000.txt`, `hourly-match\` and `h2h\` in the workers clone.
+
 ## Answered
 
 - **The 24-hour self-play network beats the three-stage bot by +1.21 ± 0.27 points a hand over 40,000 deals. Stop and take it, train it another 24 hours, or try the paired setting?**

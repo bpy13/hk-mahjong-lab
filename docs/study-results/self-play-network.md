@@ -493,6 +493,67 @@ Setup (slot 1):
 - Cost: about 24.3 GPU h and 22.5 CPU h (copy jobs about 2.2 h for hour 28, 4 h for each other,
   final 0.3 h); local only, no paid API calls.
 
-Results: RESULT-PLACEHOLDER-T34 (the table: hour, vs three `stage` (20,000 deals), vs the copy 4
-hours before, vs hour 24; the end network vs three `stage` over 40,000 deals; verdict: still
-rising / flat).
+### Results (slot 1, 2026-11-30): hours 28 to 72
+
+The run went past 48 h on Brian's word (Task 35, 2026-11-29: "train mahjong more then, beyond 48
+hour"). The training jobs were 374, then 417 (it crashed out of memory at hour 39.8), then 431
+from the hour-39 checkpoint (Task 34m), then 448 from hour 48 to 72.01 (Task 35, iteration 3,526,
+14.45 M hands). All of them used the same settings, the same frozen engine and the same folder, and
+the hourly rows have no gap. The hour-60 check job (455) failed and ran again as 490. Every check
+job ended with exit 0. The outputs are in `runs\luckless48\hourly-match`, `h2h` and `final` of
+checkout `hk-mahjong-lab-workers`.
+
+Each copy, in points a hand with the 95 % range. **vs three `stage`**: the copy plus three strict
+`stage` on Task 29's 20,000 deals (seed 2), the same deals as Task 29's column, so the rows compare
+directly. **vs previous** and **vs hour 24**: networks only, two of each, both seatings rotated, on
+the same 7,500 walls (seed 4). The figure is the copy's own score a hand, so the gap between the
+two networks is twice that.
+
+| hour | vs three `stage` | win | deal-in | vs previous (4 h before) | vs hour 24 |
+|---|---|---|---|---|---|
+| start | −0.40 ± 0.39 | 23.6 % | 18.6 % | | |
+| 4 | +0.67 ± 0.40 | 24.5 % | 17.9 % | | |
+| 8 | +0.77 ± 0.40 | 24.4 % | 17.6 % | | |
+| 12 | +0.47 ± 0.39 | 24.5 % | 17.7 % | | |
+| 16 | +0.82 ± 0.40 | 24.6 % | 17.4 % | | |
+| 20 | +1.00 ± 0.39 | 24.6 % | 16.9 % | | |
+| 24 | +1.19 ± 0.39 | 24.8 % | 16.7 % | | |
+| 28 | +1.43 ± 0.39 | 24.9 % | 16.5 % | +0.13 ± 0.26 (same as vs hour 24) | +0.13 ± 0.26 |
+| 32 | +1.20 ± 0.39 | 24.8 % | 16.6 % | +0.12 ± 0.27 | +0.20 ± 0.27 |
+| 36 | +1.36 ± 0.39 | 24.9 % | 16.2 % | +0.16 ± 0.27 | +0.09 ± 0.26 |
+| 40 | +1.53 ± 0.39 | 25.0 % | 16.4 % | +0.15 ± 0.27 | +0.39 ± 0.27 |
+| 44 | +1.51 ± 0.39 | 24.9 % | 16.2 % | −0.14 ± 0.26 | +0.22 ± 0.27 |
+| 48 | +1.64 ± 0.39 | 24.7 % | 16.1 % | +0.05 ± 0.26 | +0.35 ± 0.26 |
+| 52 | +1.59 ± 0.39 | 24.7 % | 15.9 % | +0.24 ± 0.25 | +0.52 ± 0.27 |
+| 56 | +1.97 ± 0.39 | 24.8 % | 15.7 % | +0.10 ± 0.26 | +0.82 ± 0.27 |
+| 60 | +1.72 ± 0.39 | 24.6 % | 15.4 % | −0.23 ± 0.26 | +0.58 ± 0.27 |
+| 64 | +1.56 ± 0.39 | 24.9 % | 16.1 % | −0.12 ± 0.27 | +0.32 ± 0.27 |
+| 68 | +1.65 ± 0.38 | 24.6 % | 15.4 % | +0.18 ± 0.25 | +0.70 ± 0.27 |
+| 72 | +1.90 ± 0.39 | 24.9 % | 15.6 % | −0.08 ± 0.26 | +0.52 ± 0.27 |
+
+Hours 0 to 24 are Task 29's run. The hour-24 copy is the network now on the game server.
+
+The end network is hour 72 (`runs\luckless48\final.mjnn`, cpu job 452). It plus three strict
+`stage` on Task 29's 40,000 deals (seed 1) scores **+1.99 ± 0.27** points a hand, win 25.1 %
+against 23.2–23.4 %, deal-in 15.6 % against 18.9–19.1 %. Hour 24 scored +1.21 ± 0.27 on the same
+deals. Hour 48 never had a 40,000-deal check: the end check of the 48-hour run was dropped when
+Task 35 trained on, so the only figures for hour 48 are the 20,000-deal row and the head to head
+rows above.
+
+Verdict: **still rising over hours 24 to 72, flat from hour 48 on.** These are least-squares
+slopes, each copy taken as independent with its ± range, so the ranges are conservative:
+- vs three `stage`, hours 24 to 72: +0.012 a hand per hour (95 % range +0.005 to +0.019), about
+  half of Task 29's +0.026 for hours 0 to 24.
+- vs three `stage`, hours 48 to 72: +0.004 per hour (range −0.014 to +0.023), so no gain can be
+  measured.
+- vs hour 24, hours 28 to 72: +0.012 per hour (range +0.006 to +0.017). From hour 48 on: +0.003
+  (range −0.010 to +0.016).
+- The 4-hour steps after hour 52 alternate in sign (−0.23, −0.12, +0.18, −0.08): at this size the
+  copies are noise around one level.
+- Deal-in kept falling slowly (16.7 % at hour 24, 16.1 % at 48, 15.4–15.6 % at hours 60–72) while
+  the win rate stayed near 24.8 %.
+
+The second 24 hours bought a clear gain: hour 48 beats hour 24 by +0.35 ± 0.26 a hand, and the
+hour-52 to hour-72 copies all beat hour 24. The third 24 hours bought no gain that these tests can
+see. Nothing is a default and no network went into the app. Which network the app keeps is
+Brian's question in `docs/inbox.md`.
