@@ -170,15 +170,15 @@ impl Analysis {
 
 /// One rollout's result for the acting player.
 #[derive(Clone, Copy, Default)]
-struct Sample {
-    points: f64,
-    win: bool,
-    deal_in: bool,
-    draw: bool,
+pub(crate) struct Sample {
+    pub(crate) points: f64,
+    pub(crate) win: bool,
+    pub(crate) deal_in: bool,
+    pub(crate) draw: bool,
 }
 
 impl Sample {
-    fn of(state: &State, seat: usize) -> Sample {
+    pub(crate) fn of(state: &State, seat: usize) -> Sample {
         let r = state.result().expect("finished");
         Sample {
             points: r.deltas[seat] as f64,
@@ -257,7 +257,7 @@ impl LeafValue {
     }
 
     /// Plays `state` with `rollout` to the leaf and scores it for `seat`.
-    fn play<P: Policy<State>, R: rand::Rng + ?Sized>(
+    pub(crate) fn play<P: Policy<State>, R: rand::Rng + ?Sized>(
         &self,
         state: &mut State,
         rollout: &P,
@@ -594,7 +594,7 @@ pub fn pimc_with_leaf<P: Policy<State>>(
 }
 
 /// Mean and standard error of the mean.
-fn mean_se(xs: &[f64]) -> (f64, f64) {
+pub(crate) fn mean_se(xs: &[f64]) -> (f64, f64) {
     let n = xs.len().max(1) as f64;
     let mean = xs.iter().sum::<f64>() / n;
     let var = xs.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (n - 1.0).max(1.0);
@@ -623,7 +623,7 @@ pub fn clipped_weights(log_weights: &[f64]) -> Vec<f64> {
 
 /// Weighted mean and its standard error, using the effective sample size
 /// `(Σw)² / Σw²` (equal weights give [`mean_se`]).
-fn weighted_mean_se(xs: &[f64], w: &[f64]) -> (f64, f64) {
+pub(crate) fn weighted_mean_se(xs: &[f64], w: &[f64]) -> (f64, f64) {
     let total: f64 = w.iter().sum();
     if xs.is_empty() || total <= 0.0 {
         return mean_se(xs);

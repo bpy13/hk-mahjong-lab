@@ -40,7 +40,19 @@ fn main() {
             s.apply(a);
         }
     }
-    println!("{path}: {} parameters, input {} floats", net.parameters(), net.input_len());
-    println!("encode  median {:.0} us, p95 {:.0} us", pct(&mut enc.clone(), 0.5), pct(&mut enc, 0.95));
-    println!("forward median {:.0} us, p95 {:.0} us (1,000 decisions)", pct(&mut fwd.clone(), 0.5), pct(&mut fwd, 0.95));
+    println!(
+        "{path}: {} parameters, input {} floats",
+        net.parameters(),
+        net.input_len()
+    );
+    println!(
+        "encode  median {:.0} us, p95 {:.0} us",
+        pct(&mut enc.clone(), 0.5),
+        pct(&mut enc, 0.95)
+    );
+    println!(
+        "forward median {:.0} us, p95 {:.0} us (1,000 decisions)",
+        pct(&mut fwd.clone(), 0.5),
+        pct(&mut fwd, 0.95)
+    );
 }

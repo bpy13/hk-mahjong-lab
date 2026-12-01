@@ -211,3 +211,19 @@ class HkVecEnv:
         """Per finished game: ``env``, ``seed``, ``min_faan``, ``deltas``, ``learner``,
         ``wins`` [(seat, target_class, faan, pattern_bits)], and in paired mode
         ``paired``, ``baseline_deltas``, ``baseline_wins``."""
+
+class NetSearcher:
+    """The network plus search with every option scored (plan 2026-11-16 Task 38), built
+    once from a ``netsearch:`` spec (``docs/solver.md`` §4, "Every option scored")."""
+
+    def __init__(self, spec: str) -> None: ...
+    def analyse(
+        self, state: HkState, forced: list[int] | None = None, seed: int | None = None
+    ) -> dict[str, Any]:
+        """The network's top moves plus every action code in ``forced``: ``seat``,
+        ``samples``, ``elapsed_ms``, ``network``, ``choice`` and ``options`` (best mean
+        first; ``action``, ``text``, ``net_rank``, ``prior``, ``forced``, ``n``, ``mean``,
+        ``se``, ``win_rate``, ``deal_in_rate``, ``draw_rate``, ``to_best``, ``to_best_se``,
+        ``to_net``, ``to_net_se``)."""
+    def score_all(self, state: HkState, seed: int | None = None) -> dict[str, Any]:
+        """``analyse`` with every legal move forced."""

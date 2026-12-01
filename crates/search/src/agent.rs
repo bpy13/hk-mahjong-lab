@@ -41,11 +41,18 @@
 //!   after 6 discards and scores it with the network's value head
 //!   ([`crate::pimc::LeafValue`]; needs an MJNN v3 network; `leaf=rollout`, the
 //!   default, plays to the end).
+//! * `netsearch:path=x.mjnn,candidates=3,samples=64,rollout=fast,leaf=value,depth=8,
+//!   belief=models/belief-order.mjnn,threads=1,seed=0,ms=500,z=2`: the same search
+//!   with one settings struct, forced-in moves and every option scored
+//!   ([`crate::netsearch`]); `weights=`, `draws=` and `tilt=` as for `pimc`;
+//!   `threads=1` never touches rayon, `threads=0` (the default) uses its pool.
+//!   As an agent its search seed is drawn from the game's generator.
 
 use crate::belief::BeliefModel;
 use crate::bots::{Bot, Fast, Value};
 use crate::ev::{load_belief, Belief, EvBot, EvConfig, HeuristicBelief};
 use crate::net::{top_actions, Mlp, NetPolicy};
+use crate::netsearch::{NetSearch, RolloutKind, SearchSettings};
 use crate::pimc::{pimc, pimc_anchored, pimc_sampled, pimc_with_leaf, Analysis, PimcConfig};
 use crate::pimc::{LeafValue, Rollout};
 pub use crate::tournament::{duplicate, AgentResult, TournamentResult};
@@ -87,6 +94,8 @@ pub enum Agent {
         /// `leaf=value`: rollouts stop at the leaf and take the value head.
         leaf: Option<LeafValue>,
     },
+    /// `netsearch:...` ([`crate::netsearch`]).
+    NetSearch(NetSearch),
 }
 
 /// Default `depth=` for `netpimc:...,leaf=value` (plan Task 16).
@@ -354,6 +363,53 @@ impl Agent {
                     leaf,
                 })
             }
+            "netsearch" => {
+                let d = SearchSettings::default();
+                let mut c = PimcSpec::new(d.samples, d.candidates);
+                c.config.z = d.z;
+                let mut path = None;
+                let mut rollout = RolloutKind::Fast;
+                let mut leaf_value = false;
+                let mut depth: Option<usize> = None;
+                let mut threads = d.threads;
+                options(opts, |k, v| {
+                    if c.option(k, v)? {
+                        return Ok(());
+                    }
+                    let num = || {
+                        v.parse::<usize>()
+                            .map_err(|_| format!("bad number {v:?} for {k}"))
+                    };
+                    match (k, v) {
+                        ("path", _) => path = Some(v.to_string()),
+                        ("rollout", "net") => rollout = RolloutKind::Net,
+                        ("rollout", "fast") => rollout = RolloutKind::Fast,
+                        ("leaf", "value") => leaf_value = true,
+                        ("leaf", "rollout" | "full") => leaf_value = false,
+                        ("depth", _) => depth = Some(num()?),
+                        ("threads", _) => threads = num()?,
+                        _ => return Err(format!("unknown netsearch option {k}={v}")),
+                    }
+                    Ok(())
+                })?;
+                if depth.is_some() && !leaf_value {
+                    return Err("depth= needs leaf=value".to_string());
+                }
+                let (config, belief) = c.finish()?;
+                let net = load_net(path)?;
+                let settings = SearchSettings {
+                    candidates: config.candidates,
+                    samples: config.samples,
+                    rollout,
+                    leaf_depth: leaf_value.then(|| depth.unwrap_or(DEFAULT_LEAF_DEPTH)),
+                    belief,
+                    threads,
+                    seed: config.seed,
+                    time_limit: config.time_limit,
+                    z: config.z,
+                };
+                Ok(Agent::NetSearch(NetSearch::new(net.0, settings)?))
+            }
             "ev" => {
                 let mut config = EvConfig::default();
                 let mut belief: Option<String> = None;
@@ -506,6 +562,16 @@ impl Agent {
                 };
                 Some((a, config.z))
             }
+            Agent::NetSearch(s) => {
+                if legal
+                    .iter()
+                    .any(|a| matches!(a, Action::Win | Action::SelfDrawnWin))
+                {
+                    return None;
+                }
+                let a = s.with_seed(rng.gen()).analyse(state, &[]);
+                Some((a.to_analysis(), s.settings().z))
+            }
         }
     }
 }
@@ -518,6 +584,7 @@ impl Policy<State> for Agent {
         match self {
             Agent::Bot(b) => b.choose(state, legal, rng),
             Agent::Net(n) => n.choose(state, legal, rng),
+            Agent::NetSearch(s) => s.choose_with_seed(state, legal, rng.gen()),
             Agent::NetPimc { .. } => {
                 if let Some(&w) = legal
                     .iter()
@@ -565,6 +632,63 @@ mod tests {
             }
         }
         assert!(Agent::parse(&format!("pimc:belief={model},weights=2")).is_err());
+    }
+
+    #[test]
+    fn netsearch_options_fill_the_settings_struct() {
+        use mahjong_hk::RuleSet;
+        use rand::SeedableRng;
+        use rand_chacha::ChaCha8Rng;
+        let path = std::env::temp_dir().join(format!("netsearch-{}.mjnn", std::process::id()));
+        std::fs::write(&path, crate::netsearch::test_net_bytes(true)).unwrap();
+        let p = path.display();
+        let spec = format!(
+            "netsearch:path={p},candidates=2,samples=5,rollout=net,leaf=value,depth=7,threads=1,seed=9,ms=250,z=1.5"
+        );
+        match Agent::parse(&spec) {
+            Ok(Agent::NetSearch(s)) => {
+                let c = s.settings();
+                assert_eq!((c.candidates, c.samples, c.threads, c.seed), (2, 5, 1, 9));
+                assert_eq!(c.rollout, RolloutKind::Net);
+                assert_eq!(c.leaf_depth, Some(7));
+                assert_eq!(c.time_limit, Some(Duration::from_millis(250)));
+                assert_eq!(c.z, 1.5);
+                assert!(!c.belief.weighted());
+            }
+            other => panic!("{spec}: {other:?}"),
+        }
+        match Agent::parse(&format!("netsearch:path={p}")) {
+            Ok(Agent::NetSearch(s)) => {
+                let (c, d) = (s.settings(), SearchSettings::default());
+                assert_eq!(
+                    (c.candidates, c.samples, c.z),
+                    (d.candidates, d.samples, d.z)
+                );
+                assert_eq!((c.leaf_depth, c.threads), (None, 0));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(Agent::parse(&format!("netsearch:path={p},depth=4")).is_err());
+        assert!(Agent::parse(&format!("netsearch:path={p},rollout=ev")).is_err());
+        assert!(Agent::parse("netsearch:samples=4").is_err());
+        // As an agent: search() and choose() agree on the move.
+        let agent = Agent::parse(&format!("netsearch:path={p},samples=6,threads=1")).unwrap();
+        let mut rng = ChaCha8Rng::seed_from_u64(4);
+        let mut s = State::new_deal(RuleSet::default(), &mut rng);
+        let mut searched = 0;
+        while !s.is_terminal() && searched < 6 {
+            let legal = s.legal_actions_vec();
+            let a = agent.choose(&s, &legal, &mut ChaCha8Rng::seed_from_u64(1));
+            if let Some((an, z)) = agent.search(&s, &legal, &mut ChaCha8Rng::seed_from_u64(1)) {
+                if legal.len() > 1 {
+                    assert_eq!(an.choose(z), a);
+                    searched += 1;
+                }
+            }
+            s.apply(a);
+        }
+        let _ = std::fs::remove_file(&path);
+        assert!(searched > 0);
     }
 
     #[test]

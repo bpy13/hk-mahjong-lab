@@ -239,6 +239,43 @@ tests in `crates/search/tests/cnn_io.rs` check that a leaf deeper than the hand 
 the full-rollout numbers bit for bit, and that the leaf search gives the same answer on
 one thread as on the pool.
 
+### Every option scored (plan 2026-11-16 Task 38)
+
+Spec `netsearch:path=runs/luckless48/final.mjnn,candidates=3,samples=64,rollout=fast[,leaf=value,depth=8][,belief=models/belief-order.mjnn,weights=1][,threads=1][,seed=0][,ms=500][,z=2]`
+(defaults: `k 3, n 64, fast, full`, `threads=0`, `z=2`; Rust `crates/search/src/netsearch.rs`,
+Python `mahjong._core.NetSearcher(spec)`). The same search as `netpimc` (the network's top
+`candidates` moves, its first choice as the baseline, the same samplers, rollouts and value
+leaf), built for grading:
+
+* **One settings struct**, `SearchSettings`: `candidates`, `samples`, `rollout` (`Fast` /
+  `Net`), `leaf_depth` (`None` = play to the end), `belief` (the world sampler), `threads`,
+  `seed`, `time_limit`, `z`.
+* **Forced-in moves.** `NetSearch::analyse(state, forced)` also scores every move in `forced`,
+  however low the network ranks it (the move a player made, when grading it);
+  `score_move(state, a)` scores one move, `score_all(state)` every legal move.
+* **Root-fixed scoring.** Determinization `i` is drawn from (`seed`, `i`) and the rollout after
+  move `a` in it from (`seed`, `i`, `a`'s code), so a move's numbers do not depend on which other
+  moves are scored: a move scored alone gets exactly the numbers it gets inside `score_all` with
+  the same seed and sample count. Every option carries `mean`, `se`, win / deal-in / draw rates,
+  the paired difference to the best option (`to_best`, `to_best_se`; the best's is exactly 0) and
+  to the network's move (`to_net`, `to_net_se`), the network's rank and its softmax prior.
+  `netpimc` keeps one generator per sample shared by its candidates, so its numbers for a move
+  depend on the other candidates; it is unchanged.
+* **Threads.** `threads=1` runs on the calling thread and never touches rayon; `threads=0` uses
+  rayon's pool; `threads=t` a pool of `t` built once with the search. Without `ms=` the result
+  is the same bit for bit on any number of threads.
+* **The move it plays** (agent and `choice`): a legal win at once; else the best-mean option
+  that beats the network's move by more than `z` standard errors of the paired difference; else
+  the network's move.
+
+Tests (`cargo test -p mahjong-search netsearch`): `candidates=1` plays the network's move; a
+fixed seed gives the same numbers twice and on 1, 4 and the pool's threads (`fast` and `net`
+rollouts, and with a value leaf); a forced move the network ranks last is scored, leaves the
+other moves' numbers unchanged and equals its `score_all` numbers; on one position the paired
+standard errors at 200 and 800 samples differ by a factor of 2.11 (2.20, 1.96, 2.16 for its three options; `1/sqrt(n)`
+predicts 2); two positions that differ only in hidden tiles give identical `score_all` output
+with best-of-K and with the `belief-order.mjnn` sampler.
+
 **No peeking.** Determinization sorts the pool of hidden tiles before shuffling, so
 two positions that differ only in hidden tiles produce *identical* solver output
 for the same seed; a test checks this, and that every bot's decision is unchanged.

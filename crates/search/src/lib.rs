@@ -15,6 +15,7 @@
 //! * [`passed`]: passed-tile safety and the risk-taking read (plan Tasks 14–15).
 //! * [`oracle`]: `stage-oracle`, a test-only bot that reads the true hands to
 //!   avoid dealing in (plan 2026-11-16 Task 23; it cheats, never a default).
+//! * [`netsearch`]: the network plus search with every option scored (the expert).
 //! * [`pimc`]: the Monte Carlo solver used for recommendations and study mode.
 //! * [`pushfold`]: the ready hand's push-or-fold choice learned from play-outs (plan Task 12).
 //! * [`race`]: the race bot (B28, `docs/race-bot.md`): equity over all four players'
@@ -45,6 +46,7 @@ pub mod giveup;
 pub mod labels;
 pub mod log;
 pub mod net;
+pub mod netsearch;
 pub mod oracle;
 pub mod passed;
 pub mod pimc;
@@ -72,6 +74,7 @@ pub use ev::{
     Belief, Beliefs, EvBot, EvConfig, EvDecision, EvReason, EvTerms, HeuristicBelief, SeatBelief,
 };
 pub use net::{Mlp, NetPolicy};
+pub use netsearch::{NetAnalysis, NetSearch, OptionScore, RolloutKind, SearchSettings};
 pub use pimc::{
     pimc, pimc_anchored, pimc_with, pimc_with_leaf, shortlist, shortlist_anchored, ActionStats,
     Analysis, LeafValue, PimcConfig, Rollout,

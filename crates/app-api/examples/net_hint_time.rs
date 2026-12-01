@@ -20,15 +20,17 @@ fn main() {
     let mut times = Vec::new();
     let mut seed = 0u64;
     while times.len() < 1000 {
-        let g: Value = serde_json::from_str(
-            &api.new_game(&format!(r#"{{"seed":{seed},"seats":4,"human_seats":[0,1,2,3]}}"#)),
-        )
+        let g: Value = serde_json::from_str(&api.new_game(&format!(
+            r#"{{"seed":{seed},"seats":4,"human_seats":[0,1,2,3]}}"#
+        )))
         .unwrap();
         seed += 1;
         let id = g["game_id"].as_str().unwrap().to_string();
         loop {
             let l: Value = serde_json::from_str(&api.legal_actions(&id)).unwrap();
-            let Some(seat) = l["seat"].as_u64() else { break };
+            let Some(seat) = l["seat"].as_u64() else {
+                break;
+            };
             let t = Instant::now();
             let h: Value = serde_json::from_str(&api.hint_net(&id, seat as usize)).unwrap();
             if l["actions"].as_array().unwrap().len() > 1 && times.len() < 1000 {
@@ -40,5 +42,9 @@ fn main() {
         }
         api.drop_game(&id);
     }
-    println!("hint_net native median {:.0} us, p95 {:.0} us (1,000 decisions)", pct(&mut times.clone(), 0.5), pct(&mut times, 0.95));
+    println!(
+        "hint_net native median {:.0} us, p95 {:.0} us (1,000 decisions)",
+        pct(&mut times.clone(), 0.5),
+        pct(&mut times, 0.95)
+    );
 }
