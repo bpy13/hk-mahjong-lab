@@ -1,6 +1,7 @@
 # Board
 
 ## Workers
+- slot 1: Task 38 (network search, every option scored), building and testing
 - slot 2: Task 40 (ladder rungs and their Elo), building: temperature option, per-hand tournament binding, grading package copy, ladder driver; started 2026-12-02 02:56
 
 ## Results
