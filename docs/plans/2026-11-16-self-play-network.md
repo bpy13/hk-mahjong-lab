@@ -722,7 +722,7 @@ Rules for this phase:
   - Done when: top move equal on at least 99 % of the 1,000 positions, value RMS difference at most 0.01; native and Node times (median, 95th percentile) in §0.
   - Notes: about 0.5 CPU-h. No GPU.
 
-- [ ] **Task 38: search on top of the network: every option scored, one settings struct** (opus) `[parallel-ok]` needs: Task 37
+- [ ] **Task 38: search on top of the network: every option scored, one settings struct** (opus) `[parallel-ok]` needs: Task 37 (taken: slot 1, 2026-12-02 02:56)
   - Why: as big2 Task 38: the expert is the network plus search, and grading needs a score for every option, not only the searcher's pick.
   - What: differs from big2: `netpimc` exists, so this adds to it rather than building a new search. One settings struct (`candidates` k, `samples` n, rollout `fast`/`net`, `leaf`/`depth`, `belief`, `threads`, `seed`, `time_limit`); a forced-in move (the move being graded is always a candidate); a root-fixed call that scores one given move against the same determinizations, so every option of a decision gets a mean, a standard error and the paired difference to the best; the same through `mahjong._core` and an agent spec. `threads = 1` never touches rayon. A PUCT tree over hidden tiles is not built here (Task 38b).
   - Files: `crates/search/src/pimc.rs` (or a new `netsearch.rs` beside it), `crates/search/src/agent.rs` (options), `crates/pybind/` (binding), tests beside them, `docs/solver.md` (a section).
