@@ -496,6 +496,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(search::discard_table, m)?)?;
     m.add_function(wrap_pyfunction!(search::solo, m)?)?;
     m.add_function(wrap_pyfunction!(search::tournament, m)?)?;
+    m.add_function(wrap_pyfunction!(search::tournament_hands, m)?)?;
     m.add_function(wrap_pyfunction!(rl::feature_sizes, m)?)?;
     m.add_function(wrap_pyfunction!(rl::net_forward, m)?)?;
     m.add_function(wrap_pyfunction!(rl::encode_state, m)?)?;

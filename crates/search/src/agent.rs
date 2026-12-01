@@ -32,7 +32,10 @@
 //!   setting in Task 10's matches (`docs/ev-bot.md` §10.2); `ev_<key>=<value>`
 //!   passes any `ev:` option to it, e.g. `ev_floor=target,ev_horizon=6`
 //!   ([`crate::pimc::pimc_anchored`]);
-//! * `net:path=models/x.mjnn`: a trained network ([`crate::net`]);
+//! * `net:path=models/x.mjnn`: a trained network ([`crate::net`]); with
+//!   `temperature=τ` (τ > 0) it samples each move from the softmax of the network's
+//!   scores over the legal moves divided by τ, seeded by the caller's generator
+//!   (plan 2026-11-16 Task 40's ladder probes; a legal win is still always declared);
 //! * `netpimc:path=models/x.mjnn,samples=32,candidates=4,rollout=fast`: network-
 //!   guided search. The network proposes the candidates and is the baseline that
 //!   PIMC must beat; rollouts use the `fast` bot or (`rollout=net`) the network
@@ -79,6 +82,11 @@ pub enum Agent {
         rollout: Box<Rollout>,
     },
     Net(NetPolicy),
+    /// `net:...,temperature=τ`: the network's scores sampled at temperature τ.
+    NetSampled {
+        net: NetPolicy,
+        temperature: f64,
+    },
     NetPimc {
         net: NetPolicy,
         config: PimcConfig,
@@ -298,14 +306,28 @@ impl Agent {
             }
             "net" => {
                 let mut path = None;
+                let mut temperature = 0.0f64;
                 options(opts, |k, v| match k {
                     "path" => {
                         path = Some(v.to_string());
                         Ok(())
                     }
+                    "temperature" => {
+                        temperature = v
+                            .parse()
+                            .ok()
+                            .filter(|t: &f64| t.is_finite() && *t >= 0.0)
+                            .ok_or(format!("bad temperature {v:?} (a number >= 0)"))?;
+                        Ok(())
+                    }
                     _ => Err(format!("unknown net option {k:?}")),
                 })?;
-                Ok(Agent::Net(load_net(path)?))
+                let net = load_net(path)?;
+                Ok(if temperature > 0.0 {
+                    Agent::NetSampled { net, temperature }
+                } else {
+                    Agent::Net(net)
+                })
             }
             "netpimc" => {
                 let mut c = PimcSpec::new(32, 4);
@@ -455,7 +477,7 @@ impl Agent {
             ..c.clone()
         };
         match self {
-            Agent::Bot(_) | Agent::Net(_) => None,
+            Agent::Bot(_) | Agent::Net(_) | Agent::NetSampled { .. } => None,
             Agent::Pimc(c) => {
                 let config = seeded(c, rng);
                 Some((pimc(state, &config), config.z))
@@ -518,6 +540,9 @@ impl Policy<State> for Agent {
         match self {
             Agent::Bot(b) => b.choose(state, legal, rng),
             Agent::Net(n) => n.choose(state, legal, rng),
+            Agent::NetSampled { net, temperature } => {
+                sample_at_temperature(net, *temperature, state, legal, rng)
+            }
             Agent::NetPimc { .. } => {
                 if let Some(&w) = legal
                     .iter()
@@ -536,9 +561,103 @@ impl Policy<State> for Agent {
     }
 }
 
+/// A legal move drawn from `softmax(scores / temperature)` over `legal` (a legal win
+/// is declared outright, as [`NetPolicy`] does). The draw takes one `f64` from `rng`,
+/// so the same seed gives the same move.
+fn sample_at_temperature<R: Rng + ?Sized>(
+    net: &NetPolicy,
+    temperature: f64,
+    state: &State,
+    legal: &[Action],
+    rng: &mut R,
+) -> Action {
+    if let Some(&w) = legal
+        .iter()
+        .find(|a| matches!(a, Action::Win | Action::SelfDrawnWin))
+    {
+        return w;
+    }
+    if legal.len() == 1 {
+        return legal[0];
+    }
+    let scores = net.0.scores(state, legal);
+    let top = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max) as f64;
+    let weights: Vec<f64> = scores
+        .iter()
+        .map(|&x| ((x as f64 - top) / temperature).exp())
+        .collect();
+    let total: f64 = weights.iter().sum();
+    let mut u = rng.gen::<f64>() * total;
+    for (a, w) in legal.iter().zip(&weights) {
+        if u < *w {
+            return *a;
+        }
+        u -= w;
+    }
+    legal[legal.len() - 1]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rand::rngs::SmallRng;
+    use rand::SeedableRng;
+
+    #[test]
+    fn net_temperature_option_parses_and_samples_legal_moves() {
+        assert!(Agent::parse("net:path=no/such/file.mjnn").is_err());
+        assert!(Agent::parse("net:temperature=1").is_err(), "needs path=");
+        let model = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../runs/luckless48/final.mjnn"
+        );
+        if !std::path::Path::new(model).exists() {
+            eprintln!("skipped: {model} not built in this checkout");
+            return;
+        }
+        assert!(Agent::parse(&format!("net:path={model},temperature=-1")).is_err());
+        assert!(Agent::parse(&format!("net:path={model},temperature=x")).is_err());
+        assert!(matches!(
+            Agent::parse(&format!("net:path={model},temperature=0")),
+            Ok(Agent::Net(_))
+        ));
+        let hot = Agent::parse(&format!("net:path={model},temperature=2")).expect("parses");
+        assert!(matches!(hot, Agent::NetSampled { temperature, .. } if temperature == 2.0));
+        let cold = Agent::parse(&format!("net:path={model},temperature=0.001")).expect("parses");
+        let greedy = Agent::parse(&format!("net:path={model}")).expect("parses");
+        let rules = mahjong_hk::RuleSet::default();
+        let mut legal = Vec::new();
+        let mut differs = 0;
+        for seed in 0..6u64 {
+            let mut s = State::new_deal(rules, &mut SmallRng::seed_from_u64(seed));
+            let mut moves = 0;
+            while s.current_player().is_some() {
+                s.legal_actions(&mut legal);
+                // Same seed, same move; a legal move; the cold sample is the top move.
+                let a = hot.choose(
+                    &s,
+                    &legal,
+                    &mut SmallRng::seed_from_u64(seed * 1000 + moves),
+                );
+                let b = hot.choose(
+                    &s,
+                    &legal,
+                    &mut SmallRng::seed_from_u64(seed * 1000 + moves),
+                );
+                assert_eq!(a, b);
+                assert!(legal.contains(&a));
+                let mut r = SmallRng::seed_from_u64(moves);
+                let g = greedy.choose(&s, &legal, &mut r);
+                assert_eq!(cold.choose(&s, &legal, &mut r), g);
+                if a != g {
+                    differs += 1;
+                }
+                s.apply(a);
+                moves += 1;
+            }
+        }
+        assert!(differs > 0, "temperature 2 never left the top move");
+    }
 
     #[test]
     fn pimc_belief_options_parse_in_either_order() {

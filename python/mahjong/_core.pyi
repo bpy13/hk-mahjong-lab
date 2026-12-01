@@ -144,6 +144,19 @@ def tournament(
     wall-paired bootstrap intervals, rates, pattern shares, pairwise differences.
     """
 
+def tournament_hands(
+    agents: list[str],
+    deals: int,
+    seed: int = 0,
+    seatings: int = 4,
+    **rules: object,
+) -> list[dict[str, Any]]:
+    """Every hand of a duplicate tournament: ``wall``, ``seating`` (agent index per
+    seat), ``points`` (net points per seat, zero-sum) and ``winners`` (seats that won).
+
+    Same walls and play as :func:`tournament` for the same ``seed``.
+    """
+
 def feature_sizes() -> tuple[int, int, int]:
     """``(STATE_LEN, ORACLE_LEN, NUM_ACTION_CODES)``."""
 
