@@ -36,3 +36,48 @@ Commands: `python experiments/expert_net_check.py --pt .../final.pt --mjnn .../f
 `cargo run --release -p mahjong-app-api --example net_hint_time -- .../final.mjnn`;
 `wasm-pack build crates/app-api --target nodejs --release --out-dir <dir>` then
 `node crates/app-api/examples/net_hint_time.mjs <dir> .../final.mjnn`.
+
+## 1. The search budget study: method (Task 39, slot 1, 2026-12-02)
+
+Driver `experiments/expert_search_budget.py` (stages `timing`, `screen`, `finalists`, `confirm`,
+`report`), queue script `experiments/expert_search_budget_job.ps1`; Rust tools
+`crates/search/examples/budget_match.rs` (one duplicate match, every hand written out) and
+`budget_time.rs` (one-thread timing on fixed positions), the timing code shared through
+`crates/search/src/budget.rs` and built to Node WebAssembly by `crates/search-wasm`
+(`experiments/search_budget_timing.mjs`). Outputs under `runs/p13_budget/` (gitignored):
+`report.md`, `report.json`, `curve.svg`, `curve.png`, the match blocks and timing files.
+
+- **Network and belief**: the hour-72 network of §0 (`runs/luckless48/final.mjnn`) with the
+  belief model `models/belief-order.mjnn`, importance weights on (`weights=1`), the default 16
+  draws and tilt. **Raw network** = the network's top legal move, no search (agent `net:path=`,
+  one forward pass, about 2.6 ms natively).
+- **Settings (15)**: `netsearch` (Task 38) from `k 3, n 64, fast, full`, one knob at a time:
+  `k` (candidates) in {2, 3, 5, 8}; `n` (determinizations) in {16, 32, 64, 128, 256}; rollout
+  `fast` (the fast bots) or `net` (the network in every seat); leaf `full` (play to the end of
+  the hand) or the value head at depth 4, 8 or 16 discards; the `net` rollout also with each
+  leaf depth. `threads=1`, `z` 2 (the network's move unless another beats it by two standard
+  errors), no time limit.
+- **Matches**: each setting in one seat against three raw networks, the four rotations of the
+  seats on every wall, paired with an all-network twin on the same walls: **gain** = the
+  setting's mean points over a wall's four hands minus the twin's for the same agent slot,
+  averaged over walls, with a 95 % bootstrap range over walls (2,000 resamples). Walls come in
+  blocks of 100 (block `b` from seed `70,000 + b`), so a stage added again resumes. The
+  finalists also meet the app's `hard` (`value`) and the old expert
+  (`pimc:samples=96,candidates=4`), each paired with that level's all-level twin, and the raw
+  network's own row against them is played the same way.
+- **Finalists**: the efficient frontier of (native median ms, gain), no cheaper setting
+  gaining at least as much, taking the five with the highest gain (filled from the next-best
+  gains if the frontier is short).
+- **Time**: one thread pinned to CPU 4 (a performance core: an unpinned thread on this loaded
+  PC read 10-30 x slower, 23-78 ms for the raw network's 2.6 ms, as Windows moved it between
+  cores), 300 decisions with a choice after 30 warm-up ones, one per game the raw network plays
+  against itself from seed 7, drawn by reservoir sampling over the game's decisions so claims and
+  turns appear in their natural shares. Native for every setting (quiet lane), Node 22
+  WebAssembly for the finalists. **Phone** = 3 x Node, assumed: hk-games `docs/bot-speed.md`
+  has no phone row for mahjong (a real phone comes with its Task P2); the other settings' phone
+  column is native x the finalists' median Node/native factor x 3.
+- **Knee rule**: among settings whose phone 95th percentile is at most 1,000 ms for a bot move
+  (the 1,200 ms pace, hk-games D143), the cheapest (native median) whose gain is within 0.2
+  points a hand of the best measured gain or whose 95 % range overlaps the best's. The analysis
+  setting: the same rule with no time limit, and the best measured gain beside it. Gain per
+  doubling of time: the step slopes along the frontier and the least-squares slope.

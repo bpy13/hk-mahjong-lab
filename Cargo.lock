@@ -500,6 +500,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "mahjong-search-wasm"
+version = "0.1.0"
+dependencies = [
+ "mahjong-search",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "mahjong-tiles"
 version = "0.1.0"
 dependencies = [

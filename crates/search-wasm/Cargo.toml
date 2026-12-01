@@ -1,0 +1,18 @@
+[package]
+name = "mahjong-search-wasm"
+description = "The budget study's timer built to WebAssembly (plan 2026-11-16 Task 39): the same search settings timed in Node as natively."
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+bench = false
+
+[dependencies]
+mahjong-search.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = ["-O", "--enable-bulk-memory", "--enable-nontrapping-float-to-int"]

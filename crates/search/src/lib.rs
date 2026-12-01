@@ -34,6 +34,7 @@
 pub mod agent;
 pub mod belief;
 pub mod bots;
+pub mod budget;
 pub mod cnn;
 pub mod danger;
 pub mod danger_tables;
