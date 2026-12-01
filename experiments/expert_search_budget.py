@@ -16,19 +16,25 @@ Usage (each stage is one queue job, see ``experiments/expert_search_budget_job.p
 
 * **Settings**: ``k`` (candidates) in {2, 3, 5, 8}, ``n`` (determinizations) in {16, 32, 64, 128,
   256}, rollout ``fast`` or ``net`` (the network in every seat), leaf ``full`` (play to the end)
-  or the value head at depth 4, 8 or 16, one knob at a time from ``k 3, n 64, fast, full``; the
-  ``net`` rollout also with each leaf depth (15 settings). The **raw network** is the network's
-  top legal move with no search (``net:path=...``, one forward pass).
+  or the value head at depth 4, 8 or 16, one knob at a time from ``k 3, n 64, fast, full``.
+  Orchestrator's call (2026-12-02, option b, about 200-250 thread-hours): of the ``net`` rollouts
+  only depth 4 is played (full costs about 30 s a decision, 60-100 x ``fast``), so 12 settings.
+  The **raw network** is the network's top legal move with no search (``net:path=...``, one
+  forward pass).
 * **Matches**: each setting in one seat against three raw networks, seats rotated on every wall
   (four hands a wall), paired with an all-network twin on the same walls. **Gain** = the
   setting's mean points over the four rotations of a wall minus the twin's for the same agent
   slot, averaged over walls; 95 % bootstrap range over walls. Walls come in blocks of 100 (seed
-  ``7 * 10_000 + block``), so every stage resumes where it stopped. Screen 1,000 walls (4,000
-  hands); finalists 5,000 walls (20,000 hands; the screen's blocks are the first 10), also
-  against the app's ``hard`` (``value``) and the old expert ``pimc:samples=96,candidates=4``,
-  each paired with that level's own all-level twin.
+  ``7 * 10_000 + block``), so every stage resumes where it stopped. The raw network is
+  deterministic, so its twin is 0 on every wall by construction (the four rotations are one game
+  relabelled, and the seats' points sum to zero): the gain is the setting's own mean against
+  three raw networks; the twin stays in the method for the non-deterministic levels. Screen 500
+  walls (2,000 hands, 95 % half-width about 1.4 points; ``k8`` and ``n256`` 250 walls, as the
+  ``net`` depth-4 row); finalists 2,500 walls (10,000 hands, about 0.65; the screen's blocks are
+  the first ones), also 500 walls against the app's ``hard`` (``value``) and the old expert
+  ``pimc:samples=96,candidates=4``, each paired with that level's own all-level twin.
 * **Finalists**: the efficient frontier of (native median ms, gain) — no cheaper setting gains
-  at least as much — taking the five with the highest gain (filled from the next-best gains if
+  at least as much — taking the three with the highest gain (filled from the next-best gains if
   the frontier is short).
 * **Time**: one thread pinned to one performance core (CPU 4), 300 decisions with a choice
   after 30 warm-up ones, one per game the raw network plays against itself (seed 7): native
@@ -68,10 +74,12 @@ RAW = f"net:path={NET}"
 LEVELS = {"hard": "value", "old-expert": "pimc:samples=96,candidates=4"}
 SEED = 7
 BLOCK = 100
-SCREEN_WALLS = 1000
-CONFIRM_WALLS = 5000
-LEVEL_WALLS = 1000
-FINALISTS = 5
+SCREEN_WALLS = 500
+#: Screen walls for the dear settings (`k8`, `n256`, the `net` rollout).
+SCREEN_WALLS_DEAR = 250
+CONFIRM_WALLS = 2500
+LEVEL_WALLS = 500
+FINALISTS = 3
 TIMING_COUNT = 300
 TIMING_WARMUP = 30
 #: The performance core the timers are pinned to (CPUs 0-3 stay free for Brian; 4 is a P-core).
@@ -120,6 +128,7 @@ def setting(k: int, n: int, rollout: str, leaf: int | str) -> dict[str, Any]:
     if leaf != "full":
         text += f",leaf=value,depth={leaf}"
     spec = f"netsearch:path={NET},{text},belief={BELIEF},weights=1,threads=1"
+    dear = k == 8 or n == 256 or rollout == "net"
     return {
         "name": name,
         "text": text,
@@ -128,6 +137,7 @@ def setting(k: int, n: int, rollout: str, leaf: int | str) -> dict[str, Any]:
         "n": n,
         "rollout": rollout,
         "leaf": leaf,
+        "screen_walls": SCREEN_WALLS_DEAR if dear else SCREEN_WALLS,
     }
 
 
@@ -136,9 +146,12 @@ SETTINGS: list[dict[str, Any]] = [
     *(setting(k, 64, "fast", "full") for k in (2, 5, 8)),
     *(setting(3, n, "fast", "full") for n in (16, 32, 128, 256)),
     *(setting(3, 64, "fast", d) for d in (4, 8, 16)),
-    *(setting(3, 64, "net", leaf) for leaf in ("full", 4, 8, 16)),
+    setting(3, 64, "net", 4),
 ]
-BY_NAME = {s["name"]: s for s in SETTINGS}
+#: Network rollouts not played (orchestrator 2026-12-02: 60-100 x the cost of `fast`); kept
+#: so `--settings` and the timing stage can name them.
+DROPPED: list[dict[str, Any]] = [setting(3, 64, "net", leaf) for leaf in ("full", 8, 16)]
+BY_NAME = {s["name"]: s for s in [*SETTINGS, *DROPPED]}
 RAW_SETTING = {"name": "raw", "text": "raw", "spec": RAW}
 
 
@@ -251,7 +264,7 @@ def versus(s: dict[str, Any], opp: str, walls: int) -> dict[str, Any]:
 
 def screen_stage(args: argparse.Namespace) -> None:
     for s in chosen(args.settings):
-        versus(s, "raw", args.walls)
+        versus(s, "raw", args.walls or s["screen_walls"])
     report_stage(args)
 
 
@@ -692,7 +705,7 @@ def main() -> None:
     p.add_argument("--count", type=int, default=TIMING_COUNT)
     p.set_defaults(fn=timing_stage)
     p = sub.add_parser("screen")
-    p.add_argument("--walls", type=int, default=SCREEN_WALLS)
+    p.add_argument("--walls", type=int, default=0, help="0: each setting's own screen size")
     p.add_argument("--settings", default="all")
     p.set_defaults(fn=screen_stage)
     p = sub.add_parser("finalists")

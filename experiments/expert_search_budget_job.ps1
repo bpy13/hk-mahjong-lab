@@ -17,7 +17,7 @@
 # driver itself needs only numpy from the mahjong env (no mahjong._core).
 param(
     [Parameter(Mandatory = $true)][ValidateSet('timing-native', 'screen', 'finalists', 'confirm', 'timing-node', 'report')][string]$Stage,
-    [string]$Settings = 'all',
+    [string[]]$Settings = @('all'),
     [int]$Walls = 0,
     [int]$LevelWalls = 0,
     [int]$Threads = 0
@@ -33,8 +33,8 @@ $script = "$repo\experiments\expert_search_budget.py"
 $wallsArg = @(); if ($Walls -gt 0) { $wallsArg = @('--walls', "$Walls") }
 $levelArg = @(); if ($LevelWalls -gt 0) { $levelArg = @('--level-walls', "$LevelWalls") }
 switch ($Stage) {
-    'timing-native' { & $py $script timing --where native --settings $Settings }
-    'screen' { & $py $script screen --settings $Settings @wallsArg }
+    'timing-native' { & $py $script timing --where native --settings ($Settings -join ',') }
+    'screen' { & $py $script screen --settings ($Settings -join ',') @wallsArg }
     'finalists' { & $py $script finalists }
     'confirm' { & $py $script finalists; if ($LASTEXITCODE -eq 0) { & $py $script confirm @wallsArg @levelArg } }
     'timing-node' { & $py $script timing --where node --settings finalists }
