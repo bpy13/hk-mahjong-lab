@@ -8,7 +8,7 @@ fine for weaker tables to be noisier", "I insist that players should sit near 15
 below 2000".
 
 Status (slot 2, 2026-12-02): the code, its tests and the job are in; the matches run as cpu-lane
-queue job JOB-ID (`jobq.ps1 log JOB-ID`; progress in `runs\p13_ladder\progress.txt`, log
+queue job 624 (`jobq.ps1 log 624`; progress in `runs\p13_ladder\progress.txt`, log
 `runs\p13_ladder\elo_ladder.log`; the result files `runs\p13_ladder\ladder.json` and
 `ladder.md`). Sections 3 to 5 are written by the run that reads them. The timings of §2 are
 from this checkout before the job was queued.
