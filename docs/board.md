@@ -1,6 +1,7 @@
 # Board
 
 ## Workers
+- slot 1: Task 38 (network search, every option scored), building and testing
 
 ## Results
 - Task 37 (slot 2, 2026-12-02, done, ticked): the hour-72 network `runs/luckless48/final.mjnn` already carries the 4-wide value head (MJNN v3, no export change); Rust vs PyTorch on 1,000 positions: top move equal 100 %, value RMS difference 1.7e-7; forward pass native median 1.41 ms (p95 1.57 ms), app `hint_net` native 1.76 ms vs Node/WebAssembly 14.5 ms (p95 53 ms); section 0 of `docs/study-results/expert-search-budget.md`; no GPU, no paid calls.
