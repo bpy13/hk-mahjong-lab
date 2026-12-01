@@ -80,6 +80,14 @@ Example, Why it matters, Options with the Default marked. The orchestrator turns
   - Default: (d): hour 72 has the best measured figure and the largest check, and the curve is flat.
   - Asked by the Task 34 worker (slot 1), 2026-11-30; figures from `runs\luckless48\final\vs-stage-40000.txt`, `hourly-match\` and `h2h\` in the workers clone.
 
+- **Run the Big 2 way for mahjong: a bot ladder, grade lines and a luck-removed rating from graded bot games, then puzzles from the bots' mistakes (about 310-560 CPU hours, no GPU). Approve the plan as written, or cut it?**
+  - What it is: Task 36 wrote Phase 13 of `docs/plans/2026-11-16-self-play-network.md` (Tasks 37-47) from your 2026-12-01 line "for games beside big2, also use the same way to rank bots elo and generate puzzles". Steps: check the self-play network in Rust (37); score every option with network + search (38; a PUCT tree only if play-outs gain nothing, 38b); find the search budget where gains flatten (39); a ladder of bots with an Elo fit (40, 41); grade every decision of bot games per level (42a, 42); grade lines, a "trivial" flag for forced or all-equal moves, an accuracy score and a 0-3000+ rating from points with the luck removed (43); spot puzzles from the mistakes, plus the old 2,063-puzzle pool re-solved under today's rules (44); whole-hand puzzles with branches (45); the app engine with one reference for hint, review and grade (46); review (47). The network is whichever one you pick on the open Task 34 card (default hour 72).
+  - Example: the big2 version gave levels random 0 to expert 3047, lines 0.5 / 2.5 / 7.0 / 10.5 points, 4,199 spot puzzles and 2,380 whole-deal puzzles. Mahjong differs in three places: no exact endgame (about 100 tiles stay hidden), so checks use a deeper solve on new seeds; luck is measured on every wall draw with the self-play run's critic; puzzles get mahjong themes (claim or not, wait shape, defence and others).
+  - Why it matters: every number here sets what players see: levels, grade words, ratings and the puzzle pool. Today's mahjong lines (0.3 / 1 / 3 / 8) and level ratings (600-1400) are guesses. The CPU cost is about 2-3 days of the cpu lane beside big2 and the other games. No paid calls.
+  - Options: (a) approve Phase 13 as written; (b) approve without whole-hand puzzles (drop Task 45, saves about 60-150 CPU hours); (c) only the ladder, lines and rating first (Tasks 37-43, 46), puzzles after you see the lines; (d) wait until big2's Phase 6 ends (its Tasks 41 and 45 are still open), then start.
+  - Default: (a).
+  - Asked by the Task 36 worker (slot 1), 2026-12-01; plan text in `docs/plans/2026-11-16-self-play-network.md`, Phase 13.
+
 ## Answered
 
 - **The 24-hour self-play network beats the three-stage bot by +1.21 ± 0.27 points a hand over 40,000 deals. Stop and take it, train it another 24 hours, or try the paired setting?**
