@@ -504,5 +504,6 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(rl::teacher_data, m)?)?;
     m.add_class::<rl::VecEnv>()?;
     m.add_class::<PyState>()?;
+    m.add_class::<search::NetSearcher>()?;
     Ok(())
 }

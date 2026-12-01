@@ -4,10 +4,11 @@ use crate::convert::rules_from;
 use crate::{rng_from, value_error, PyState};
 use mahjong_analysis::{discards, faan_shanten, shanten, Structure, SuitPlan, Target};
 use mahjong_games::{Game, Policy};
-use mahjong_hk::State;
+use mahjong_hk::{Action, State};
 use mahjong_search::tournament::tournament as run_tournament;
 use mahjong_search::{
-    pimc, solo as solo_sim, Agent, Bot, Danger, PimcConfig, SeatView, Seatings, TournamentConfig,
+    pimc, solo as solo_sim, Agent, Bot, Danger, NetSearch, OptionScore, PimcConfig, SeatView,
+    Seatings, TournamentConfig,
 };
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
@@ -418,4 +419,100 @@ pub(crate) fn tournament_hands<'py>(
         out.append(d)?;
     }
     Ok(out)
+}
+
+/// The network plus search with every option scored (plan 2026-11-16 Task 38,
+/// `mahjong_search::netsearch`). Built once from a `netsearch:` spec, e.g.
+/// `NetSearcher("netsearch:path=runs/luckless48/final.mjnn,candidates=3,samples=64,
+/// belief=models/belief-order.mjnn,threads=1")`, so the network and belief model
+/// load once.
+#[pyclass(name = "NetSearcher", module = "mahjong._core")]
+pub(crate) struct NetSearcher {
+    search: NetSearch,
+}
+
+fn option_dict<'py>(py: Python<'py>, o: &OptionScore) -> PyResult<Bound<'py, PyDict>> {
+    let d = PyDict::new(py);
+    d.set_item("action", o.action.code())?;
+    d.set_item("text", o.action.to_string())?;
+    d.set_item("net_rank", o.net_rank)?;
+    d.set_item("prior", o.prior)?;
+    d.set_item("forced", o.forced)?;
+    d.set_item("n", o.n)?;
+    d.set_item("mean", o.mean)?;
+    d.set_item("se", o.se)?;
+    d.set_item("win_rate", o.win_rate)?;
+    d.set_item("deal_in_rate", o.deal_in_rate)?;
+    d.set_item("draw_rate", o.draw_rate)?;
+    d.set_item("to_best", o.to_best)?;
+    d.set_item("to_best_se", o.to_best_se)?;
+    d.set_item("to_net", o.to_net)?;
+    d.set_item("to_net_se", o.to_net_se)?;
+    Ok(d)
+}
+
+#[pymethods]
+impl NetSearcher {
+    #[new]
+    fn new(spec: &str) -> PyResult<Self> {
+        match Agent::parse(spec).map_err(value_error)? {
+            Agent::NetSearch(search) => Ok(NetSearcher { search }),
+            _ => Err(value_error("NetSearcher takes a netsearch:... spec")),
+        }
+    }
+
+    /// Scores the network's top moves and every action code in `forced` for
+    /// the player to act (seed: the spec's unless given). Returns `seat`,
+    /// `samples`, `elapsed_ms`, `network` (its move), `choice` (the move the
+    /// agent plays) and `options`, best mean first, each with `action`, `text`,
+    /// `net_rank`, `prior`, `forced`, `n`, `mean`, `se`, the three rates and the
+    /// paired `to_best`/`to_best_se` and `to_net`/`to_net_se`.
+    #[pyo3(signature = (state, forced=None, seed=None))]
+    fn analyse<'py>(
+        &self,
+        py: Python<'py>,
+        state: &Bound<'py, PyState>,
+        forced: Option<Vec<u16>>,
+        seed: Option<u64>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let s = snapshot(state)?;
+        let forced = forced
+            .unwrap_or_default()
+            .into_iter()
+            .map(|c| Action::from_code(c).ok_or_else(|| value_error(format!("bad action {c}"))))
+            .collect::<PyResult<Vec<_>>>()?;
+        let search = match seed {
+            Some(seed) => self.search.with_seed(seed),
+            None => self.search.clone(),
+        };
+        let z = search.settings().z;
+        let a = py.detach(move || search.analyse(&s, &forced));
+        let d = PyDict::new(py);
+        d.set_item("seat", a.seat)?;
+        d.set_item("samples", a.samples)?;
+        d.set_item("elapsed_ms", a.elapsed.as_secs_f64() * 1000.0)?;
+        d.set_item("network", a.network.code())?;
+        d.set_item("choice", a.choose(z).code())?;
+        let options = PyList::empty(py);
+        for o in &a.options {
+            options.append(option_dict(py, o)?)?;
+        }
+        d.set_item("options", options)?;
+        Ok(d)
+    }
+
+    /// Every legal move scored: `analyse` with all legal moves forced.
+    #[pyo3(signature = (state, seed=None))]
+    fn score_all<'py>(
+        &self,
+        py: Python<'py>,
+        state: &Bound<'py, PyState>,
+        seed: Option<u64>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let legal: Vec<u16> = {
+            let s = snapshot(state)?;
+            s.legal_actions_vec().iter().map(|a| a.code()).collect()
+        };
+        self.analyse(py, state, Some(legal), seed)
+    }
 }
