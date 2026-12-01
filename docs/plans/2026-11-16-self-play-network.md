@@ -631,3 +631,9 @@ watch session's plain work copy into this repository first, so the work has a hi
     and 155 are queued or running. The brief's "no git commands" rule was for the watch
     session's work copy; here commit and push as usual. Nothing becomes the default bot:
     Brian decides after reading the numbers (the orchestrator tells him).
+
+- [ ] **Task 36: plan the Elo ladder, grade lines and puzzles for Hong Kong mahjong, the Big 2 way** (opus) `[parallel-ok]` (beside earlier phases) (checkpoint)
+  - Why: Brian, 2026-12-01: "for games beside big2, also use the same way to rank bots elo and generate puzzles". Brian, 2026-11-27 (hk-games D152): the big2 work "will serve as a template for the other 3 games as well".
+  - What: write the phase plan (tasks only, no runs) that applies the Big 2 template to this game. The template: big2 plan Phase 6, Tasks 37-46 and 63/63b/44 (`.worktrees\big2-orch\docs\plans\2026-10-29-big2-bot-build.md`; results `docs/study-results/elo-ladder.md`, `mistakes.md`, `grading-template.md`) and the app side `hk-games docs/plans/2026-11-27-big2-grading-template.md`: a ladder of bot rungs with a measured Elo fit, an expert reference, every decision of ladder games graded against it, mistakes and their EV loss per Elo band, grade lines and the trivial flag from those distributions, a points-with-luck-removed rating, puzzles mined from the bots' mistakes tagged by Elo band and theme with exact or search grading, and the hand-over files the app imports. For each step say what carries over as is, what this game needs differently, the compute (CPU/GPU hours, queue jobs), and what already exists here. The self-play network is the expert candidate; Brian's open card on which network the app ships decides the reference.
+  - Done when: the new phase is in this plan file with numbered tasks, each with needs and compute; an inbox question asks Brian to approve it (defaults stated). No jobs queued in this task.
+
