@@ -1,6 +1,7 @@
 # Board
 
 ## Workers
+- slot 1: Task 39 (search budget study), started 2026-12-02 05:10, building
 
 ## Results
 - Task 38 (slot 1, 2026-12-02, done, ticked): `crates/search/src/netsearch.rs` adds to `netpimc` one settings struct (`SearchSettings`: candidates, samples, rollout fast/net, leaf depth, belief, threads, seed, time limit, z), forced-in moves and root-fixed scoring (each rollout seeded by sample and move, so a move scored alone equals its numbers in `score_all`); every option has mean, se, rates, paired difference to the best and to the network move, net rank and prior; agent spec `netsearch:...`, Python `mahjong._core.NetSearcher(spec)`; tests: k=1 plays the network move, same bits twice and on 1/4/pool threads, forced last-ranked move scored, paired SE ratio n 200/800 = 2.11 (1/sqrt(n): 2), no peeking with best-of-K and belief-order; `netpimc` unchanged; cargo test/clippy/fmt and pytest (141 passed) pass; no paid calls.
