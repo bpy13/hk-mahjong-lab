@@ -93,7 +93,7 @@ Driver `experiments/expert_search_budget.py` (stages `timing`, `screen`, `finali
   raw network's 2.6 ms matches §0's 1.4 ms forward pass plus encoding); the 95th percentiles
   carry the load's tail and are read with that in mind. Queue jobs: 626 and 627 (screen), 628
   (native timing), 629 (finalists and confirm), 630 (Node timing), 631 (report); check with
-  `jobq.ps1 status` and `runs\p13_budgeteport.md`. **Phone** = 3 x Node, assumed: hk-games `docs/bot-speed.md`
+  `jobq.ps1 status` and `runs\p13_budget\report.md`. **Phone** = 3 x Node, assumed: hk-games `docs/bot-speed.md`
   has no phone row for mahjong (a real phone comes with its Task P2); the other settings' phone
   column is native x the finalists' median Node/native factor x 3.
 - **Knee rule**: among settings whose phone 95th percentile is at most 1,000 ms for a bot move

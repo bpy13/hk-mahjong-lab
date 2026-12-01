@@ -372,6 +372,55 @@ pub(crate) fn tournament<'py>(
     py.import("json")?.call_method1("loads", (json,))
 }
 
+/// Every hand of a duplicate tournament, one dict per hand: `wall` (0-based wall
+/// index; the same wall is played once per seating), `seating` (the agent index in
+/// each seat), `points` (net points per seat, summing to zero) and `winners`
+/// (seats that won; empty after an exhaustive draw). Same walls and play as
+/// `tournament` for the same `seed`; the Elo fits of plan 2026-11-16 Task 40 read
+/// these records (`mahjong.teach.grading.elo`) instead of the summary.
+#[pyfunction]
+#[pyo3(signature = (agents, deals, seed=0, seatings=4, **rules))]
+pub(crate) fn tournament_hands<'py>(
+    py: Python<'py>,
+    agents: Vec<String>,
+    deals: usize,
+    seed: u64,
+    seatings: usize,
+    rules: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyList>> {
+    if agents.len() != 4 {
+        return Err(value_error("need exactly four agent specs"));
+    }
+    let seatings =
+        Seatings::from_count(seatings).ok_or_else(|| value_error("seatings must be 4 or 24"))?;
+    let rules = rules_from(rules)?;
+    let parsed = agents
+        .iter()
+        .map(|s| Agent::parse(s).map_err(value_error))
+        .collect::<PyResult<Vec<_>>>()?;
+    let arr: [Agent; 4] = parsed.try_into().map_err(|_| value_error("four agents"))?;
+    let config = TournamentConfig {
+        deals,
+        seatings,
+        rules,
+        seed,
+        bootstrap: 0,
+    };
+    let hands = py.detach(move || run_tournament(&arr, &config).hands);
+    let out = PyList::empty(py);
+    for h in &hands {
+        let d = PyDict::new(py);
+        d.set_item("wall", h.wall)?;
+        let seating: Vec<u32> = h.seating.iter().map(|&x| u32::from(x)).collect();
+        d.set_item("seating", seating)?;
+        d.set_item("points", h.result.deltas.to_vec())?;
+        let winners: Vec<usize> = h.result.wins.iter().map(|w| w.seat).collect();
+        d.set_item("winners", winners)?;
+        out.append(d)?;
+    }
+    Ok(out)
+}
+
 /// The network plus search with every option scored (plan 2026-11-16 Task 38,
 /// `mahjong_search::netsearch`). Built once from a `netsearch:` spec, e.g.
 /// `NetSearcher("netsearch:path=runs/luckless48/final.mjnn,candidates=3,samples=64,

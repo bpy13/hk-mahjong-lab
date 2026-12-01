@@ -74,7 +74,9 @@ def main() -> None:
         "value_rms_diff": float(np.sqrt((value_d**2).mean())),
         "value_max_diff": float(np.abs(value_d).max()),
         "value_rms_scale": float(np.sqrt((want[:, -4:] ** 2).mean())),
-        "policy_max_diff_legal": float(np.abs(np.where(legal, (got - want)[:, :POLICY_LEN], 0)).max()),
+        "policy_max_diff_legal": float(
+            np.abs(np.where(legal, (got - want)[:, :POLICY_LEN], 0)).max()
+        ),
     }
     print(json.dumps(res, indent=2))
 

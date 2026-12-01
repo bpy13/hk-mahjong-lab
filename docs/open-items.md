@@ -257,3 +257,4 @@ Review in `docs/study-results/review-self-play-network.md`. Judgment calls left 
 - **Every 2-hourly result uses the same 500 walls** (`ppo_cnn._match`, seed 99): results are comparable across hours but correlated; the ± 2.0 range per result stays. More deals per result (Brian's inbox option b) is the fix if training continues.
 - **The worker checkout holds 2 of the 15 golden model files**, so `model_files.rs` and `test_cnn_history.py`'s old-checkpoint checks skip most files here; they ran in full in Task 3 against `repo\hk-mahjong-lab\models`.
 
+- 2026-12-02 (orchestrator, from Task 40 slot 2): `make lint` fails on main on older files: `ruff check experiments` (experiments/review-fix/run_matches.py, experiments/stage/fit_pushfold.py) and `ruff format --check python` (python/mahjong/rl/ppo_cnn.py). The next task touching lint fixes them.

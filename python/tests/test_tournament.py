@@ -84,3 +84,42 @@ def test_cli_writes_json_and_prints_a_table(tmp_path: Path) -> None:
     assert data["seatings"] == 24 and data["hands"] == 48
     assert data["rules"]["min_faan"] == 3
     assert [a["agent"] for a in data["agents"]] == ["value", "defensive", "efficiency", "random"]
+
+
+def test_tournament_hands_records_every_hand() -> None:
+    """Plan 2026-11-16 Task 40: the per-hand records the Elo fits read."""
+    from mahjong._core import tournament_hands
+
+    hands = tournament_hands(["fast", "efficiency", "random", "fast"], 3, seed=1, seatings=4)
+    assert len(hands) == 12
+    assert sorted({h["wall"] for h in hands}) == [0, 1, 2]
+    for h in hands:
+        assert sorted(h["seating"]) == [0, 1, 2, 3]
+        assert len(h["points"]) == 4 and sum(h["points"]) == 0
+        assert all(0 <= w < 4 for w in h["winners"])
+        assert all(h["points"][w] > 0 for w in h["winners"])
+    # The same walls and play as the summary report.
+    res = tournament(["fast", "efficiency", "random", "fast"], 3, seed=1, seatings=4)
+    assert res["hands"] == len(hands)
+    per_agent = [0.0] * 4
+    for h in hands:
+        for seat, agent in enumerate(h["seating"]):
+            per_agent[agent] += h["points"][seat]
+    for k, a in enumerate(res["agents"]):
+        assert a["mean"] == pytest.approx(per_agent[k] / 12, abs=1e-9)
+    with pytest.raises(ValueError):
+        tournament_hands(["fast"] * 3, 1)
+
+
+def test_net_temperature_spec_plays_legal_hands() -> None:
+    """``net:...,temperature=t`` (Task 40's ladder probes) parses and plays; ``t=0`` is the
+    plain network."""
+    from mahjong._core import tournament_hands
+
+    net = Path("runs/luckless48/final.mjnn")
+    if not net.exists():
+        pytest.skip("the hour-72 network is not in this checkout")
+    hot = tournament_hands([f"net:path={net.as_posix()},temperature=2"] * 4, 1, seed=3, seatings=4)
+    assert len(hot) == 4 and all(sum(h["points"]) == 0 for h in hot)
+    with pytest.raises(ValueError):
+        tournament_hands([f"net:path={net.as_posix()},temperature=-1"] * 4, 1)
