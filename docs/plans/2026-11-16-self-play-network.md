@@ -714,7 +714,7 @@ Rules for this phase:
   - What: queue `luckless48` on from hour 72 (its final checkpoint) in 4-hour gpu steps to hour 96 (6 steps), with the same per-step checks as Task 34 (vs the three `stage` bots and h2h vs hour 72), the first step after big2 job 559 so Big 2's current chain finishes first. Queue only. Append each step to the run's table; when hour 96 lands, ask Brian (inbox) whether to queue more, with the curve. Phase 13 keeps using hour 72 unless Brian switches.
   - Done when: jobs queued (ids written here), a dry check that the first step resumes from hour 72.
 
-- [ ] **Task 37: the expert network checked in Rust, with its value head** (sonnet) `[parallel-ok]`
+- [ ] **Task 37: the expert network checked in Rust, with its value head** (sonnet) `[parallel-ok]` (taken: slot 2, 2026-12-02 12:00)
   - Orchestrator 2026-12-02: Brian, 2026-12-02, on the Phase 13 question: "b". Phase 13 approved without whole-hand puzzles (Task 45 dropped). Brian, 2026-12-02, on the app-network question: "we should use hour 72 but I suspect longer training would improve performance." The network for Phase 13 is hour 72 (`runs/luckless48/final.mjnn`).
   - Why: Brian, 2026-12-01: "use the same way to rank bots elo and generate puzzles" (big2 Task 37: the search runs in Rust and WebAssembly, so the network must too).
   - What: carries over almost as is: the network already plays in Rust and the browser. Check that the chosen network's `.mjnn` carries the value head `leaf=value` needs (MJNN v3, a 4-wide `value` output); if not, export it from the trainer's checkpoint (`runs/luckless48/final.pt`). On 1,000 positions from fixed seeds compare Rust with PyTorch (top move, value), and time one forward pass native and in Node WebAssembly.
