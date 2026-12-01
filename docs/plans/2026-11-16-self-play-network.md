@@ -709,7 +709,7 @@ Rules for this phase:
   engine's action codes.
 - Nothing goes into hk-games from this plan; the hand-over lines name the files the app imports.
 
-- [ ] **Task 36b: keep training the hour-72 network while the GPU is free** (sonnet) `[parallel-ok]`
+- [x] **Task 36b: keep training the hour-72 network while the GPU is free** (sonnet) `[parallel-ok]` (queued by slot 1, 2026-12-02: gpu jobs 612/614/616/618/620/622 `hk-luckless48-train76`..`train96`, each after the one before, the first after big2 job 559; cpu checks 613/615/617/619/621/623 `-Copy 76`..`96` (vs three `stage` 20,000 deals, h2h vs the copy 4 h earlier, vs hour 24 and now vs hour 72); dry resume on a CPU copy continued from iteration 3526 at 72.01 h. Check: `jobq.ps1 status`, `runs\luckless48\hourly.txt`. When job 623 ends, a later run appends the rows to `docs/study-results/self-play-network.md` and asks Brian in the inbox whether to queue more)
   - Why: Brian, 2026-12-02: "should keep both big2 and mahjong training while GPU is idle". Also, on the app network: "we should use hour 72 but I suspect longer training would improve performance."
   - What: queue `luckless48` on from hour 72 (its final checkpoint) in 4-hour gpu steps to hour 96 (6 steps), with the same per-step checks as Task 34 (vs the three `stage` bots and h2h vs hour 72), the first step after big2 job 559 so Big 2's current chain finishes first. Queue only. Append each step to the run's table; when hour 96 lands, ask Brian (inbox) whether to queue more, with the curve. Phase 13 keeps using hour 72 unless Brian switches.
   - Done when: jobs queued (ids written here), a dry check that the first step resumes from hour 72.

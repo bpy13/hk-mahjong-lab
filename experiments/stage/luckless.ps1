@@ -60,7 +60,7 @@
 # hourly-match\hour-<hour>-vs-stage-20000.txt; (2) head to head, networks only, against the copy
 # 4 hours before and (3) against hour 24 (the start of this run), each 2v2 in both seatings
 # (A B A B and A A B B, rotated) on the same -H2HDeals walls (7,500, seed 4: about +-0.3 a hand
-# from a 300-wall pilot), with bin\h2h.exe, into h2h\hour-<hour>-vs-hour-<other>.txt. Uses the
+# from a 300-wall pilot; Task 36b: copies above hour 72 also play hour 72), with bin\h2h.exe, into h2h\hour-<hour>-vs-hour-<other>.txt. Uses the
 # copies of compare.exe and h2h.exe that -ContinueFrom puts in runs\<Run>\bin, so a later build
 # in this checkout cannot change a match half way. A match whose file is complete is skipped.
 param([string]$Init = 'models\stage-imitation.pt', [string]$Setting = 'both', [double]$Hours = 24,
@@ -122,7 +122,7 @@ if ($Copy -gt 0) {
     }
     $dir = Join-Path $runs 'h2h'
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
-    foreach ($other in @(($Copy - 4), 24) | Select-Object -Unique) {
+    foreach ($other in @(($Copy - 4), 24, 72) | Select-Object -Unique) {
         if ($other -ge $Copy) { continue }
         $old = Join-Path $runs ('hour-{0:D2}.mjnn' -f $other)
         if (-not (Test-Path $old)) { Write-Output "missing $old"; $code = 1; continue }
