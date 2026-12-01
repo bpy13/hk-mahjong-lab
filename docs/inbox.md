@@ -78,6 +78,7 @@ Example, Why it matters, Options with the Default marked. The orchestrator turns
   - Why it matters: the game server's network is still hour 24, and hours 48 and 72 both beat it clearly. Between 48 and 72 these tests see no difference. Hour 72 is the only copy with a 40,000-deal check (hour 48's was dropped when training went on). Another 24 h of training would likely add little at this setting. No default changed and no network is in the app.
   - Options: (a) put hour 72 (`runs\luckless48\final.mjnn`) in the app; (b) put hour 48 in the app; (c) keep hour 24; (d) (a), and stop training this setting.
   - Default: (d): hour 72 has the best measured figure and the largest check, and the curve is flat.
+  - ANSWER: Brian, 2026-12-02, on the app-network question: "we should use hour 72 but I suspect longer training would improve performance." = (a), hour 72 in the app; more training: orchestrator sent him the curve and asks.
   - Asked by the Task 34 worker (slot 1), 2026-11-30; figures from `runs\luckless48\final\vs-stage-40000.txt`, `hourly-match\` and `h2h\` in the workers clone.
 
 - **Run the Big 2 way for mahjong: a bot ladder, grade lines and a luck-removed rating from graded bot games, then puzzles from the bots' mistakes (about 310-560 CPU hours, no GPU). Approve the plan as written, or cut it?**
@@ -86,6 +87,7 @@ Example, Why it matters, Options with the Default marked. The orchestrator turns
   - Why it matters: every number here sets what players see: levels, grade words, ratings and the puzzle pool. Today's mahjong lines (0.3 / 1 / 3 / 8) and level ratings (600-1400) are guesses. The CPU cost is about 2-3 days of the cpu lane beside big2 and the other games. No paid calls.
   - Options: (a) approve Phase 13 as written; (b) approve without whole-hand puzzles (drop Task 45, saves about 60-150 CPU hours); (c) only the ladder, lines and rating first (Tasks 37-43, 46), puzzles after you see the lines; (d) wait until big2's Phase 6 ends (its Tasks 41 and 45 are still open), then start.
   - Default: (a).
+  - ANSWER: Brian, 2026-12-02, on the Phase 13 question: "b". = approve without whole-hand puzzles (Task 45 dropped).
   - Asked by the Task 36 worker (slot 1), 2026-12-01; plan text in `docs/plans/2026-11-16-self-play-network.md`, Phase 13.
 
 ## Answered
