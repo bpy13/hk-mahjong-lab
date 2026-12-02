@@ -125,6 +125,7 @@ Example, Why it matters, Options with the Default marked. The orchestrator turns
   - Options: (a) fine as is; (b) say what to change.
   - Default: (a).
   - Asked by the Task 40d worker (slot 1), 2026-12-02.
+  - Card sent 2026-12-02 (orchestrator chat).
 
 ## Answered
 
