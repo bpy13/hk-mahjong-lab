@@ -109,6 +109,14 @@ Example, Why it matters, Options with the Default marked. The orchestrator turns
   - Asked by the Task 40 worker (slot 1), 2026-12-02; figures from `runs/p13_ladder/ladder.json` in the workers clone (`pairings_chess`).
   - Card sent 2026-12-02 by the orchestrator.
 
+- **The draw-luck page is now visual at http://127.0.0.1:8036 (tile pictures, a chart per draw). Does it read the way you wanted, or what should change?**
+  - What it is: Task 40c, your "needs visual" on the Task 40b page. Same page and API, redrawn with the study UI's tile pictures: the four hands, melds, bonus tiles and rivers laid out as a table (the drawn tile set apart and outlined), the hand history as a list of tile pictures (摸 draws in blue, claims in brown, passes faded; ↑ ↓ to step), and per draw a chart with one column per tile that could have come (its picture and count under it, sorted by head value): head and oracle as blue and orange bars, play-out means with ±1 SE whiskers once you press 開始 (32/128/512), the real tile's column outlined, and the luck numbers in large type. Two views: 運氣 (luck, both values on one zero line; default) and 估值 (raw values with each mean dashed). Hover a column for its numbers; 數字表 opens the old table. The starting hand against 32 others is shown as tile rows with a bar from 0 per value. Light and dark both. The old text page still runs on port 8035 until someone allowed to stop its process (PID 39136, started by an earlier run) restarts it there on the new build.
+  - Example: seed 1, step 8 (North draws 八索): head luck −0.21 (19th of 34), oracle −0.64 (30th), play-out luck −4.53 (27th of 34, 32 hands a tile, 204 s). With play-outs on, their spread (about ±20 points) dwarfs both values' spread (about ±2), which is the Task 40b finding in one picture.
+  - Why it matters: a checkpoint; you asked to see draw luck, and this is the page to judge the values against play-outs by eye before job 633's table over 200 draws.
+  - Options: (a) fine as is; (b) say what to change (layout, chart, labels).
+  - Default: (a).
+  - Asked by the Task 40c worker (slot 1), 2026-12-02; screenshots in `runs/p13_drawluck_shots/` of the workers clone (`s-draw-light.png`, `s-po-light.png`, `s-postats-dark.png`, `s-board-dark.png`, `s-start-light.png`).
+
 ## Answered
 
 - **The 24-hour self-play network beats the three-stage bot by +1.21 ± 0.27 points a hand over 40,000 deals. Stop and take it, train it another 24 hours, or try the paired setting?**

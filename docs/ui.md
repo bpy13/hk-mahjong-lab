@@ -126,7 +126,7 @@ $env:PYTHONPATH = "python"          # a worker checkout; not needed after `pip i
 uvicorn mahjong.server.drawluck_app:app --port 8035
 ```
 
-Open http://127.0.0.1:8035. It needs `runs/luckless48/final.mjnn` and `final.pt` (the
+Open http://127.0.0.1:8035. For now (2026-12-02) the new build (Task 40c) runs on **8036** (`--port 8036`): the 8035 process still serves the old text page until it is restarted. It needs `runs/luckless48/final.mjnn` and `final.pt` (the
 hour-72 network and its trainer checkpoint).
 
 * **發牌開打** (deal and play): a seed (`HkState(seed)`) or a wall of Task 40's ladder
