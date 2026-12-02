@@ -116,6 +116,7 @@ Example, Why it matters, Options with the Default marked. The orchestrator turns
   - Options: (a) fine as is; (b) say what to change (layout, chart, labels).
   - Default: (a).
   - Asked by the Task 40c worker (slot 1), 2026-12-02; screenshots in `runs/p13_drawluck_shots/` of the workers clone (`s-draw-light.png`, `s-po-light.png`, `s-postats-dark.png`, `s-board-dark.png`, `s-start-light.png`).
+  - Card sent 2026-12-02 (orchestrator chat).
 
 ## Answered
 
