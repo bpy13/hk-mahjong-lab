@@ -97,6 +97,7 @@ Example, Why it matters, Options with the Default marked. The orchestrator turns
   - Options: (a) keep 265 walls and the shared config; this game's bots sit at 0-1,400 and players near 1,500 would be rated above the best bot until real player data say otherwise; (b) 800-wall sessions for mahjong only (best bot 2,986, `medium` 2,216, `hard` 2,525, `easy` still 0), the one per-game setting in the shared config; (c) keep 265 walls but zero at 0 for mahjong (`net` 2,150, `medium` 1,707, `easy` 289); (d) a longer session for all four games (Big 2's best would go to about 5,600 at 800 walls, so each game would refit).
   - Default: (a), by your words that the choice is irrelevant without real player data and that one config serves all four games; the session length stays a one-line flag so (b) or (c) is a refit of the stored matches, no new play.
   - Asked by the Task 40 worker (slot 1), 2026-12-02; figures from `runs/p13_ladder/ladder.json` in the workers clone (`chess_by_session`, `chess_with_alt_zero`).
+  - Card sent 2026-12-02 by the orchestrator.
 
 - **The luck term (4 sampled hands of the hour-72 network a wall, weight 1) lowers the variance of the adjusted result on 56 of 59 pairings, median 33 %, but raises it 7-13 % on three tables where the network plays a near-equal. Keep it as is, or pay about 9 thread-hours for 16 samples a wall?**
   - What it is: Task 40's chess-style rating subtracts each seat's luck (the deal's mean score for that seat over 4 sampled self-play hands of the reference network at temperature 1). Variance of the seat difference with against without the term: cut on 56 pairings (20-60 % on most tables, over 100 % on `random` and `easy` tables); raised on `net` vs `net-h24` (+12 %, 240 walls), `net` vs `stage` (+7 %, 60 walls) and `net-t1` vs `stage` (+13 %, 60 walls). Big 2's rule `min(1, 0.25 + R / 4000)` cuts only a median 14 % and raises variance on those three plus `easy` vs `net-h24`, so weight 1 is the better setting, as you asked. The ladder's order does not depend on the term (the per-hand fit orders the rungs). Report: `docs/study-results/elo-ladder.md` §5.
@@ -105,6 +106,7 @@ Example, Why it matters, Options with the Default marked. The orchestrator turns
   - Options: (a) keep weight 1 and 4 samples for the ladder, and have Task 43 fit the shown rating with 16 samples a wall in its own run; (b) rerun the ladder's luck terms now with 16 samples (about 9 thread-hours, ratings shift a little, order unchanged); (c) a mixed reference, 8 network + 8 `stage` samples a wall, same cost as (b); (d) weight 1 only where it lowers variance, which breaks the one-rule-everywhere config.
   - Default: (a).
   - Asked by the Task 40 worker (slot 1), 2026-12-02; figures from `runs/p13_ladder/ladder.json` in the workers clone (`pairings_chess`).
+  - Card sent 2026-12-02 by the orchestrator.
 
 ## Answered
 
