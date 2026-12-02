@@ -1,6 +1,7 @@
 # Board
 
 ## Workers
+- slot 1: Task 40b (draw-luck page), building since 2026-12-02 14:37
 
 ## Results
 - Task 42a (slot 1, 2026-12-02, waiting: queue job 632): the mistake miner is built and tested (`experiments/mine_mistakes.py`, `_job.ps1`, `python/tests/test_mine_mistakes.py`, 4 pass); job 632 labels 50 hands in each of four bands (easy, net-t4.47, net-t3.07, net) with every legal move scored by the network search (`k-all n64 fast d4`, about 1.9 s a decision on one thread, about 8 thread-h); §0 of `docs/study-results/mistakes.md` and the tick follow when it ends. No paid calls.
