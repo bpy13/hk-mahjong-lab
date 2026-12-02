@@ -213,15 +213,18 @@ def test_page_rank_by_orders_and_ranks() -> None:
         code
         + f"const rows={json.dumps(rows)}, po={json.dumps(po)};"
         + "const o=(k,p)=>orderRows(rows,k,p).map(r=>[r.tile,r.shown_rank]);"
-        + "const r=[o('policy',null),o('oracle',null),o('po',po),o('po',null)];"
+        + "const r=[o('policy',null),o('oracle',null),o('po',po),o('po',null),o('distilled',null)];"
         + "console.log(JSON.stringify(r));"
     )
     out = subprocess.run([node, "-e", js], capture_output=True, text=True, check=True).stdout
-    head, oracle, playout, fallback = json.loads(out)
+    head, oracle, playout, fallback, missing = json.loads(out)
     assert head == [[1, 1], [2, 2], [3, 3]]
     assert oracle == [[2, 1], [3, 1], [1, 3]]  # tie shares rank 1, then rank 3
     assert playout == [[2, 1], [3, 2], [1, 3]]
-    assert fallback == head  # no play-outs yet: falls back to policy
+    assert fallback == head  # no play-outs and no distilled value in these rows: policy
+    assert missing == head
+    assert 'let RANKBY = "distilled"' in html  # Task 40g: distilled is the default ranking
+    assert html.index("  distilled:") < html.index("  policy:")  # and the first number shown
 
 
 def test_percentile_counts_ties_half() -> None:
@@ -253,5 +256,7 @@ def test_policy_scores_on_real_draws() -> None:
         else:
             assert sc["keep"][i] > drawluck.WIN_SCORE
     luck = drawluck.draw_luck(draws[0], k=2)
-    assert luck["rows"][0]["rank_policy"] == 1  # rows come best policy first
+    assert luck["rows"][0][f"rank_{drawluck.METHODS[0]}"] == 1  # best first
+    first = "distilled" if "distilled" in drawluck.POINT_METHODS else "policy"
+    assert drawluck.METHODS[0] == first
     assert 0 <= luck["actual"]["policy"]["percentile"] <= 100

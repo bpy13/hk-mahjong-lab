@@ -135,8 +135,8 @@ hour-72 network and its trainer checkpoint).
   drawn tile outlined; 打 discard; 碰 槓 上 食糊 claims in brown; 過 passes faded); ↑ ↓ step.
   Above the draw, the table: all four hands (the drawn tile set apart and outlined), melds,
   bonus tiles and rivers (claimed discards faded), wall count in the middle.
-* **policy** (Task 40f, replaces the old head): the hour-72 network's own move preference as the
-  default ranking: `1 − P(discard the drawn tile's type)` over the legal moves from the drawer's
+* **policy** (Task 40f, replaces the old head): the hour-72 network's own move preference, the second
+  choice on the rank-by radio (Task 40g: **distilled** is the default again, first in the hero box): `1 − P(discard the drawn tile's type)` over the legal moves from the drawer's
   view, a declared win highest. A preference score, not points, so its luck is the drawn tile's
   rank and percentile among the count-weighted alternatives (hero box, tooltip, table); the score
   sits under each tile and the bars show only the values in points. No policy in the starting-hand
@@ -151,7 +151,7 @@ hour-72 network and its trainer checkpoint).
   fails when the sprite is stale; rewrite it with
   `UPDATE_TILE_SPRITE=1 npx vitest run src/tileSprite.test.ts` (in `web/`).
 * **The chart** (Task 40c): one column per tile that could have been drawn, its picture and
-  count on the axis, sorted by the chosen ranking (default policy); oracle (orange) and distilled bars, play-out
+  count on the axis, sorted by the chosen ranking (default distilled); oracle (orange) and distilled bars, play-out
   means as dots with ±1 SE whiskers once run, the real tile's column outlined. 運氣 view
   (default) plots luck, so both values share the zero line; 估值 view plots raw values with
   each method's count-weighted mean dashed. Hover a column for its numbers; 數字表 opens the

@@ -67,7 +67,8 @@ DISTILLED = str(ROOT / "runs" / "p13_distill" / "value-distilled.mjnn")
 #: The values, as the page and the tables name them (``distilled`` only with its file).
 POINT_METHODS = ("oracle",) + (("distilled",) if Path(DISTILLED).exists() else ())
 #: Task 40f: ``policy`` (the main head's preference, a score not points) replaces ``head``.
-METHODS = ("policy",) + POINT_METHODS
+#: Task 40g: ``distilled`` (the default ranking) first, so the rows come best distilled first.
+METHODS = (("distilled",) if "distilled" in POINT_METHODS else ()) + ("policy", "oracle")
 #: The value head's training scale (``sign(x) * ln(1 + |x| / 8)``, ``VALUE_LOG_SCALE``).
 VALUE_LOG_SCALE = 8.0
 
@@ -272,8 +273,8 @@ def percentile(value: dict[int, float], count: dict[int, int], tile: int) -> flo
 def luck_table(
     tiles: list[int], count: dict[int, int], value: dict[str, dict[int, float]], drawn: int
 ) -> dict[str, Any]:
-    """Rows (best ``head`` value first) with each method's value, luck and rank; per method
-    the count-weighted mean and the actual tile's rank and luck."""
+    """Rows (best first by the first method, ``distilled``) with each method's value, luck
+    and rank; per method the count-weighted mean and the actual tile's rank and luck."""
     total = sum(count[t] for t in tiles)
     mean = {m: sum(count[t] * v[t] for t in tiles) / total for m, v in value.items()}
     rank = {m: ranked(v) for m, v in value.items()}

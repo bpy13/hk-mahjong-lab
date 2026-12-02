@@ -134,21 +134,22 @@ const NUM = "一二三四五六七八九", SUITS = "萬筒索", HON = ["東", "�
 const tileName = (t) => t < 27 ? NUM[t % 9] + SUITS[Math.floor(t / 9)] : t < 34 ? HON[t - 27] : BON[t - 34];
 let hand = null, sel = null, L = null, PO = null, MODE = "luck", SHOWN = [];
 /** The rankings the server computes: policy (a preference score, not points; Task 40f), oracle, and distilled when runs/p13_distill/value-distilled.mjnn exists (both in points). */
-const DESC = {
+const DESC = {  // order = the order shown: distilled first (Task 40g)
+  distilled: "distilled：只看可見牌、學 oracle 平均的估值頭（Task 40e）",
   policy: "policy：主網絡的出牌取向（1 − 打出這種牌的機率；不是分數）",
   oracle: (k) => `oracle：checkpoint critic，${k} 次重發平均`,
-  distilled: "distilled：只看可見牌、學 oracle 平均的估值頭（Task 40e）",
 };
 const methodsOf = (o) => Object.keys(DESC).filter((m) => o && o[m] !== undefined);
-let METHODS = ["policy", "oracle"];
+let METHODS = ["distilled", "policy", "oracle"];
 /** The methods in points (the chart's bars); the policy score is on its own 0-1 scale. */
 const pointsOf = () => METHODS.filter((m) => m !== "policy");
-let RANKBY = "policy";
+let RANKBY = "distilled";  // Task 40g default; falls back to policy where the file is missing (orderRows)
 try { const v = localStorage.getItem("drawluck.rankby"); if (v in DESC || v === "po") RANKBY = v; } catch (e) { /* storage blocked */ }
 // ORDER-BEGIN
 /** Rows sorted high to low by `key` (a method: policy | oracle | distilled, or po), each with `shown_rank` (ties share the best rank). `po` maps tile -> play-out row. */
 function orderRows(rows, key, po) {
-  if (key === "po" && !po) key = "policy";
+  if (key === "po" && !po) key = "distilled";
+  if (key !== "po" && rows.length && rows[0]["value_" + key] === undefined) key = "distilled";
   if (key !== "po" && rows.length && rows[0]["value_" + key] === undefined) key = "policy";
   const v = (r) => key === "po" ? po[r.tile].po_mean : r["value_" + key];
   const out = rows.map((r) => ({ ...r })).sort((a, b) => v(b) - v(a) || a.tile - b.tile);
@@ -306,7 +307,7 @@ function renderLuck(L) {
       its luck is the tile's rank and percentile among the count-weighted alternatives, and its number is shown under each tile. <b>oracle</b> = the checkpoint's critic (<code>final.pt</code>) with its oracle input, averaged over ${L.k} re-deals of everything
       hidden from the drawer. ${METHODS.includes("distilled") ? `<b>distilled</b> = a value head on the same trunk that reads only the visible tiles,
       trained to predict the oracle average (Task 40e, <code>runs/p13_distill/value-distilled.mjnn</code>).` : ""} All in the drawer's expected final points. <b>Play-outs</b> play each alternative to the end with the
-      network at every seat (temperature 1, hidden tiles re-dealt). Bars (points only) sorted by the chosen ranking (default policy); the number under each tile is how many
+      network at every seat (temperature 1, hidden tiles re-dealt). Bars (points only) sorted by the chosen ranking (default distilled); the number under each tile is how many
       of it the drawer could have drawn.</p>`;
 }
 
@@ -334,7 +335,7 @@ function niceTicks(lo, hi, n = 5) {
 /** Bars: one per value method per alternative, sorted by the chosen method; play-out dots with ±1 SE. */
 function drawChart() {
   const po = PO ? Object.fromEntries(PO.rows.map((r) => [r.tile, r])) : null;
-  const by = RANKBY === "po" && !po ? "policy" : RANKBY;
+  const by = RANKBY === "po" && !po ? "distilled" : RANKBY;
   const rows = SHOWN = orderRows(L.rows, by, po);
   const ra = rows.find((r) => r.actual);
   $("rankPoLabel").style.display = po ? "" : "none";
