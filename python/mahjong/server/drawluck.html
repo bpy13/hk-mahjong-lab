@@ -132,7 +132,19 @@ const $ = (id) => document.getElementById(id);
 const WINDS = ["東", "南", "西", "北"];
 const NUM = "一二三四五六七八九", SUITS = "萬筒索", HON = ["東", "南", "西", "北", "白", "發", "中"], BON = ["梅", "蘭", "菊", "竹", "春", "夏", "秋", "冬"];
 const tileName = (t) => t < 27 ? NUM[t % 9] + SUITS[Math.floor(t / 9)] : t < 34 ? HON[t - 27] : BON[t - 34];
-let hand = null, sel = null, L = null, PO = null, MODE = "luck";
+let hand = null, sel = null, L = null, PO = null, MODE = "luck", SHOWN = [];
+let RANKBY = "head";
+try { const v = localStorage.getItem("drawluck.rankby"); if (v === "head" || v === "oracle" || v === "po") RANKBY = v; } catch (e) { /* storage blocked */ }
+// ORDER-BEGIN
+/** Rows sorted high to low by `key` (head | oracle | po), each with `shown_rank` (ties share the best rank). `po` maps tile -> play-out row. */
+function orderRows(rows, key, po) {
+  if (key === "po" && !po) key = "head";
+  const v = (r) => key === "head" ? r.value_head : key === "oracle" ? r.value_oracle : po[r.tile].po_mean;
+  const out = rows.map((r) => ({ ...r })).sort((a, b) => v(b) - v(a) || a.tile - b.tile);
+  out.forEach((r, i) => { r.shown_rank = i > 0 && v(out[i - 1]) === v(r) ? out[i - 1].shown_rank : i + 1; });
+  return out;
+}
+// ORDER-END
 const f = (x, d = 2) => (x === null || x === undefined || Number.isNaN(x)) ? "–" : Number(x).toFixed(d);
 const sf = (x, d = 2) => (x === null || x === undefined) ? "–" : (x > 0 ? "+" : x < 0 ? "−" : "") + Math.abs(x).toFixed(d);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -215,6 +227,11 @@ async function show(i) {
   if (L) {
     drawChart(); wireChart();
     for (const r of document.querySelectorAll('input[name="mode"]')) r.onchange = () => { MODE = r.value; drawChart(); };
+    for (const r of document.querySelectorAll('input[name="rankby"]')) r.onchange = () => {
+      RANKBY = r.value;
+      try { localStorage.setItem("drawluck.rankby", RANKBY); } catch (e) { /* storage blocked */ }
+      drawChart();
+    };
   }
   if ($("poBtn")) $("poBtn").onclick = () => runPlayouts(i);
   if ($("startBtn")) $("startBtn").onclick = () => runStart(i);
@@ -263,6 +280,11 @@ function renderLuck(L) {
     <div class="controls" style="margin:6px 0">顯示：
       <label><input type="radio" name="mode" value="luck" ${MODE === "luck" ? "checked" : ""}> 運氣 luck（value − 加權平均，兩種估值同一基線）</label>
       <label><input type="radio" name="mode" value="value" ${MODE === "value" ? "checked" : ""}> 估值 value（原始預期分）</label></div>
+    <div class="controls" style="margin:6px 0">排序 rank by：
+      <label><input type="radio" name="rankby" value="head" ${RANKBY === "head" ? "checked" : ""}> head</label>
+      <label><input type="radio" name="rankby" value="oracle" ${RANKBY === "oracle" ? "checked" : ""}> oracle</label>
+      <label id="rankPoLabel" style="${PO ? "" : "display:none"}"><input type="radio" name="rankby" value="po" ${RANKBY === "po" ? "checked" : ""}> play-out mean</label>
+      <span id="rankNote" class="mute"></span></div>
     <div class="chartwrap"><svg id="chart" role="img" aria-label="每隻可摸到的牌的估值"></svg></div>
     <div class="controls">實打 play-outs：<select id="poN"><option>32</option><option>128</option><option>512</option></select> 局／每隻牌
       <button id="poBtn">開始</button> <span id="poStatus" class="mute"></span></div>
@@ -271,7 +293,7 @@ function renderLuck(L) {
     <p class="note"><b>head</b> = the exported <code>final.mjnn</code> value head, run without the oracle input it was trained with.
       <b>oracle</b> = the checkpoint's critic (<code>final.pt</code>) with its oracle input, averaged over ${L.k} re-deals of everything
       hidden from the drawer. Both in the drawer's expected final points. <b>Play-outs</b> play each alternative to the end with the
-      network at every seat (temperature 1, hidden tiles re-dealt). Bars sorted by head value; the number under each tile is how many
+      network at every seat (temperature 1, hidden tiles re-dealt). Bars sorted by the chosen ranking (default head value); the number under each tile is how many
       of it the drawer could have drawn.</p>`;
 }
 
@@ -299,7 +321,12 @@ function niceTicks(lo, hi, n = 5) {
 
 /** Bars: head and oracle value per alternative, sorted by head; play-out dots with ±1 SE. */
 function drawChart() {
-  const rows = L.rows, po = PO ? Object.fromEntries(PO.rows.map((r) => [r.tile, r])) : null;
+  const po = PO ? Object.fromEntries(PO.rows.map((r) => [r.tile, r])) : null;
+  const by = RANKBY === "po" && !po ? "head" : RANKBY;
+  const rows = SHOWN = orderRows(L.rows, by, po);
+  const ra = rows.find((r) => r.actual);
+  $("rankPoLabel").style.display = po ? "" : "none";
+  $("rankNote").textContent = ra ? `實際摸到：第 ${ra.shown_rank} / ${rows.length} 名（按 ${by === "po" ? "play-out mean" : by}）` : "";
   const luck = MODE === "luck";
   const vh = (r) => luck ? r.luck_head : r.value_head, vo = (r) => luck ? r.luck_oracle : r.value_oracle;
   const vp = (p) => luck ? p.po_luck : p.po_mean;
@@ -367,7 +394,7 @@ function wireChart() {
   $("chart").addEventListener("mousemove", (e) => {
     const t = e.target.closest(".hov");
     if (!t) { tip.style.display = "none"; return; }
-    const r = L.rows[Number(t.dataset.i)], p = PO && PO.rows.find((q) => q.tile === r.tile);
+    const r = SHOWN[Number(t.dataset.i)], p = PO && PO.rows.find((q) => q.tile === r.tile);
     tip.innerHTML = `<div style="display:flex;gap:8px;align-items:center">${tile(r.tile, "md", r.actual ? "hi" : "")}<div><b>${r.zh}</b> ×${r.count}${r.actual ? "　<b>實際摸到</b>" : ""}<br>
       機會 ${(100 * r.chance).toFixed(1)}%</div></div>
       <span class="sw" style="background:var(--head)"></span> head <b>${f(r.value_head)}</b>，luck ${sf(r.luck_head)}，第 ${r.rank_head} 名<br>

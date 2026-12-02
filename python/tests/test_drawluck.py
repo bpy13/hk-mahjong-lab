@@ -133,6 +133,7 @@ def test_page_api() -> None:
     assert c.post("/api/hand", json={"ladder": "5:3"}).json()["source"]["kind"] == "ladder"
 
 
+@needs_nets
 def test_action_tile() -> None:
     """The tile a history line shows (Task 40c): discards, kongs and chows from the code,
     claims on a discard from the claim; none for pass and self-drawn win."""
@@ -181,3 +182,39 @@ def test_study_stats_on_synthetic_draws() -> None:
     assert st["pooled_r"] < 0.9  # the noisy reference hides the agreement...
     assert st["pooled_r_corrected"] == pytest.approx(1.0, abs=0.1)  # ...the correction finds it
     assert mod.stats(recs, "oracle")["bias"] == pytest.approx(2.0, abs=0.3)
+
+
+def test_page_rank_by_orders_and_ranks() -> None:
+    """Task 40d: the page's `orderRows` sorts by head, oracle or play-out mean and re-ranks."""
+    import json
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    import pytest
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not installed")
+    html = (Path(__file__).parents[1] / "mahjong" / "server" / "drawluck.html").read_text(
+        encoding="utf-8"
+    )
+    code = html.split("// ORDER-BEGIN")[1].split("// ORDER-END")[0]
+    rows = [
+        {"tile": 1, "value_head": 3.0, "value_oracle": 1.0, "actual": False},
+        {"tile": 2, "value_head": 2.0, "value_oracle": 5.0, "actual": True},
+        {"tile": 3, "value_head": 1.0, "value_oracle": 5.0, "actual": False},
+    ]
+    po = {1: {"po_mean": 0.0}, 2: {"po_mean": 9.0}, 3: {"po_mean": 4.0}}
+    js = (
+        code
+        + f"const rows={json.dumps(rows)}, po={json.dumps(po)};"
+        + "const o=(k,p)=>orderRows(rows,k,p).map(r=>[r.tile,r.shown_rank]);"
+        + "console.log(JSON.stringify([o('head',null),o('oracle',null),o('po',po),o('po',null)]));"
+    )
+    out = subprocess.run([node, "-e", js], capture_output=True, text=True, check=True).stdout
+    head, oracle, playout, fallback = json.loads(out)
+    assert head == [[1, 1], [2, 2], [3, 3]]
+    assert oracle == [[2, 1], [3, 1], [1, 3]]  # tie shares rank 1, then rank 3
+    assert playout == [[2, 1], [3, 2], [1, 3]]
+    assert fallback == head  # no play-outs yet: falls back to head
