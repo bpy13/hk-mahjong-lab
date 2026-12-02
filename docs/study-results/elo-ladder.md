@@ -7,11 +7,12 @@ chess, so still need adjustment"; 2026-12-02: "should subtract as much luck as p
 fine for weaker tables to be noisier", "I insist that players should sit near 1500, or at least
 below 2000".
 
-Status (slot 2, 2026-12-02): the code, its tests and the job are in; the matches run as cpu-lane
-queue job 624 (`jobq.ps1 log 624`; progress in `runs\p13_ladder\progress.txt`, log
-`runs\p13_ladder\elo_ladder.log`; the result files `runs\p13_ladder\ladder.json` and
-`ladder.md`). Sections 3 to 5 are written by the run that reads them. The timings of §2 are
-from this checkout before the job was queued.
+Status (slot 1, 2026-12-02): done. The matches ran as cpu-lane queue job 624 (06:30-13:06, exit 0,
+`jobq.ps1 log 624`) in checkout `hk-mahjong-lab-2`; the result files are copied to
+`runs\p13_ladder\` in the workers clone (`ladder.json`, `ladder.md`, the stage files and the log).
+Two questions are in the inbox: the session length (this game's best bot lands at 1,400 on the
+shared config, §4) and the luck samples (§5). The timings of §2 are from before the job was
+queued; §3 has the real ones.
 
 ## 1. Method
 
@@ -104,20 +105,146 @@ records the real numbers in `runs\p13_ladder\timing.json`.
 
 ## 3. Span and rungs
 
-RESULT-PLACEHOLDER (from `runs\p13_ladder\span.json` and `rungs_stage.json`: the chess-style
-span random → net, the targets, each probe's τ and rating, which targets an existing level
-filled).
+Job 624 (cpu lane, 8 threads, CPUs 4-19) ran 2026-12-02 06:30-13:06, exit 0: 6 h 36 min wall,
+50.0 thread-hours of play and 2.2 of luck terms, 35,840 hands on 8,890 walls, inside the 40-55
+thread-hour estimate. Real timing (`timing.json`, 8 walls on 8 threads, seconds a hand):
+`random` 0.00005, `efficiency` 0.0004, `defensive` 0.0019, `value` 0.0018, `stage` 0.0046, the
+networks 0.036-0.042, `pimc:samples=96,candidates=4` 2.81 (3.05 with the belief model); a wall's
+4 luck hands 0.15 s. The PIMC rungs took 4.5 of the 6.6 hours.
+
+**Span** (60 walls a pairing, `span.json`): chess-style `random` −750 → `net` 1,274, a span of
+2,024 points (the plan's guess of 3,600 assumed Big 2's spread). Five targets at equal steps of
+337 points: −413, −75, 262, 599, 936 (`rungs_stage.json`).
+
+| target | filled by | rating at placement | how |
+|---:|---|---:|---|
+| −413 | `easy` | −468 | existing level, within a quarter step |
+| −75 | `net-t5.92` | −103 | bisection on log τ: 4.47 (239), 9.46 (−504), 6.5 (−232), 5.39 (57), 5.92 accepted |
+| 262 | `net-t4.47` | 239 | the first probe of the step above, kept |
+| 599 | `net-t3.07` | 596 | probes 2.11 (1,034), then 3.07 accepted |
+| 936 | `medium` | 903 | existing level |
+
+The final fit (250 walls a pairing) moved the probes: `net-t5.92` −29, `net-t4.47` 328,
+`net-t3.07` 938, so `net-t3.07` and `medium` coincide (19 chess points, 23 per-hand Elo apart)
+and the step from `net-t4.47` to them is 610 points, not 337. The ladder as handed to Task 41 is
+`random`, `easy`, `net-t5.92`, `net-t4.47`, `net-t3.07`, `medium`, `net` (`ladder.json`
+`ladder`); the other levels sit on the same scale as `kind: level`. A side result: the network
+**sampled at τ = 1** (`net-t1`, a probe) rated level with the greedy network (per-hand 159 vs
+160; chess 1,469 vs 1,400 shown, within the ranges), so sampling costs nothing in strength and
+gives varied play.
 
 ## 4. The ladder
 
-RESULT-PLACEHOLDER (from `runs\p13_ladder\ladder.json` / `ladder.md`: every rung's setting,
-chess-style rating with its 95 % range, the luck-rule and no-luck columns, the per-hand Elo and
-range, walls; every adjacent per-hand gap with its range and whether it is within ±25 or the
-cap reached and why; strict order; the app's five levels on the scale; the session-length table;
-where the best bot lands against Big 2's 3045).
+Chess-style rating: 265-wall sessions, `random` = −750, luck weight 1; per-hand Elo anchored
+`random` = 0; 95 % ranges by bootstrap over walls (`ladder.json`, `ladder.md`).
+
+| rung | kind | setting | rating | 95 % range | luck-rule | no luck | per-hand Elo | range | walls |
+|---|---|---|---:|---|---:|---:|---:|---|---:|
+| `random` | ladder | `random` | **−750** | [−750, −750] | −750 | −750 | 0 | [0, 0] | 860 |
+| `easy` | ladder | `efficiency` | **−461** | [−524, −395] | −270 | −220 | 21 | [16, 26] | 1,210 |
+| `net-t5.92` | ladder | `net:...,temperature=5.92` | **−29** | [−119, 55] | 258 | 330 | 42 | [38, 47] | 1,200 |
+| `net-t4.47` | ladder | `net:...,temperature=4.47` | **328** | [241, 420] | 677 | 781 | 68 | [63, 74] | 1,650 |
+| `net-t3.07` | ladder | `net:...,temperature=3.07` | **938** | [840, 1,019] | 1,324 | 1,460 | 114 | [108, 121] | 1,250 |
+| `medium` | ladder | `defensive` | **957** | [857, 1,058] | 1,345 | 1,477 | 137 | [130, 143] | 1,710 |
+| `hard` | level | `value` | **1,135** | [1,025, 1,251] | 1,514 | 1,646 | 142 | [135, 149] | 1,490 |
+| `expert-old-belief` | level | `pimc:samples=96,candidates=4,belief=models/belief.mjnn` | **1,184** | [1,068, 1,307] | 1,569 | 1,711 | 142 | [135, 149] | 1,350 |
+| `expert-old` | level | `pimc:samples=96,candidates=4` | **1,210** | [1,096, 1,307] | 1,603 | 1,754 | 140 | [133, 147] | 1,600 |
+| `stage` | level | `stage` | **1,248** | [1,148, 1,389] | 1,628 | 1,770 | 139 | [133, 146] | 1,740 |
+| `net-h24` | level | `net:path=runs/luckless/final.mjnn` | **1,355** | [1,240, 1,485] | 1,731 | 1,864 | 154 | [146, 162] | 1,240 |
+| `net` | ladder | `net:path=runs/luckless48/final.mjnn` | **1,400** | [1,252, 1,543] | 1,781 | 1,926 | 160 | [151, 169] | 1,000 |
+
+(`net:...` = `net:path=runs/luckless48/final.mjnn`; "luck-rule" = Big 2 Task 68's weight
+`min(1, 0.25 + R / 4000)`; "no luck" = raw points. The whole per-hand ladder spans 160 Elo
+because most hands are drawn between two seats that both score 0.)
+
+**Adjacent gaps, per-hand fit** (the sizing rule): every gap's 95 % half-width is 4-8 Elo after
+250 walls (4,000 pairwise results), so `gaps_within_25` is true at the pilot size and no pairing
+grew. `strict_order_per_hand` is true on the point estimates:
+
+| lower | upper | per-hand gap | 95 % range | chess gap |
+|---|---|---:|---|---:|
+| `random` | `easy` | +21 | [16, 26] | +289 |
+| `easy` | `net-t5.92` | +21 | [16, 26] | +431 |
+| `net-t5.92` | `net-t4.47` | +26 | [21, 32] | +357 |
+| `net-t4.47` | `net-t3.07` | +46 | [40, 51] | +610 |
+| `net-t3.07` | `medium` | +23 | [17, 29] | +19 |
+| `medium` | `stage` | +3 | [−4, 10] | +291 |
+| `stage` | `expert-old` | +0 | [−6, 7] | −38 |
+| `expert-old` | `expert-old-belief` | +2 | [−5, 8] | −26 |
+| `expert-old-belief` | `hard` | +0 | [−7, 7] | −49 |
+| `hard` | `net-h24` | +12 | [4, 20] | +220 |
+| `net-h24` | `net` | +6 | [−4, 16] | +45 |
+
+**The middle is not separated.** `medium`, `stage`, `expert-old`, `expert-old-belief` and
+`hard` lie within 6 per-hand Elo of each other and every one of their four gaps has a range
+spanning 0: the per-hand fit cannot tell them apart, and the two scales order them differently
+(`same_order_on_both_scales` false; chess-style puts `hard` lowest of the four and `stage`
+highest, with ranges of about ±110 that all overlap). Only the chess-style scale separates
+`medium` from that group (957 vs `hard` 1,135, ranges touching). The two networks separate from
+the group (`hard` → `net-h24` +12 [4, 20]; +220 chess) but not from each other (+6 [−4, 16];
++45). So the strict order is a point-estimate order: a ladder that must show distinct rungs has
+seven of them (`random`, `easy`, `net-t5.92`, `net-t4.47`, `net-t3.07`/`medium`, `hard`, the
+networks). Why the old levels bunch: `defensive`, `value`, `stage` and the PIMC expert all
+inherit the same hand-building core and differ in defence, which moves points a hand but rarely
+who finishes a hand ahead.
+
+**The app's five levels** (`crates/app-api` today; `ladder.json` `app_levels`): `random` −750
+(shown 0), `easy` = `efficiency` −461 (shown 0), `medium` = `defensive` 957, `hard` = `value`
+1,135, expert = the hour-24 network 1,355; per-hand 0, 21, 137, 142, 154. The hour-72 network
+sits at 1,400. Task 41 picks the final rungs; with this data the natural five are `easy`,
+`net-t5.92` (or `net-t4.47`), `medium`, `hard` and a network, since `net-t4.47` → `medium` is a
+610-point hole and `stage`, the old experts and `hard` are one rung.
+
+**Where the best bot lands.** On the shared config this game's best bot is at **1,400**, Big 2's
+network at 2,888 and its PUCT-2000 at 2,995. Mahjong's luck is larger: a 265-wall session
+separates `net` from `random` by 7.2 session standard deviations, where Big 2's separates its
+network from random by about 12. The rating is linear in √N (`chess_by_session`, plus the rows
+above 400 by that rule):
+
+| session walls | `easy` | `net-t5.92` | `net-t4.47` | `medium` | `hard` | `stage` | `net-h24` | `net` |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 150 | −532 | −208 | 61 | 534 | 668 | 753 | 834 | 868 |
+| 265 (config) | −461 | −29 | 328 | 957 | 1,135 | 1,248 | 1,355 | 1,400 |
+| 400 | −394 | 135 | 574 | 1,347 | 1,566 | 1,705 | 1,837 | 1,892 |
+| 500 | −353 | 240 | 731 | 1,595 | 1,839 | 1,994 | 2,141 | 2,203 |
+| 700 | −280 | 422 | 1,002 | 2,024 | 2,314 | 2,497 | 2,671 | 2,744 |
+| 800 | −248 | 503 | 1,123 | 2,216 | 2,525 | 2,722 | 2,907 | 2,986 |
+
+A best bot near 3,000 needs about 806-wall sessions in this game. With the zero at 0 instead of
+−750 (`chess_with_alt_zero`): `easy` 289, `medium` 1,707, `hard` 1,885, `net` 2,150. A player
+who finishes level with a rung over a session sits at that rung's rating, so at 265 walls a
+player near 1,500 would be ahead of every bot here, and `easy` and the first probe show as 0.
+Session length is Brian's call (inbox, 2026-12-02); the driver takes it as `--session`.
 
 ## 5. Luck adjustment and variance
 
-RESULT-PLACEHOLDER (per pairing: variance cut with luck weight 1 and with the Big 2 rule; any
-pairing where weight 1 raises variance, with the proposed fix; the session-model check, model
-against drawn session win rates).
+Fifty-nine pairings (`pairings_chess`). The luck term with weight 1 (4 sampled hands of the
+hour-72 network a wall) **lowers the variance of the adjusted seat difference on 56 of them**,
+median cut 33 % (20-60 % on most tables; over 100 % on `random` and `easy` tables, where
+variance is small to begin with), and **raises it on three**: `net` vs `net-h24` +12 % (240
+walls), `net` vs `stage` +7 % (60), `net-t1` vs `stage` +13 % (60), each the reference network
+itself against a near-equal. Big 2's rule `min(1, 0.25 + R / 4000)` cuts a median 14 % and
+raises variance on those three and on `easy` vs `net-h24`, so weight 1 is the better setting
+here, as Brian asked.
+
+Why the three rise: the luck estimate is itself a mean of 4 sampled hands, so it carries noise of
+about a quarter of a hand's variance (SD about 45 points against a seat difference SD of 85-105).
+Subtracting it helps where the true luck correlation is strong (a weak seat's result follows
+the deal) and hurts where it is weak (two strong seats already play the deal out alike and most
+of the term is the sampling noise). The fix is more samples, not a smaller weight: 16 hands a
+wall quarters that noise (its SD to about 22 points) at about 4× the 2.2 thread-hours spent on
+luck, 9 thread-hours more over the whole ladder, no GPU; a mixed reference (network + `stage`
+samples) would also lower the correlation of the term with the network's own play on the three
+tables. Proposed to Brian in the inbox (2026-12-02); the default keeps weight 1 and 4 samples
+for the ladder and raises the samples where Task 43's shown rating is fitted.
+
+**Session model.** The session win chance from the normal model against the one drawn from the
+walls by bootstrap: mean absolute difference 0.057 over the 59 pairings, largest 0.24 (`expert-
+old` vs `net`, 100 walls: model 0.74, drawn 0.95). Eight pairings differ by more than 0.15, all
+with 60-100 walls, where a 265-wall session can only be drawn by resampling the same walls, so
+the model is the one the fit uses. On the 250-wall pairings the two agree within 0.1 except
+`medium` vs `net-t3.07` (0.53 vs 0.76), the coinciding pair.
+
+Files: `runs/p13_ladder/ladder.json`, `ladder.md`, `span.json`, `rungs_stage.json`,
+`fit_stage.json`, `timing.json`, `elo_ladder.log` (in the workers clone; produced in checkout
+`hk-mahjong-lab-2` by job 624 and copied). No GPU, no paid calls.
