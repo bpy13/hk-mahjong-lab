@@ -117,6 +117,7 @@ Example, Why it matters, Options with the Default marked. The orchestrator turns
   - Default: (a).
   - Asked by the Task 40c worker (slot 1), 2026-12-02; screenshots in `runs/p13_drawluck_shots/` of the workers clone (`s-draw-light.png`, `s-po-light.png`, `s-postats-dark.png`, `s-board-dark.png`, `s-start-light.png`).
   - Card sent 2026-12-02 (orchestrator chat).
+  - Answer: Brian, 2026-12-02: "idk what I'm supposed to say about the draw-luck page? I already approved the oracle version. What are you expecting from me?" -> page accepted as built; nothing more needed from him.
 
 - **The draw-luck chart can now be ranked by head, oracle or play-out mean (toggle above the chart). Is that what you meant?**
   - What it is: Task 40d, your "rank by oracle and by head". A 排序 rank-by choice above the per-draw chart re-sorts the bars and shows the drawn tile's rank under that order; the play-out option appears once play-outs have run; the choice is remembered.
@@ -145,6 +146,7 @@ Example, Why it matters, Options with the Default marked. The orchestrator turns
   - Default: (a).
   - Asked by the Task 40b worker (slot 2), 2026-12-02; figures from `runs/p13_drawluck/summary.md` in the workers clone.
   - Card sent 2026-12-02 (orchestrator chat).
+  - Answer: Brian, 2026-12-02: "idk what I'm supposed to say about the draw-luck page? I already approved the oracle version. What are you expecting from me?" -> page accepted as built; nothing more needed from him.
 
 ## Answered
 
