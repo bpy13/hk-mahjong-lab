@@ -126,6 +126,7 @@ Example, Why it matters, Options with the Default marked. The orchestrator turns
   - Default: (a).
   - Asked by the Task 40d worker (slot 1), 2026-12-02.
   - Card sent 2026-12-02 (orchestrator chat).
+  - Answer: Brian, 2026-12-02, after using the draw-luck page (Tasks 40c/40d): "oracle is clearly better than heads". Toggle accepted as built.
 
 ## Answered
 
