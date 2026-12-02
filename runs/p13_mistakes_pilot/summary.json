@@ -1,0 +1,98 @@
+{
+ "easy": {
+  "hands": 50,
+  "decisions": 5330,
+  "decisions_per_hand": 106.6,
+  "forced_share": 0.0,
+  "flat_share": 0.19174484052532834,
+  "label_seconds_per_decision": 1.6956526641651033,
+  "label_thread_hours": 2.5105079722222223,
+  "played_loss_mean": 0.44032472144846796,
+  "played_loss_p50_p90_p97": [
+   0.2025,
+   1.0183,
+   2.2311
+  ],
+  "share_above_lines": [
+   0.39925719591457753,
+   0.10283194057567317,
+   0.018105849582172703,
+   0.00255338904363974
+  ],
+  "rechecked": 289,
+  "same_best_share": 0.5916955017301038,
+  "same_word_share": 0.7231833910034602
+ },
+ "net-t4.47": {
+  "hands": 50,
+  "decisions": 4568,
+  "decisions_per_hand": 91.36,
+  "forced_share": 0.0004378283712784814,
+  "flat_share": 0.26127901883486643,
+  "label_seconds_per_decision": 1.84924897065265,
+  "label_thread_hours": 2.345464111111111,
+  "played_loss_mean": 1.0579512007115328,
+  "played_loss_p50_p90_p97": [
+   0.2585,
+   1.9951,
+   6.5237
+  ],
+  "share_above_lines": [
+   0.46516454195078566,
+   0.18677734954046843,
+   0.07115327601541654,
+   0.02282834272161281
+  ],
+  "rechecked": 255,
+  "same_best_share": 0.49019607843137253,
+  "same_word_share": 0.615686274509804
+ },
+ "net-t3.07": {
+  "hands": 50,
+  "decisions": 4482,
+  "decisions_per_hand": 89.64,
+  "forced_share": 0.00044622936189198104,
+  "flat_share": 0.22455357142857144,
+  "label_seconds_per_decision": 1.8295935491071431,
+  "label_thread_hours": 2.276827527777778,
+  "played_loss_mean": 0.8671086355785838,
+  "played_loss_p50_p90_p97": [
+   0.1975,
+   1.8277,
+   5.3529
+  ],
+  "share_above_lines": [
+   0.41421991940126657,
+   0.16868163500287853,
+   0.06275187104202648,
+   0.018422567645365574
+  ],
+  "rechecked": 247,
+  "same_best_share": 0.5020242914979757,
+  "same_word_share": 0.6072874493927125
+ },
+ "net": {
+  "hands": 50,
+  "decisions": 3751,
+  "decisions_per_hand": 75.02,
+  "forced_share": 0.0,
+  "flat_share": 0.1834177552652626,
+  "label_seconds_per_decision": 1.8579389496134364,
+  "label_thread_hours": 1.9358691666666665,
+  "played_loss_mean": 0.8619543258243552,
+  "played_loss_p50_p90_p97": [
+   0.1574,
+   1.6787,
+   5.1938
+  ],
+  "share_above_lines": [
+   0.3904668625530526,
+   0.1544237675481554,
+   0.05517466536075743,
+   0.016976820111002284
+  ],
+  "rechecked": 209,
+  "same_best_share": 0.583732057416268,
+  "same_word_share": 0.6220095693779905
+ }
+}

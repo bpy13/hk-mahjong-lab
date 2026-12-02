@@ -45,3 +45,8 @@ web/playwright-report/
 /runs/p13_ladder/*
 !/runs/p13_ladder/ladder.json
 !/runs/p13_ladder/ladder.md
+# Task 42a: the pilot's summary and puzzle candidates (the decision files are 29 MB, not kept).
+!/runs/p13_mistakes_pilot/
+/runs/p13_mistakes_pilot/*
+!/runs/p13_mistakes_pilot/summary.json
+!/runs/p13_mistakes_pilot/candidates.json

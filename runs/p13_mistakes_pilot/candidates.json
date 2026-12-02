@@ -1,0 +1,3298 @@
+[
+ {
+  "game": "easy-20",
+  "band": "easy",
+  "rung_elo": -461,
+  "seat": 2,
+  "turn": 34,
+  "phase": "turn",
+  "position": {
+   "seat": 2,
+   "hand": [
+    20,
+    20,
+    21,
+    25,
+    25
+   ],
+   "step": 34
+  },
+  "best": 21,
+  "bot_move": 20,
+  "bot_loss": 12.9767,
+  "bot_loss_se": 1.449,
+  "word": "blunder",
+  "moves": [
+   {
+    "action": 21,
+    "text": "discard 4s",
+    "ev": 14.2156,
+    "se": 1.7738,
+    "prior": 0.99999,
+    "loss": 0.0,
+    "loss_se": 0.0,
+    "rung_prob": null
+   },
+   {
+    "action": 20,
+    "text": "discard 3s",
+    "ev": 1.2389,
+    "se": 0.566,
+    "prior": 1e-05,
+    "loss": 12.9767,
+    "loss_se": 1.449,
+    "rung_prob": null
+   },
+   {
+    "action": 25,
+    "text": "discard 8s",
+    "ev": 0.636,
+    "se": 0.5505,
+    "prior": 0.0,
+    "loss": 13.5795,
+    "loss_se": 1.5553,
+    "rung_prob": null
+   }
+  ]
+ },
+ {
+  "game": "easy-36",
+  "band": "easy",
+  "rung_elo": -461,
+  "seat": 0,
+  "turn": 41,
+  "phase": "turn",
+  "position": {
+   "seat": 0,
+   "hand": [
+    12,
+    13,
+    13,
+    15,
+    15,
+    26,
+    26,
+    26
+   ],
+   "step": 41
+  },
+  "best": 12,
+  "bot_move": 13,
+  "bot_loss": 9.2931,
+  "bot_loss_se": 0.9337,
+  "word": "blunder",
+  "moves": [
+   {
+    "action": 12,
+    "text": "discard 4p",
+    "ev": 7.2801,
+    "se": 1.0397,
+    "prior": 0.99987,
+    "loss": 0.0,
+    "loss_se": 0.0,
+    "rung_prob": null
+   },
+   {
+    "action": 13,
+    "text": "discard 5p",
+    "ev": -2.0131,
+    "se": 0.2028,
+    "prior": 5e-05,
+    "loss": 9.2931,
+    "loss_se": 0.9337,
+    "rung_prob": null
+   },
+   {
+    "action": 26,
+    "text": "discard 9s",
+    "ev": -2.0787,
+    "se": 0.2415,
+    "prior": 7e-05,
+    "loss": 9.3587,
+    "loss_se": 0.8765,
+    "rung_prob": null
+   },
+   {
+    "action": 15,
+    "text": "discard 7p",
+    "ev": -2.3394,
+    "se": 0.2131,
+    "prior": 1e-05,
+    "loss": 9.6195,
+    "loss_se": 0.9051,
+    "rung_prob": null
+   }
+  ]
+ },
+ {
+  "game": "easy-32",
+  "band": "easy",
+  "rung_elo": -461,
+  "seat": 3,
+  "turn": 50,
+  "phase": "claim",
+  "position": {
+   "seat": 3,
+   "hand": [
+    14,
+    15,
+    20,
+    20,
+    20,
+    21,
+    22,
+    23,
+    29,
+    29
+   ],
+   "step": 50
+  },
+  "best": 105,
+  "bot_move": 103,
+  "bot_loss": 8.872,
+  "bot_loss_se": 0.759,
+  "word": "blunder",
+  "moves": [
+   {
+    "action": 105,
+    "text": "pung",
+    "ev": 9.2189,
+    "se": 0.6776,
+    "prior": 0.9697,
+    "loss": 0.0,
+    "loss_se": 0.0,
+    "rung_prob": null
+   },
+   {
+    "action": 103,
+    "text": "pass",
+    "ev": 0.3469,
+    "se": 0.4164,
+    "prior": 0.0303,
+    "loss": 8.872,
+    "loss_se": 0.759,
+    "rung_prob": null
+   }
+  ]
+ },
+ {
+  "game": "easy-34",
+  "band": "easy",
+  "rung_elo": -461,
+  "seat": 2,
+  "turn": 78,
+  "phase": "turn",
+  "position": {
+   "seat": 2,
+   "hand": [
+    0,
+    0,
+    11,
+    12,
+    12
+   ],
+   "step": 78
+  },
+  "best": 11,
+  "bot_move": 12,
+  "bot_loss": 8.7071,
+  "bot_loss_se": 2.4559,
+  "word": "blunder",
+  "moves": [
+   {
+    "action": 11,
+    "text": "discard 3p",
+    "ev": 6.2585,
+    "se": 2.6589,
+    "prior": 0.99972,
+    "loss": 0.0,
+    "loss_se": 0.0,
+    "rung_prob": null
+   },
+   {
+    "action": 12,
+    "text": "discard 4p",
+    "ev": -2.4485,
+    "se": 0.2797,
+    "prior": 0.00026,
+    "loss": 8.7071,
+    "loss_se": 2.4559,
+    "rung_prob": null
+   },
+   {
+    "action": 0,
+    "text": "discard 1m",
+    "ev": -3.1262,
+    "se": 0.2338,
+    "prior": 1e-05,
+    "loss": 9.3847,
+    "loss_se": 2.6135,
+    "rung_prob": null
+   }
+  ]
+ },
+ {
+  "game": "easy-6",
+  "band": "easy",
+  "rung_elo": -461,
+  "seat": 1,
+  "turn": 40,
+  "phase": "claim",
+  "position": {
+   "seat": 1,
+   "hand": [
+    15,
+    17,
+    19,
+    19,
+    23,
+    24,
+    25
+   ],
+   "step": 40
+  },
+  "best": 105,
+  "bot_move": 103,
+  "bot_loss": 6.8977,
+  "bot_loss_se": 2.0327,
+  "word": "mistake",
+  "moves": [
+   {
+    "action": 105,
+    "text": "pung",
+    "ev": 6.41,
+    "se": 2.0028,
+    "prior": 0.99543,
+    "loss": 0.0,
+    "loss_se": 0.0,
+    "rung_prob": null
+   },
+   {
+    "action": 103,
+    "text": "pass",
+    "ev": -0.4877,
+    "se": 0.8313,
+    "prior": 0.00457,
+    "loss": 6.8977,
+    "loss_se": 2.0327,
+    "rung_prob": null
+   }
+  ]
+ },
+ {
+  "game": "easy-35",
+  "band": "easy",
+  "rung_elo": -461,
+  "seat": 2,
+  "turn": 22,
+  "phase": "claim",
+  "position": {
+   "seat": 2,
+   "hand": [
+    5,
+    6,
+    6,
+    7,
+    15,
+    16,
+    16,
+    17,
+    19,
+    20,
+    21,
+    25,
+    25
+   ],
+   "step": 22
+  },
+  "best": 103,
+  "bot_move": 105,
+  "bot_loss": 6.5667,
+  "bot_loss_se": 1.4688,
+  "word": "mistake",
+  "moves": [
+   {
+    "action": 103,
+    "text": "pass",
+    "ev": -0.9101,
+    "se": 0.4077,
+    "prior": 0.99936,
+    "loss": 0.0,
+    "loss_se": 0.0,
+    "rung_prob": null
+   },
+   {
+    "action": 105,
+    "text": "pung",
+    "ev": -7.4768,
+    "se": 1.5217,
+    "prior": 0.00064,
+    "loss": 6.5667,
+    "loss_se": 1.4688,
+    "rung_prob": null
+   }
+  ]
+ },
+ {
+  "game": "easy-24",
+  "band": "easy",
+  "rung_elo": -461,
+  "seat": 2,
+  "turn": 73,
+  "phase": "turn",
+  "position": {
+   "seat": 2,
+   "hand": [
+    1,
+    1,
+    21,
+    21,
+    21,
+    22,
+    23,
+    23
+   ],
+   "step": 73
+  },
+  "best": 22,
+  "bot_move": 23,
+  "bot_loss": 5.825,
+  "bot_loss_se": 1.0429,
+  "word": "mistake",
+  "moves": [
+   {
+    "action": 22,
+    "text": "discard 5s",
+    "ev": 5.2728,
+    "se": 1.2615,
+    "prior": 0.99933,
+    "loss": 0.0,
+    "loss_se": 0.0,
+    "rung_prob": null
+   },
+   {
+    "action": 23,
+    "text": "discard 6s",
+    "ev": -0.5522,
+    "se": 0.5168,
+    "prior": 0.0002,
+    "loss": 5.825,
+    "loss_se": 1.0429,
+    "rung_prob": null
+   },
+   {
+    "action": 21,
+    "text": "discard 4s",
+    "ev": -0.8801,
+    "se": 0.5045,
+    "prior": 2e-05,
+    "loss": 6.1529,
+    "loss_se": 1.0202,
+    "rung_prob": null
+   },
+   {
+    "action": 1,
+    "text": "discard 2m",
+    "ev": -2.1465,
+    "se": 0.2857,
+    "prior": 0.00045,
+    "loss": 7.4193,
+    "loss_se": 1.2178,
+    "rung_prob": null
+   }
+  ]
+ },
+ {
+  "game": "easy-17",
+  "band": "easy",
+  "rung_elo": -461,
+  "seat": 2,
+  "turn": 65,
+  "phase": "claim",
+  "position": {
+   "seat": 2,
+   "hand": [
+    7,
+    8,
+    12,
+    13,
+    14,
+    33,
+    33
+   ],
+   "step": 65
+  },
+  "best": 105,
+  "bot_move": 103,
+  "bot_loss": 5.724,
+  "bot_loss_se": 0.5276,
+  "word": "mistake",
+  "moves": [
+   {
+    "action": 105,
+    "text": "pung",
+    "ev": 3.2825,
+    "se": 0.3056,
+    "prior": 0.97837,
+    "loss": 0.0,
+    "loss_se": 0.0,
+    "rung_prob": null
+   },
+   {
+    "action": 103,
+    "text": "pass",
+    "ev": -2.4415,
+    "se": 0.4152,
+    "prior": 0.02163,
+    "loss": 5.724,
+    "loss_se": 0.5276,
+    "rung_prob": null
+   }
+  ]
+ },
+ {
+  "game": "easy-25",
+  "band": "easy",
+  "rung_elo": -461,
+  "seat": 0,
+  "turn": 37,
+  "phase": "claim",
+  "position": {
+   "seat": 0,
+   "hand": [
+    0,
+    0,
+    1,
+    2,
+    5,
+    5,
+    10,
+    11,
+    33,
+    33
+   ],
+   "step": 37
+  },
+  "best": 103,
+  "bot_move": 117,
+  "bot_loss": 4.3366,
+  "bot_loss_se": 0.4251,
+  "word": "mistake",
+  "moves": [
+   {
+    "action": 103,
+    "text": "pass",
+    "ev": 0.5725,
+    "se": 0.4757,
+    "prior": 1.0,
+    "loss": 0.0,
+    "loss_se": 0.0,
+    "rung_prob": null
+   },
+   {
+    "action": 117,
+    "text": "chow from 2p",
+    "ev": -3.7641,
+    "se": 0.1311,
+    "prior": 0.0,
+    "loss": 4.3366,
+    "loss_se": 0.4251,
+    "rung_prob": null
+   }
+  ]
+ },
+ {
+  "game": "easy-45",
+  "band": "easy",
+  "rung_elo": -461,
+  "seat": 1,
+  "turn": 68,
+  "phase": "claim",
+  "position": {
+   "seat": 1,
+   "hand": [
+    7,
+    7,
+    7,
+    14,
+    14,
+    18,
+    18,
+    19,
+    20,
+    20
+   ],
+   "step": 68
+  },
+  "best": 105,
+  "bot_move": 103,
+  "bot_loss": 4.2129,
+  "bot_loss_se": 1.3115,
+  "word": "mistake",
+  "moves": [
+   {
+    "action": 105,
+    "text": "pung",
+    "ev": 3.4301,
+    "se": 1.2377,
+    "prior": 0.99955,
+    "loss": 0.0,
+    "loss_se": 0.0,
+    "rung_prob": null
+   },
+   {
+    "action": 103,
+    "text": "pass",
+    "ev": -0.7828,
+    "se": 0.3434,
+    "prior": 0.00045,
+    "loss": 4.2129,
+    "loss_se": 1.3115,
+    "rung_prob": null
+   }
+  ]
+ },
+ {
+  "game": "net-t4.47-34",
+  "band": "net-t4.47",
+  "rung_elo": 328,
+  "seat": 2,
+  "turn": 85,
+  "phase": "claim",
+  "position": {
+   "seat": 2,
+   "hand": [
+    11,
+    12,
+    13,
+    15,
+    17,
+    28,
+    31
+   ],
+   "step": 85
+  },
+  "best": 103,
+  "bot_move": 122,
+  "bot_loss": 86.438,
+  "bot_loss_se": 32.7918,
+  "word": "blunder",
+  "moves": [
+   {
+    "action": 103,
+    "text": "pass",
+    "ev": -41.3513,
+    "se": 23.8318,
+    "prior": 7e-05,
+    "loss": 0.0,
+    "loss_se": 0.0,
+    "rung_prob": 0.10437
+   },
+   {
+    "action": 122,
+    "text": "chow from 7p",
+    "ev": -127.7893,
+    "se": 36.7431,
+    "prior": 0.99993,
+    "loss": 86.438,
+    "loss_se": 32.7918,
+    "rung_prob": 0.89563
+   }
+  ]
+ },
+ {
+  "game": "net-t4.47-37",
+  "band": "net-t4.47",
+  "rung_elo": 328,
+  "seat": 0,
+  "turn": 49,
+  "phase": "turn",
+  "position": {
+   "seat": 0,
+   "hand": [
+    19,
+    20,
+    21,
+    22,
+    24,
+    25,
+    25,
+    32
+   ],
+   "step": 49
+  },
+  "best": 32,
+  "bot_move": 25,
+  "bot_loss": 60.1269,
+  "bot_loss_se": 9.0469,
+  "word": "blunder",
+  "moves": [
+   {
+    "action": 32,
+    "text": "discard G",
+    "ev": 77.4845,
+    "se": 8.2229,
+    "prior": 1.0,
+    "loss": 0.0,
+    "loss_se": 0.0,
+    "rung_prob": 0.83245
+   },
+   {
+    "action": 19,
+    "text": "discard 2s",
+    "ev": 24.7475,
+    "se": 3.9165,
+    "prior": 0.0,
+    "loss": 52.737,
+    "loss_se": 7.171,
+    "rung_prob": 0.03656
+   },
+   {
+    "action": 24,
+    "text": "discard 7s",
+    "ev": 24.0427,
+    "se": 4.2123,
+    "prior": 0.0,
+    "loss": 53.4419,
+    "loss_se": 6.7192,
+    "rung_prob": 0.04239
+   },
+   {
+    "action": 22,
+    "text": "discard 5s",
+    "ev": 21.3522,
+    "se": 3.188,
+    "prior": 0.0,
+    "loss": 56.1323,
+    "loss_se": 7.4792,
+    "rung_prob": 0.02488
+   },
+   {
+    "action": 21,
+    "text": "discard 4s",
+    "ev": 19.5241,
+    "se": 3.8429,
+    "prior": 0.0,
+    "loss": 57.9605,
+    "loss_se": 7.1263,
+    "rung_prob": 0.02032
+   },
+   {
+    "action": 25,
+    "text": "discard 8s",
+    "ev": 17.3577,
+    "se": 3.7514,
+    "prior": 0.0,
+    "loss": 60.1269,
+    "loss_se": 9.0469,
+    "rung_prob": 0.02657
+   },
+   {
+    "action": 20,
+    "text": "discard 3s",
+    "ev": 11.6764,
+    "se": 1.9381,
+    "prior": 0.0,
+    "loss": 65.8081,
+    "loss_se": 7.2329,
+    "rung_prob": 0.01683
+   }
+  ]
+ },
+ {
+  "game": "net-t4.47-30",
+  "band": "net-t4.47",
+  "rung_elo": 328,
+  "seat": 3,
+  "turn": 87,
+  "phase": "claim",
+  "position": {
+   "seat": 3,
+   "hand": [
+    10,
+    11,
+    12,
+    13,
+    15,
+    16,
+    17
+   ],
+   "step": 87
+  },
+  "best": 103,
+  "bot_move": 118,
+  "bot_loss": 53.1115,
+  "bot_loss_se": 16.5949,
+  "word": "blunder",
+  "moves": [
+   {
+    "action": 103,
+    "text": "pass",
+    "ev": 57.6723,
+    "se": 16.4703,
+    "prior": 0.99976,
+    "loss": 0.0,
+    "loss_se": 0.0,
+    "rung_prob": 0.79993
+   },
+   {
+    "action": 117,
+    "text": "chow from 2p",
+    "ev": 6.3193,
+    "se": 1.1964,
+    "prior": 3e-05,
+    "loss": 51.353,
+    "loss_se": 16.6118,
+    "rung_prob": 0.07976
+   },
+   {
+    "action": 118,
+    "text": "chow from 3p",
+    "ev": 4.5608,
+    "se": 1.6728,
+    "prior": 0.00021,
+    "loss": 53.1115,
+    "loss_se": 16.5949,
+    "rung_prob": 0.12031
+   }
+  ]
+ },
+ {
+  "game": "net-t4.47-26",
+  "band": "net-t4.47",
+  "rung_elo": 328,
+  "seat": 0,
+  "turn": 100,
+  "phase": "turn",
+  "position": {
+   "seat": 0,
+   "hand": [
+    0,
+    1,
+    5,
+    5,
+    27,
+    27,
+    27,
+    32
+   ],
+   "step": 100
+  },
+  "best": 32,
+  "bot_move": 0,
+  "bot_loss": 50.3316,
+  "bot_loss_se": 12.1655,
+  "word": "blunder",
+  "moves": [
+   {
+    "action": 32,
+    "text": "discard G",
+    "ev": 50.3286,
+    "se": 12.168,
+    "prior": 0.02475,
+    "loss": 0.0,
+    "loss_se": 0.0,
+    "rung_prob": 0.16829
+   },
+   {
+    "action": 5,
+    "text": "discard 6m",
+    "ev": -0.0001,
+    "se": 0.0032,
+    "prior": 0.0016,
+    "loss": 50.3287,
+    "loss_se": 12.168,
+    "rung_prob": 0.09121
+   },
+   {
+    "action": 1,
+    "text": "discard 2m",
+    "ev": -0.003,
+    "se": 0.1703,
+    "prior": 0.54374,
+    "loss": 50.3316,
+    "loss_se": 12.1655,
+    "rung_prob": 0.33593
+   },
+   {
+    "action": 0,
+    "text": "discard 1m",
+    "ev": -0.003,
+    "se": 0.1703,
+    "prior": 0.42868,
+    "loss": 50.3316,
+    "loss_se": 12.1655,
+    "rung_prob": 0.31853
+   },
+   {
+    "action": 27,
+    "text": "discard E",
+    "ev": -0.003,
+    "se": 0.1703,
+    "prior": 0.00123,
+    "loss": 50.3316,
+    "loss_se": 12.1655,
+    "rung_prob": 0.08604
+   }
+  ]
+ },
+ {
+  "game": "net-t4.47-10",
+  "band": "net-t4.47",
+  "rung_elo": 328,
+  "seat": 0,
+  "turn": 107,
+  "phase": "turn",
+  "position": {
+   "seat": 0,
+   "hand": [
+    4,
+    4,
+    5,
+    6,
+    27
+   ],
+   "step": 107
+  },
+  "best": 4,
+  "bot_move": 27,
+  "bot_loss": 29.0448,
+  "bot_loss_se": 11.0768,
+  "word": "blunder",
+  "moves": [
+   {
+    "action": 4,
+    "text": "discard 5m",
+    "ev": 27.8102,
+    "se": 11.1314,
+    "prior": 0.00087,
+    "loss": 0.0,
+    "loss_se": 0.0,
+    "rung_prob": 0.12372
+   },
+   {
+    "action": 6,
+    "text": "discard 7m",
+    "ev": -0.0005,
+    "se": 0.0424,
+    "prior": 0.00464,
+    "loss": 27.8107,
+    "loss_se": 11.1313,
+    "rung_prob": 0.18007
+   },
+   {
+    "action": 27,
+    "text": "discard E",
+    "ev": -1.2346,
+    "se": 2.5297,
+    "prior": 0.99419,
+    "loss": 29.0448,
+    "loss_se": 11.0768,
+    "rung_prob": 0.59833
+   },
+   {
+    "action": 5,
+    "text": "discard 6m",
+    "ev": -4.365,
+    "se": 3.6565,
+    "prior": 0.0003,
+    "loss": 32.1751,
+    "loss_se": 11.9309,
+    "rung_prob": 0.09788
+   }
+  ]
+ },
+ {
+  "game": "net-t4.47-17",
+  "band": "net-t4.47",
+  "rung_elo": 328,
+  "seat": 2,
+  "turn": 91,
+  "phase": "turn",
+  "position": {
+   "seat": 2,
+   "hand": [
+    1,
+    1,
+    2,
+    5,
+    5,
+    8,
+    30,
+    30
+   ],
+   "step": 91
+  },
+  "best": 5,
+  "bot_move": 8,
+  "bot_loss": 24.9125,
+  "bot_loss_se": 8.5941,
+  "word": "blunder",
+  "moves": [
+   {
+    "action": 5,
+    "text": "discard 6m",
+    "ev": -3.7347,
+    "se": 1.8589,
+    "prior": 1e-05,
+    "loss": 0.0,
+    "loss_se": 0.0,
+    "rung_prob": 0.03804
+   },
+   {
+    "action": 1,
+    "text": "discard 2m",
+    "ev": -23.6055,
+    "se": 8.9639,
+    "prior": 0.02562,
+    "loss": 19.8708,
+    "loss_se": 9.2177,
+    "rung_prob": 0.2387
+   },
+   {
+    "action": 2,
+    "text": "discard 3m",
+    "ev": -25.7127,
+    "se": 8.7977,
+    "prior": 0.00256,
+    "loss": 21.9781,
+    "loss_se": 9.0678,
+    "rung_prob": 0.1426
+   },
+   {
+    "action": 8,
+    "text": "discard 9m",
+    "ev": -28.6472,
+    "se": 8.8789,
+    "prior": 0.9718,
+    "loss": 24.9125,
+    "loss_se": 8.5941,
+    "rung_prob": 0.5384
+   },
+   {
+    "action": 30,
+    "text": "discard N",
+    "ev": -29.0283,
+    "se": 11.4257,
+    "prior": 1e-05,
+    "loss": 25.2936,
+    "loss_se": 11.6521,
+    "rung_prob": 0.04226
+   }
+  ]
+ },
+ {
+  "game": "net-t4.47-17",
+  "band": "net-t4.47",
+  "rung_elo": 328,
+  "seat": 0,
+  "turn": 62,
+  "phase": "claim",
+  "position": {
+   "seat": 0,
+   "hand": [
+    21,
+    21,
+    22,
+    22,
+    23,
+    24,
+    25,
+    26,
+    28,
+    28
+   ],
+   "step": 62
+  },
+  "best": 103,
+  "bot_move": 130,
+  "bot_loss": 22.5569,
+  "bot_loss_se": 4.5655,
+  "word": "blunder",
+  "moves": [
+   {
+    "action": 103,
+    "text": "pass",
+    "ev": 28.532,
+    "se": 4.5634,
+    "prior": 0.92564,
+    "loss": 0.0,
+    "loss_se": 0.0,
+    "rung_prob": 0.5583
+   },
+   {
+    "action": 131,
+    "text": "chow from 7s",
+    "ev": 7.1724,
+    "se": 1.4197,
+    "prior": 0.0732,
+    "loss": 21.3596,
+    "loss_se": 4.7443,
+    "rung_prob": 0.31648
+   },
+   {
+    "action": 130,
+    "text": "chow from 6s",
+    "ev": 5.9751,
+    "se": 0.8683,
+    "prior": 0.00116,
+    "loss": 22.5569,
+    "loss_se": 4.5655,
+    "rung_prob": 0.12522
+   }
+  ]
+ },
+ {
+  "game": "net-t4.47-23",
+  "band": "net-t4.47",
+  "rung_elo": 328,
+  "seat": 2,
+  "turn": 73,
+  "phase": "turn",
+  "position": {
+   "seat": 2,
+   "hand": [
+    3,
+    4,
+    5,
+    27,
+    27,
+    30,
+    31,
+    31
+   ],
+   "step": 73
+  },
+  "best": 30,
+  "bot_move": 31,
+  "bot_loss": 22.0572,
+  "bot_loss_se": 11.0338,
+  "word": "blunder",
+  "moves": [
+   {
+    "action": 30,
+    "text": "discard N",
+    "ev": 20.9691,
+    "se": 11.2394,
+    "prior": 0.99988,
+    "loss": 0.0,
+    "loss_se": 0.0,
+    "rung_prob": 0.72352
+   },
+   {
+    "action": 31,
+    "text": "discard Wh",
+    "ev": -1.0881,
+    "se": 0.5743,
+    "prior": 5e-05,
+    "loss": 22.0572,
+    "loss_se": 11.0338,
+    "rung_prob": 0.07718
+   },
+   {
+    "action": 27,
+    "text": "discard E",
+    "ev": -2.1253,
+    "se": 1.1932,
+    "prior": 7e-05,
+    "loss": 23.0944,
+    "loss_se": 11.0046,
+    "rung_prob": 0.0851
+   },
+   {
+    "action": 4,
+    "text": "discard 5m",
+    "ev": -3.2221,
+    "se": 3.3766,
+    "prior": 0.0,
+    "loss": 24.1911,
+    "loss_se": 12.1597,
+    "rung_prob": 0.02568
+   },
+   {
+    "action": 5,
+    "text": "discard 6m",
+    "ev": -3.8238,
+    "se": 5.1188,
+    "prior": 0.0,
+    "loss": 24.7928,
+    "loss_se": 13.2189,
+    "rung_prob": 0.04302
+   },
+   {
+    "action": 3,
+    "text": "discard 4m",
+    "ev": -4.688,
+    "se": 3.4156,
+    "prior": 0.0,
+    "loss": 25.6571,
+    "loss_se": 12.0477,
+    "rung_prob": 0.0455
+   }
+  ]
+ },
+ {
+  "game": "net-t4.47-43",
+  "band": "net-t4.47",
+  "rung_elo": 328,
+  "seat": 3,
+  "turn": 71,
+  "phase": "turn",
+  "position": {
+   "seat": 3,
+   "hand": [
+    24,
+    30
+   ],
+   "step": 71
+  },
+  "best": 30,
+  "bot_move": 24,
+  "bot_loss": 21.1438,
+  "bot_loss_se": 9.2667,
+  "word": "blunder",
+  "moves": [
+   {
+    "action": 30,
+    "text": "discard N",
+    "ev": -0.028,
+    "se": 5.9709,
+    "prior": 0.00958,
+    "loss": 0.0,
+    "loss_se": 0.0,
+    "rung_prob": 0.26161
+   },
+   {
+    "action": 24,
+    "text": "discard 7s",
+    "ev": -21.1718,
+    "se": 9.3654,
+    "prior": 0.99042,
+    "loss": 21.1438,
+    "loss_se": 9.2667,
+    "rung_prob": 0.73839
+   }
+  ]
+ },
+ {
+  "game": "net-t4.47-2",
+  "band": "net-t4.47",
+  "rung_elo": 328,
+  "seat": 0,
+  "turn": 35,
+  "phase": "turn",
+  "position": {
+   "seat": 0,
+   "hand": [
+    2,
+    2,
+    4,
+    4,
+    4,
+    5,
+    6,
+    27,
+    27,
+    27,
+    29
+   ],
+   "step": 35
+  },
+  "best": 29,
+  "bot_move": 27,
+  "bot_loss": 20.9746,
+  "bot_loss_se": 1.861,
+  "word": "blunder",
+  "moves": [
+   {
+    "action": 29,
+    "text": "discard W",
+    "ev": 37.9253,
+    "se": 2.1949,
+    "prior": 0.99998,
+    "loss": 0.0,
+    "loss_se": 0.0,
+    "rung_prob": 0.83194
+   },
+   {
+    "action": 6,
+    "text": "discard 7m",
+    "ev": 22.9569,
+    "se": 2.8759,
+    "prior": 0.0,
+    "loss": 14.9684,
+    "loss_se": 2.6533,
+    "rung_prob": 0.02209
+   },
+   {
+    "action": 5,
+    "text": "discard 6m",
+    "ev": 21.6626,
+    "se": 3.1016,
+    "prior": 0.0,
+    "loss": 16.2626,
+    "loss_se": 2.8762,
+    "rung_prob": 0.02388
+   },
+   {
+    "action": 4,
+    "text": "discard 5m",
+    "ev": 18.6464,
+    "se": 1.4864,
+    "prior": 0.0,
+    "loss": 19.2788,
+    "loss_se": 1.903,
+    "rung_prob": 0.02101
+   },
+   {
+    "action": 27,
+    "text": "discard E",
+    "ev": 16.9507,
+    "se": 1.6323,
+    "prior": 2e-05,
+    "loss": 20.9746,
+    "loss_se": 1.861,
+    "rung_prob": 0.075
+   },
+   {
+    "action": 2,
+    "text": "discard 3m",
+    "ev": 13.7229,
+    "se": 1.139,
+    "prior": 0.0,
+    "loss": 24.2023,
+    "loss_se": 1.9619,
+    "rung_prob": 0.02608
+   }
+  ]
+ },
+ {
+  "game": "net-t3.07-29",
+  "band": "net-t3.07",
+  "rung_elo": 938,
+  "seat": 2,
+  "turn": 53,
+  "phase": "turn",
+  "position": {
+   "seat": 2,
+   "hand": [
+    19,
+    19,
+    19,
+    20,
+    21,
+    22,
+    24,
+    25,
+    26,
+    27,
+    27,
+    30,
+    30,
+    31
+   ],
+   "step": 53
+  },
+  "best": 31,
+  "bot_move": 27,
+  "bot_loss": 29.5642,
+  "bot_loss_se": 6.5287,
+  "word": "blunder",
+  "moves": [
+   {
+    "action": 31,
+    "text": "discard Wh",
+    "ev": 28.7767,
+    "se": 7.1177,
+    "prior": 0.99366,
+    "loss": 0.0,
+    "loss_se": 0.0,
+    "rung_prob": 0.73124
+   },
+   {
+    "action": 20,
+    "text": "discard 3s",
+    "ev": 5.8093,
+    "se": 1.4387,
+    "prior": 0.0,
+    "loss": 22.9673,
+    "loss_se": 6.6067,
+    "rung_prob": 0.01289
+   },
+   {
+    "action": 26,
+    "text": "discard 9s",
+    "ev": 4.1844,
+    "se": 1.3573,
+    "prior": 2e-05,
+    "loss": 24.5923,
+    "loss_se": 6.5083,
+    "rung_prob": 0.02211
+   },
+   {
+    "action": 22,
+    "text": "discard 5s",
+    "ev": 3.6959,
+    "se": 1.2852,
+    "prior": 1e-05,
+    "loss": 25.0807,
+    "loss_se": 6.6198,
+    "rung_prob": 0.01534
+   },
+   {
+    "action": 30,
+    "text": "discard N",
+    "ev": 2.2852,
+    "se": 1.4079,
+    "prior": 0.00618,
+    "loss": 26.4915,
+    "loss_se": 6.4067,
+    "rung_prob": 0.13979
+   },
+   {
+    "action": 19,
+    "text": "discard 2s",
+    "ev": 2.0576,
+    "se": 1.4265,
+    "prior": 0.0,
+    "loss": 26.7191,
+    "loss_se": 6.4574,
+    "rung_prob": 0.01077
+   },
+   {
+    "action": 25,
+    "text": "discard 8s",
+    "ev": 0.9176,
+    "se": 1.4561,
+    "prior": 0.0,
+    "loss": 27.859,
+    "loss_se": 6.5792,
+    "rung_prob": 0.01355
+   },
+   {
+    "action": 24,
+    "text": "discard 7s",
+    "ev": 0.4804,
+    "se": 1.0637,
+    "prior": 0.0,
+    "loss": 28.2962,
+    "loss_se": 6.7099,
+    "rung_prob": 0.00945
+   },
+   {
+    "action": 27,
+    "text": "discard E",
+    "ev": -0.7876,
+    "se": 1.1064,
+    "prior": 0.00012,
+    "loss": 29.5642,
+    "loss_se": 6.5287,
+    "rung_prob": 0.03868
+   },
+   {
+    "action": 21,
+    "text": "discard 4s",
+    "ev": -1.3565,
+    "se": 0.9228,
+    "prior": 0.0,
+    "loss": 30.1331,
+    "loss_se": 6.6562,
+    "rung_prob": 0.00619
+   }
+  ]
+ },
+ {
+  "game": "net-t3.07-32",
+  "band": "net-t3.07",
+  "rung_elo": 938,
+  "seat": 3,
+  "turn": 102,
+  "phase": "turn",
+  "position": {
+   "seat": 3,
+   "hand": [
+    20,
+    21,
+    22,
+    23,
+    24,
+    24,
+    25,
+    26,
+    27,
+    29,
+    29
+   ],
+   "step": 102
+  },
+  "best": 27,
+  "bot_move": 20,
+  "bot_loss": 25.7169,
+  "bot_loss_se": 8.3769,
+  "word": "blunder",
+  "moves": [
+   {
+    "action": 27,
+    "text": "discard E",
+    "ev": 24.1419,
+    "se": 8.6703,
+    "prior": 0.19978,
+    "loss": 0.0,
+    "loss_se": 0.0,
+    "rung_prob": 0.18192
+   },
+   {
+    "action": 26,
+    "text": "discard 9s",
+    "ev": -1.5645,
+    "se": 3.3448,
+    "prior": 0.03537,
+    "loss": 25.7064,
+    "loss_se": 8.374,
+    "rung_prob": 0.1035
+   },
+   {
+    "action": 21,
+    "text": "discard 4s",
+    "ev": -1.5702,
+    "se": 3.3436,
+    "prior": 0.00205,
+    "loss": 25.7121,
+    "loss_se": 8.3756,
+    "rung_prob": 0.04091
+   },
+   {
+    "action": 20,
+    "text": "discard 3s",
+    "ev": -1.575,
+    "se": 3.3436,
+    "prior": 0.62546,
+    "loss": 25.7169,
+    "loss_se": 8.3769,
+    "rung_prob": 0.26383
+   },
+   {
+    "action": 24,
+    "text": "discard 7s",
+    "ev": -1.5786,
+    "se": 3.3435,
+    "prior": 0.02847,
+    "loss": 25.7205,
+    "loss_se": 8.3748,
+    "rung_prob": 0.09643
+   },
+   {
+    "action": 29,
+    "text": "discard W",
+    "ev": -1.5915,
+    "se": 3.3432,
+    "prior": 0.06189,
+    "loss": 25.7334,
+    "loss_se": 8.3821,
+    "rung_prob": 0.12419
+   },
+   {
+    "action": 22,
+    "text": "discard 5s",
+    "ev": -1.6008,
+    "se": 3.3428,
+    "prior": 0.00133,
+    "loss": 25.7427,
+    "loss_se": 8.3825,
+    "rung_prob": 0.03554
+   },
+   {
+    "action": 23,
+    "text": "discard 6s",
+    "ev": -1.6078,
+    "se": 3.3426,
+    "prior": 0.04325,
+    "loss": 25.7497,
+    "loss_se": 8.3829,
+    "rung_prob": 0.11051
+   },
+   {
+    "action": 25,
+    "text": "discard 8s",
+    "ev": -1.6137,
+    "se": 3.3425,
+    "prior": 0.00241,
+    "loss": 25.7556,
+    "loss_se": 8.3831,
+    "rung_prob": 0.04317
+   }
+  ]
+ },
+ {
+  "game": "net-t3.07-6",
+  "band": "net-t3.07",
+  "rung_elo": 938,
+  "seat": 1,
+  "turn": 78,
+  "phase": "turn",
+  "position": {
+   "seat": 1,
+   "hand": [
+    19,
+    19,
+    22,
+    24,
+    24,
+    25,
+    26,
+    28,
+    28,
+    28,
+    30
+   ],
+   "step": 78
+  },
+  "best": 30,
+  "bot_move": 19,
+  "bot_loss": 24.316,
+  "bot_loss_se": 7.6809,
+  "word": "blunder",
+  "moves": [
+   {
+    "action": 30,
+    "text": "discard N",
+    "ev": 17.026,
+    "se": 5.9557,
+    "prior": 0.98915,
+    "loss": 0.0,
+    "loss_se": 0.0,
+    "rung_prob": 0.71003
+   },
+   {
+    "action": 25,
+    "text": "discard 8s",
+    "ev": -3.9905,
+    "se": 3.4285,
+    "prior": 0.0,
+    "loss": 21.0165,
+    "loss_se": 6.1328,
+    "rung_prob": 0.01099
+   },
+   {
+    "action": 28,
+    "text": "discard S",
+    "ev": -5.2999,
+    "se": 3.1922,
+    "prior": 0.01059,
+    "loss": 22.3259,
+    "loss_se": 6.3791,
+    "rung_prob": 0.16198
+   },
+   {
+    "action": 19,
+    "text": "discard 2s",
+    "ev": -7.29,
+    "se": 4.4444,
+    "prior": 6e-05,
+    "loss": 24.316,
+    "loss_se": 7.6809,
+    "rung_prob": 0.02921
+   },
+   {
+    "action": 22,
+    "text": "discard 5s",
+    "ev": -7.8769,
+    "se": 5.6926,
+    "prior": 0.00013,
+    "loss": 24.9029,
+    "loss_se": 8.5167,
+    "rung_prob": 0.03911
+   },
+   {
+    "action": 24,
+    "text": "discard 7s",
+    "ev": -8.1286,
+    "se": 4.9143,
+    "prior": 2e-05,
+    "loss": 25.1546,
+    "loss_se": 8.3947,
+    "rung_prob": 0.02248
+   },
+   {
+    "action": 26,
+    "text": "discard 9s",
+    "ev": -9.172,
+    "se": 6.0613,
+    "prior": 4e-05,
+    "loss": 26.198,
+    "loss_se": 7.4733,
+    "rung_prob": 0.0262
+   }
+  ]
+ },
+ {
+  "game": "net-t3.07-13",
+  "band": "net-t3.07",
+  "rung_elo": 938,
+  "seat": 2,
+  "turn": 94,
+  "phase": "turn",
+  "position": {
+   "seat": 2,
+   "hand": [
+    0,
+    0,
+    1,
+    2,
+    2,
+    3,
+    29,
+    29
+   ],
+   "step": 94
+  },
+  "best": 0,
+  "bot_move": 2,
+  "bot_loss": 22.4215,
+  "bot_loss_se": 7.2175,
+  "word": "blunder",
+  "moves": [
+   {
+    "action": 0,
+    "text": "discard 1m",
+    "ev": 28.884,
+    "se": 5.7533,
+    "prior": 0.05228,
+    "loss": 0.0,
+    "loss_se": 0.0,
+    "rung_prob": 0.25808
+   },
+   {
+    "action": 3,
+    "text": "discard 4m",
+    "ev": 14.4336,
+    "se": 5.3841,
+    "prior": 0.00025,
+    "loss": 14.4504,
+    "loss_se": 4.2014,
+    "rung_prob": 0.04552
+   },
+   {
+    "action": 2,
+    "text": "discard 3m",
+    "ev": 6.4625,
+    "se": 4.7687,
+    "prior": 0.94744,
+    "loss": 22.4215,
+    "loss_se": 7.2175,
+    "rung_prob": 0.66313
+   },
+   {
+    "action": 1,
+    "text": "discard 2m",
+    "ev": 0.165,
+    "se": 2.9731,
+    "prior": 1e-05,
+    "loss": 28.719,
+    "loss_se": 5.1261,
+    "rung_prob": 0.01554
+   },
+   {
+    "action": 29,
+    "text": "discard W",
+    "ev": -5.1425,
+    "se": 3.2432,
+    "prior": 1e-05,
+    "loss": 34.0265,
+    "loss_se": 4.9128,
+    "rung_prob": 0.01773
+   }
+  ]
+ },
+ {
+  "game": "net-t3.07-2",
+  "band": "net-t3.07",
+  "rung_elo": 938,
+  "seat": 2,
+  "turn": 84,
+  "phase": "turn",
+  "position": {
+   "seat": 2,
+   "hand": [
+    10,
+    11,
+    15,
+    15,
+    16,
+    17,
+    27,
+    27
+   ],
+   "step": 84
+  },
+  "best": 15,
+  "bot_move": 11,
+  "bot_loss": 19.2524,
+  "bot_loss_se": 5.358,
+  "word": "blunder",
+  "moves": [
+   {
+    "action": 15,
+    "text": "discard 7p",
+    "ev": 21.2844,
+    "se": 4.7269,
+    "prior": 0.99996,
+    "loss": 0.0,
+    "loss_se": 0.0,
+    "rung_prob": 0.91331
+   },
+   {
+    "action": 17,
+    "text": "discard 9p",
+    "ev": 4.2084,
+    "se": 1.883,
+    "prior": 1e-05,
+    "loss": 17.076,
+    "loss_se": 5.3963,
+    "rung_prob": 0.02234
+   },
+   {
+    "action": 16,
+    "text": "discard 8p",
+    "ev": 2.1588,
+    "se": 1.8829,
+    "prior": 0.0,
+    "loss": 19.1256,
+    "loss_se": 5.4658,
+    "rung_prob": 0.00822
+   },
+   {
+    "action": 11,
+    "text": "discard 3p",
+    "ev": 2.032,
+    "se": 1.556,
+    "prior": 2e-05,
+    "loss": 19.2524,
+    "loss_se": 5.358,
+    "rung_prob": 0.02687
+   },
+   {
+    "action": 10,
+    "text": "discard 2p",
+    "ev": 1.0515,
+    "se": 1.4336,
+    "prior": 0.0,
+    "loss": 20.2329,
+    "loss_se": 5.3699,
+    "rung_prob": 0.01313
+   },
+   {
+    "action": 27,
+    "text": "discard E",
+    "ev": -3.4736,
+    "se": 3.4016,
+    "prior": 0.0,
+    "loss": 24.758,
+    "loss_se": 6.1892,
+    "rung_prob": 0.01612
+   }
+  ]
+ },
+ {
+  "game": "net-t3.07-3",
+  "band": "net-t3.07",
+  "rung_elo": 938,
+  "seat": 3,
+  "turn": 89,
+  "phase": "turn",
+  "position": {
+   "seat": 3,
+   "hand": [
+    10,
+    11,
+    12,
+    15,
+    15,
+    16,
+    29,
+    29
+   ],
+   "step": 89
+  },
+  "best": 15,
+  "bot_move": 16,
+  "bot_loss": 17.4334,
+  "bot_loss_se": 3.8054,
+  "word": "blunder",
+  "moves": [
+   {
+    "action": 15,
+    "text": "discard 7p",
+    "ev": 19.4467,
+    "se": 3.7907,
+    "prior": 0.99334,
+    "loss": 0.0,
+    "loss_se": 0.0,
+    "rung_prob": 0.7872
+   },
+   {
+    "action": 16,
+    "text": "discard 8p",
+    "ev": 2.0133,
+    "se": 0.5474,
+    "prior": 0.00664,
+    "loss": 17.4334,
+    "loss_se": 3.8054,
+    "rung_prob": 0.15401
+   },
+   {
+    "action": 12,
+    "text": "discard 4p",
+    "ev": 1.6032,
+    "se": 0.6952,
+    "prior": 2e-05,
+    "loss": 17.8435,
+    "loss_se": 3.6147,
+    "rung_prob": 0.02326
+   },
+   {
+    "action": 29,
+    "text": "discard W",
+    "ev": 1.4073,
+    "se": 1.2065,
+    "prior": 1e-05,
+    "loss": 18.0394,
+    "loss_se": 3.8615,
+    "rung_prob": 0.01584
+   },
+   {
+    "action": 10,
+    "text": "discard 2p",
+    "ev": 1.1271,
+    "se": 0.6263,
+    "prior": 0.0,
+    "loss": 18.3196,
+    "loss_se": 3.7014,
+    "rung_prob": 0.01073
+   },
+   {
+    "action": 11,
+    "text": "discard 3p",
+    "ev": -0.1511,
+    "se": 1.6131,
+    "prior": 0.0,
+    "loss": 19.5977,
+    "loss_se": 3.7829,
+    "rung_prob": 0.00897
+   }
+  ]
+ },
+ {
+  "game": "net-t3.07-2",
+  "band": "net-t3.07",
+  "rung_elo": 938,
+  "seat": 3,
+  "turn": 106,
+  "phase": "turn",
+  "position": {
+   "seat": 3,
+   "hand": [
+    9,
+    9,
+    17,
+    19,
+    19,
+    21,
+    30,
+    33
+   ],
+   "step": 106
+  },
+  "best": 9,
+  "bot_move": 33,
+  "bot_loss": 16.3812,
+  "bot_loss_se": 6.2383,
+  "word": "blunder",
+  "moves": [
+   {
+    "action": 9,
+    "text": "discard 1p",
+    "ev": -11.9705,
+    "se": 4.8393,
+    "prior": 0.02438,
+    "loss": 0.0,
+    "loss_se": 0.0,
+    "rung_prob": 0.10839
+   },
+   {
+    "action": 30,
+    "text": "discard N",
+    "ev": -25.7312,
+    "se": 6.9296,
+    "prior": 0.02993,
+    "loss": 13.7607,
+    "loss_se": 5.6631,
+    "rung_prob": 0.11588
+   },
+   {
+    "action": 33,
+    "text": "discard R",
+    "ev": -28.3517,
+    "se": 7.3095,
+    "prior": 0.52621,
+    "loss": 16.3812,
+    "loss_se": 6.2383,
+    "rung_prob": 0.29484
+   },
+   {
+    "action": 21,
+    "text": "discard 4s",
+    "ev": -31.3172,
+    "se": 8.7304,
+    "prior": 0.01096,
+    "loss": 19.3467,
+    "loss_se": 7.8913,
+    "rung_prob": 0.08354
+   },
+   {
+    "action": 17,
+    "text": "discard 9p",
+    "ev": -32.4473,
+    "se": 7.841,
+    "prior": 0.05029,
+    "loss": 20.4768,
+    "loss_se": 8.5053,
+    "rung_prob": 0.13722
+   },
+   {
+    "action": 19,
+    "text": "discard 2s",
+    "ev": -34.8754,
+    "se": 7.7246,
+    "prior": 0.35824,
+    "loss": 22.9049,
+    "loss_se": 6.9492,
+    "rung_prob": 0.26013
+   }
+  ]
+ },
+ {
+  "game": "net-t3.07-45",
+  "band": "net-t3.07",
+  "rung_elo": 938,
+  "seat": 0,
+  "turn": 94,
+  "phase": "claim",
+  "position": {
+   "seat": 0,
+   "hand": [
+    3,
+    3,
+    3,
+    4,
+    4,
+    6,
+    7,
+    8,
+    27,
+    31,
+    31,
+    32,
+    33
+   ],
+   "step": 94
+  },
+  "best": 103,
+  "bot_move": 110,
+  "bot_loss": 14.9579,
+  "bot_loss_se": 6.8681,
+  "word": "blunder",
+  "moves": [
+   {
+    "action": 103,
+    "text": "pass",
+    "ev": -14.4813,
+    "se": 4.0301,
+    "prior": 0.06097,
+    "loss": 0.0,
+    "loss_se": 0.0,
+    "rung_prob": 0.19724
+   },
+   {
+    "action": 111,
+    "text": "chow from 5m",
+    "ev": -29.4189,
+    "se": 6.4221,
+    "prior": 0.44912,
+    "loss": 14.9376,
+    "loss_se": 6.8698,
+    "rung_prob": 0.37798
+   },
+   {
+    "action": 110,
+    "text": "chow from 4m",
+    "ev": -29.4392,
+    "se": 6.4185,
+    "prior": 0.48958,
+    "loss": 14.9579,
+    "loss_se": 6.8681,
+    "rung_prob": 0.38875
+   },
+   {
+    "action": 112,
+    "text": "chow from 6m",
+    "ev": -29.5518,
+    "se": 6.4109,
+    "prior": 0.00033,
+    "loss": 15.0705,
+    "loss_se": 6.8699,
+    "rung_prob": 0.03603
+   }
+  ]
+ },
+ {
+  "game": "net-t3.07-22",
+  "band": "net-t3.07",
+  "rung_elo": 938,
+  "seat": 3,
+  "turn": 69,
+  "phase": "turn",
+  "position": {
+   "seat": 3,
+   "hand": [
+    9,
+    10,
+    11,
+    13,
+    31
+   ],
+   "step": 69
+  },
+  "best": 13,
+  "bot_move": 31,
+  "bot_loss": 14.9003,
+  "bot_loss_se": 13.3741,
+  "word": "blunder",
+  "moves": [
+   {
+    "action": 13,
+    "text": "discard 5p",
+    "ev": 8.4612,
+    "se": 4.641,
+    "prior": 0.30854,
+    "loss": 0.0,
+    "loss_se": 0.0,
+    "rung_prob": 0.42382
+   },
+   {
+    "action": 10,
+    "text": "discard 2p",
+    "ev": 0.3453,
+    "se": 2.342,
+    "prior": 0.0,
+    "loss": 8.1159,
+    "loss_se": 3.6063,
+    "rung_prob": 0.01163
+   },
+   {
+    "action": 9,
+    "text": "discard 1p",
+    "ev": -0.3658,
+    "se": 0.8518,
+    "prior": 0.0,
+    "loss": 8.8269,
+    "loss_se": 4.1646,
+    "rung_prob": 0.00974
+   },
+   {
+    "action": 31,
+    "text": "discard Wh",
+    "ev": -6.4391,
+    "se": 13.4257,
+    "prior": 0.69145,
+    "loss": 14.9003,
+    "loss_se": 13.3741,
+    "rung_prob": 0.55122
+   },
+   {
+    "action": 11,
+    "text": "discard 3p",
+    "ev": -36.5888,
+    "se": 15.4298,
+    "prior": 0.0,
+    "loss": 45.0499,
+    "loss_se": 15.2917,
+    "rung_prob": 0.00359
+   }
+  ]
+ },
+ {
+  "game": "net-t3.07-39",
+  "band": "net-t3.07",
+  "rung_elo": 938,
+  "seat": 3,
+  "turn": 105,
+  "phase": "claim",
+  "position": {
+   "seat": 3,
+   "hand": [
+    0,
+    0,
+    1,
+    2,
+    6,
+    8,
+    29,
+    29,
+    31,
+    33
+   ],
+   "step": 105
+  },
+  "best": 103,
+  "bot_move": 108,
+  "bot_loss": 14.8351,
+  "bot_loss_se": 7.3966,
+  "word": "blunder",
+  "moves": [
+   {
+    "action": 103,
+    "text": "pass",
+    "ev": -10.9796,
+    "se": 5.9501,
+    "prior": 0.96419,
+    "loss": 0.0,
+    "loss_se": 0.0,
+    "rung_prob": 0.7451
+   },
+   {
+    "action": 108,
+    "text": "chow from 2m",
+    "ev": -25.8147,
+    "se": 8.145,
+    "prior": 0.03581,
+    "loss": 14.8351,
+    "loss_se": 7.3966,
+    "rung_prob": 0.2549
+   }
+  ]
+ },
+ {
+  "game": "net-31",
+  "band": "net",
+  "rung_elo": 1400,
+  "seat": 3,
+  "turn": 93,
+  "phase": "turn",
+  "position": {
+   "seat": 3,
+   "hand": [
+    18,
+    18,
+    22,
+    22,
+    23,
+    24,
+    26,
+    27,
+    32,
+    33,
+    33
+   ],
+   "step": 93
+  },
+  "best": 23,
+  "bot_move": 27,
+  "bot_loss": 126.228,
+  "bot_loss_se": 36.4829,
+  "word": "blunder",
+  "moves": [
+   {
+    "action": 23,
+    "text": "discard 6s",
+    "ev": -41.7754,
+    "se": 18.2952,
+    "prior": 0.00211,
+    "loss": 0.0,
+    "loss_se": 0.0,
+    "rung_prob": null
+   },
+   {
+    "action": 22,
+    "text": "discard 5s",
+    "ev": -92.1258,
+    "se": 28.4145,
+    "prior": 0.03841,
+    "loss": 50.3504,
+    "loss_se": 23.3664,
+    "rung_prob": null
+   },
+   {
+    "action": 24,
+    "text": "discard 7s",
+    "ev": -106.5357,
+    "se": 30.2273,
+    "prior": 8e-05,
+    "loss": 64.7603,
+    "loss_se": 36.3393,
+    "rung_prob": null
+   },
+   {
+    "action": 27,
+    "text": "discard E",
+    "ev": -168.0034,
+    "se": 30.7299,
+    "prior": 0.91363,
+    "loss": 126.228,
+    "loss_se": 36.4829,
+    "rung_prob": null
+   },
+   {
+    "action": 33,
+    "text": "discard R",
+    "ev": -173.4211,
+    "se": 30.7045,
+    "prior": 7e-05,
+    "loss": 131.6457,
+    "loss_se": 36.5126,
+    "rung_prob": null
+   },
+   {
+    "action": 32,
+    "text": "discard G",
+    "ev": -181.9366,
+    "se": 29.4052,
+    "prior": 0.03228,
+    "loss": 140.1612,
+    "loss_se": 36.5708,
+    "rung_prob": null
+   },
+   {
+    "action": 18,
+    "text": "discard 1s",
+    "ev": -182.5166,
+    "se": 27.5553,
+    "prior": 9e-05,
+    "loss": 140.7412,
+    "loss_se": 35.11,
+    "rung_prob": null
+   },
+   {
+    "action": 26,
+    "text": "discard 9s",
+    "ev": -208.6144,
+    "se": 28.1721,
+    "prior": 0.01333,
+    "loss": 166.839,
+    "loss_se": 32.438,
+    "rung_prob": null
+   }
+  ]
+ },
+ {
+  "game": "net-37",
+  "band": "net",
+  "rung_elo": 1400,
+  "seat": 3,
+  "turn": 82,
+  "phase": "turn",
+  "position": {
+   "seat": 3,
+   "hand": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    6,
+    33
+   ],
+   "step": 82
+  },
+  "best": 33,
+  "bot_move": 6,
+  "bot_loss": 27.8058,
+  "bot_loss_se": 9.217,
+  "word": "blunder",
+  "moves": [
+   {
+    "action": 33,
+    "text": "discard R",
+    "ev": 27.0326,
+    "se": 9.2493,
+    "prior": 0.09254,
+    "loss": 0.0,
+    "loss_se": 0.0,
+    "rung_prob": null
+   },
+   {
+    "action": 6,
+    "text": "discard 7m",
+    "ev": -0.7732,
+    "se": 1.6002,
+    "prior": 0.90728,
+    "loss": 27.8058,
+    "loss_se": 9.217,
+    "rung_prob": null
+   },
+   {
+    "action": 5,
+    "text": "discard 6m",
+    "ev": -1.2513,
+    "se": 2.3058,
+    "prior": 0.0001,
+    "loss": 28.2839,
+    "loss_se": 9.3913,
+    "rung_prob": null
+   },
+   {
+    "action": 1,
+    "text": "discard 2m",
+    "ev": -2.7816,
+    "se": 0.8387,
+    "prior": 3e-05,
+    "loss": 29.8141,
+    "loss_se": 9.2129,
+    "rung_prob": null
+   },
+   {
+    "action": 2,
+    "text": "discard 3m",
+    "ev": -3.0421,
+    "se": 1.071,
+    "prior": 0.0,
+    "loss": 30.0747,
+    "loss_se": 9.1758,
+    "rung_prob": null
+   },
+   {
+    "action": 3,
+    "text": "discard 4m",
+    "ev": -3.4431,
+    "se": 1.3969,
+    "prior": 2e-05,
+    "loss": 30.4756,
+    "loss_se": 9.4618,
+    "rung_prob": null
+   },
+   {
+    "action": 4,
+    "text": "discard 5m",
+    "ev": -4.2407,
+    "se": 1.2626,
+    "prior": 3e-05,
+    "loss": 31.2733,
+    "loss_se": 9.5549,
+    "rung_prob": null
+   }
+  ]
+ },
+ {
+  "game": "net-30",
+  "band": "net",
+  "rung_elo": 1400,
+  "seat": 1,
+  "turn": 71,
+  "phase": "turn",
+  "position": {
+   "seat": 1,
+   "hand": [
+    2,
+    4,
+    5,
+    5,
+    6,
+    7,
+    8,
+    13,
+    28,
+    29,
+    29,
+    31,
+    32,
+    32
+   ],
+   "step": 71
+  },
+  "best": 4,
+  "bot_move": 13,
+  "bot_loss": 16.3254,
+  "bot_loss_se": 8.9325,
+  "word": "blunder",
+  "moves": [
+   {
+    "action": 4,
+    "text": "discard 5m",
+    "ev": -2.4529,
+    "se": 0.6532,
+    "prior": 0.0,
+    "loss": 0.0,
+    "loss_se": 0.0,
+    "rung_prob": null
+   },
+   {
+    "action": 31,
+    "text": "discard Wh",
+    "ev": -16.9691,
+    "se": 7.0968,
+    "prior": 0.0,
+    "loss": 14.5162,
+    "loss_se": 7.1187,
+    "rung_prob": null
+   },
+   {
+    "action": 13,
+    "text": "discard 5p",
+    "ev": -18.7783,
+    "se": 8.9102,
+    "prior": 0.99999,
+    "loss": 16.3254,
+    "loss_se": 8.9325,
+    "rung_prob": null
+   },
+   {
+    "action": 28,
+    "text": "discard S",
+    "ev": -20.5905,
+    "se": 8.936,
+    "prior": 1e-05,
+    "loss": 18.1376,
+    "loss_se": 8.9557,
+    "rung_prob": null
+   },
+   {
+    "action": 8,
+    "text": "discard 9m",
+    "ev": -20.9498,
+    "se": 8.9097,
+    "prior": 0.0,
+    "loss": 18.4969,
+    "loss_se": 8.9293,
+    "rung_prob": null
+   },
+   {
+    "action": 5,
+    "text": "discard 6m",
+    "ev": -20.9566,
+    "se": 8.9089,
+    "prior": 0.0,
+    "loss": 18.5037,
+    "loss_se": 8.9285,
+    "rung_prob": null
+   },
+   {
+    "action": 2,
+    "text": "discard 3m",
+    "ev": -21.0998,
+    "se": 8.8995,
+    "prior": 0.0,
+    "loss": 18.6469,
+    "loss_se": 8.9193,
+    "rung_prob": null
+   },
+   {
+    "action": 6,
+    "text": "discard 7m",
+    "ev": -21.3611,
+    "se": 8.8807,
+    "prior": 0.0,
+    "loss": 18.9082,
+    "loss_se": 8.9011,
+    "rung_prob": null
+   },
+   {
+    "action": 7,
+    "text": "discard 8m",
+    "ev": -21.6769,
+    "se": 8.8592,
+    "prior": 0.0,
+    "loss": 19.224,
+    "loss_se": 8.8796,
+    "rung_prob": null
+   },
+   {
+    "action": 29,
+    "text": "discard W",
+    "ev": -23.8165,
+    "se": 8.7758,
+    "prior": 0.0,
+    "loss": 21.3636,
+    "loss_se": 8.8483,
+    "rung_prob": null
+   },
+   {
+    "action": 32,
+    "text": "discard G",
+    "ev": -25.5838,
+    "se": 8.92,
+    "prior": 0.0,
+    "loss": 23.1309,
+    "loss_se": 8.9663,
+    "rung_prob": null
+   }
+  ]
+ },
+ {
+  "game": "net-26",
+  "band": "net",
+  "rung_elo": 1400,
+  "seat": 2,
+  "turn": 58,
+  "phase": "turn",
+  "position": {
+   "seat": 2,
+   "hand": [
+    8,
+    8,
+    8,
+    18,
+    20,
+    20,
+    21,
+    28,
+    28,
+    29,
+    31,
+    31,
+    33,
+    33
+   ],
+   "step": 58
+  },
+  "best": 29,
+  "bot_move": 21,
+  "bot_loss": 10.2317,
+  "bot_loss_se": 6.1862,
+  "word": "blunder",
+  "moves": [
+   {
+    "action": 29,
+    "text": "discard W",
+    "ev": -2.7569,
+    "se": 0.4002,
+    "prior": 0.41088,
+    "loss": 0.0,
+    "loss_se": 0.0,
+    "rung_prob": null
+   },
+   {
+    "action": 28,
+    "text": "discard S",
+    "ev": -6.34,
+    "se": 1.3844,
+    "prior": 0.00066,
+    "loss": 3.5831,
+    "loss_se": 1.406,
+    "rung_prob": null
+   },
+   {
+    "action": 18,
+    "text": "discard 1s",
+    "ev": -11.126,
+    "se": 6.1354,
+    "prior": 0.15544,
+    "loss": 8.3691,
+    "loss_se": 6.1576,
+    "rung_prob": null
+   },
+   {
+    "action": 20,
+    "text": "discard 3s",
+    "ev": -11.757,
+    "se": 6.1016,
+    "prior": 0.0079,
+    "loss": 9.0001,
+    "loss_se": 6.1248,
+    "rung_prob": null
+   },
+   {
+    "action": 8,
+    "text": "discard 9m",
+    "ev": -12.3801,
+    "se": 6.0685,
+    "prior": 8e-05,
+    "loss": 9.6232,
+    "loss_se": 6.0959,
+    "rung_prob": null
+   },
+   {
+    "action": 21,
+    "text": "discard 4s",
+    "ev": -12.9885,
+    "se": 6.1425,
+    "prior": 0.42488,
+    "loss": 10.2317,
+    "loss_se": 6.1862,
+    "rung_prob": null
+   },
+   {
+    "action": 33,
+    "text": "discard R",
+    "ev": -13.632,
+    "se": 6.1226,
+    "prior": 0.0001,
+    "loss": 10.8751,
+    "loss_se": 6.1707,
+    "rung_prob": null
+   },
+   {
+    "action": 31,
+    "text": "discard Wh",
+    "ev": -14.4251,
+    "se": 6.1012,
+    "prior": 6e-05,
+    "loss": 11.6683,
+    "loss_se": 6.1162,
+    "rung_prob": null
+   }
+  ]
+ },
+ {
+  "game": "net-5",
+  "band": "net",
+  "rung_elo": 1400,
+  "seat": 0,
+  "turn": 62,
+  "phase": "turn",
+  "position": {
+   "seat": 0,
+   "hand": [
+    19,
+    20,
+    20,
+    23,
+    23,
+    24,
+    25,
+    26,
+    29,
+    30,
+    30,
+    31,
+    33,
+    33
+   ],
+   "step": 62
+  },
+  "best": 20,
+  "bot_move": 29,
+  "bot_loss": 9.3855,
+  "bot_loss_se": 6.1503,
+  "word": "blunder",
+  "moves": [
+   {
+    "action": 20,
+    "text": "discard 3s",
+    "ev": -12.2184,
+    "se": 3.1607,
+    "prior": 0.0,
+    "loss": 0.0,
+    "loss_se": 0.0,
+    "rung_prob": null
+   },
+   {
+    "action": 23,
+    "text": "discard 6s",
+    "ev": -17.0015,
+    "se": 3.516,
+    "prior": 0.0,
+    "loss": 4.7831,
+    "loss_se": 2.0751,
+    "rung_prob": null
+   },
+   {
+    "action": 26,
+    "text": "discard 9s",
+    "ev": -19.0771,
+    "se": 6.774,
+    "prior": 0.0,
+    "loss": 6.8587,
+    "loss_se": 5.7408,
+    "rung_prob": null
+   },
+   {
+    "action": 25,
+    "text": "discard 8s",
+    "ev": -19.2052,
+    "se": 6.5765,
+    "prior": 0.0,
+    "loss": 6.9868,
+    "loss_se": 5.9349,
+    "rung_prob": null
+   },
+   {
+    "action": 19,
+    "text": "discard 2s",
+    "ev": -19.2576,
+    "se": 6.5689,
+    "prior": 1e-05,
+    "loss": 7.0392,
+    "loss_se": 5.9148,
+    "rung_prob": null
+   },
+   {
+    "action": 30,
+    "text": "discard N",
+    "ev": -20.7829,
+    "se": 6.7074,
+    "prior": 0.0,
+    "loss": 8.5645,
+    "loss_se": 5.8487,
+    "rung_prob": null
+   },
+   {
+    "action": 33,
+    "text": "discard R",
+    "ev": -21.3915,
+    "se": 6.5357,
+    "prior": 0.0,
+    "loss": 9.1731,
+    "loss_se": 6.1904,
+    "rung_prob": null
+   },
+   {
+    "action": 29,
+    "text": "discard W",
+    "ev": -21.6039,
+    "se": 7.3727,
+    "prior": 0.9999,
+    "loss": 9.3855,
+    "loss_se": 6.1503,
+    "rung_prob": null
+   },
+   {
+    "action": 24,
+    "text": "discard 7s",
+    "ev": -22.9617,
+    "se": 6.7088,
+    "prior": 0.0,
+    "loss": 10.7433,
+    "loss_se": 5.8098,
+    "rung_prob": null
+   },
+   {
+    "action": 31,
+    "text": "discard Wh",
+    "ev": -29.7655,
+    "se": 7.891,
+    "prior": 8e-05,
+    "loss": 17.5471,
+    "loss_se": 7.0446,
+    "rung_prob": null
+   }
+  ]
+ },
+ {
+  "game": "net-17",
+  "band": "net",
+  "rung_elo": 1400,
+  "seat": 2,
+  "turn": 57,
+  "phase": "turn",
+  "position": {
+   "seat": 2,
+   "hand": [
+    9,
+    11,
+    12,
+    12,
+    13,
+    14,
+    14,
+    16,
+    16,
+    31,
+    31
+   ],
+   "step": 57
+  },
+  "best": 31,
+  "bot_move": 9,
+  "bot_loss": 8.0329,
+  "bot_loss_se": 3.7215,
+  "word": "blunder",
+  "moves": [
+   {
+    "action": 31,
+    "text": "discard Wh",
+    "ev": -3.6575,
+    "se": 1.6052,
+    "prior": 0.03003,
+    "loss": 0.0,
+    "loss_se": 0.0,
+    "rung_prob": null
+   },
+   {
+    "action": 12,
+    "text": "discard 4p",
+    "ev": -9.9877,
+    "se": 3.4123,
+    "prior": 0.0044,
+    "loss": 6.3302,
+    "loss_se": 2.9828,
+    "rung_prob": null
+   },
+   {
+    "action": 13,
+    "text": "discard 5p",
+    "ev": -11.2287,
+    "se": 3.0005,
+    "prior": 0.0,
+    "loss": 7.5712,
+    "loss_se": 2.665,
+    "rung_prob": null
+   },
+   {
+    "action": 11,
+    "text": "discard 3p",
+    "ev": -11.2632,
+    "se": 3.2818,
+    "prior": 4e-05,
+    "loss": 7.6058,
+    "loss_se": 3.1206,
+    "rung_prob": null
+   },
+   {
+    "action": 9,
+    "text": "discard 1p",
+    "ev": -11.6904,
+    "se": 3.701,
+    "prior": 0.96044,
+    "loss": 8.0329,
+    "loss_se": 3.7215,
+    "rung_prob": null
+   },
+   {
+    "action": 16,
+    "text": "discard 8p",
+    "ev": -12.7083,
+    "se": 3.735,
+    "prior": 0.00011,
+    "loss": 9.0508,
+    "loss_se": 3.5489,
+    "rung_prob": null
+   },
+   {
+    "action": 14,
+    "text": "discard 6p",
+    "ev": -18.9201,
+    "se": 4.6368,
+    "prior": 0.00498,
+    "loss": 15.2626,
+    "loss_se": 4.6619,
+    "rung_prob": null
+   }
+  ]
+ },
+ {
+  "game": "net-43",
+  "band": "net",
+  "rung_elo": 1400,
+  "seat": 1,
+  "turn": 89,
+  "phase": "turn",
+  "position": {
+   "seat": 1,
+   "hand": [
+    10,
+    12,
+    13,
+    14,
+    16,
+    17,
+    27,
+    28,
+    31,
+    31,
+    32
+   ],
+   "step": 89
+  },
+  "best": 12,
+  "bot_move": 27,
+  "bot_loss": 7.3855,
+  "bot_loss_se": 5.3402,
+  "word": "mistake",
+  "moves": [
+   {
+    "action": 12,
+    "text": "discard 4p",
+    "ev": -3.1628,
+    "se": 0.668,
+    "prior": 0.00142,
+    "loss": 0.0,
+    "loss_se": 0.0,
+    "rung_prob": null
+   },
+   {
+    "action": 16,
+    "text": "discard 8p",
+    "ev": -9.5783,
+    "se": 2.3321,
+    "prior": 0.00159,
+    "loss": 6.4155,
+    "loss_se": 2.2626,
+    "rung_prob": null
+   },
+   {
+    "action": 28,
+    "text": "discard S",
+    "ev": -10.5434,
+    "se": 5.4053,
+    "prior": 0.36109,
+    "loss": 7.3806,
+    "loss_se": 5.3402,
+    "rung_prob": null
+   },
+   {
+    "action": 27,
+    "text": "discard E",
+    "ev": -10.5484,
+    "se": 5.4053,
+    "prior": 0.48178,
+    "loss": 7.3855,
+    "loss_se": 5.3402,
+    "rung_prob": null
+   },
+   {
+    "action": 13,
+    "text": "discard 5p",
+    "ev": -10.7705,
+    "se": 5.3985,
+    "prior": 0.0481,
+    "loss": 7.6076,
+    "loss_se": 5.3335,
+    "rung_prob": null
+   },
+   {
+    "action": 14,
+    "text": "discard 6p",
+    "ev": -10.7857,
+    "se": 5.3982,
+    "prior": 0.02712,
+    "loss": 7.6228,
+    "loss_se": 5.3332,
+    "rung_prob": null
+   },
+   {
+    "action": 17,
+    "text": "discard 9p",
+    "ev": -10.8655,
+    "se": 5.3955,
+    "prior": 0.00898,
+    "loss": 7.7027,
+    "loss_se": 5.3308,
+    "rung_prob": null
+   },
+   {
+    "action": 10,
+    "text": "discard 2p",
+    "ev": -12.9772,
+    "se": 6.1502,
+    "prior": 0.00685,
+    "loss": 9.8143,
+    "loss_se": 6.0942,
+    "rung_prob": null
+   },
+   {
+    "action": 31,
+    "text": "discard Wh",
+    "ev": -26.2021,
+    "se": 6.7286,
+    "prior": 1e-05,
+    "loss": 23.0393,
+    "loss_se": 6.6465,
+    "rung_prob": null
+   },
+   {
+    "action": 32,
+    "text": "discard G",
+    "ev": -28.8824,
+    "se": 6.6865,
+    "prior": 0.06307,
+    "loss": 25.7196,
+    "loss_se": 6.6507,
+    "rung_prob": null
+   }
+  ]
+ },
+ {
+  "game": "net-2",
+  "band": "net",
+  "rung_elo": 1400,
+  "seat": 2,
+  "turn": 25,
+  "phase": "turn",
+  "position": {
+   "seat": 2,
+   "hand": [
+    14,
+    14,
+    23,
+    23,
+    25,
+    25,
+    27,
+    27,
+    27,
+    32,
+    32
+   ],
+   "step": 25
+  },
+  "best": 14,
+  "bot_move": 25,
+  "bot_loss": 6.0305,
+  "bot_loss_se": 1.0633,
+  "word": "mistake",
+  "moves": [
+   {
+    "action": 14,
+    "text": "discard 6p",
+    "ev": 16.5572,
+    "se": 1.571,
+    "prior": 0.29959,
+    "loss": 0.0,
+    "loss_se": 0.0,
+    "rung_prob": null
+   },
+   {
+    "action": 23,
+    "text": "discard 6s",
+    "ev": 12.6544,
+    "se": 1.4461,
+    "prior": 0.2568,
+    "loss": 3.9028,
+    "loss_se": 0.8388,
+    "rung_prob": null
+   },
+   {
+    "action": 32,
+    "text": "discard G",
+    "ev": 11.9268,
+    "se": 2.1413,
+    "prior": 0.01825,
+    "loss": 4.6304,
+    "loss_se": 1.9319,
+    "rung_prob": null
+   },
+   {
+    "action": 25,
+    "text": "discard 8s",
+    "ev": 10.5267,
+    "se": 1.3755,
+    "prior": 0.37044,
+    "loss": 6.0305,
+    "loss_se": 1.0633,
+    "rung_prob": null
+   },
+   {
+    "action": 27,
+    "text": "discard E",
+    "ev": 7.3526,
+    "se": 1.2308,
+    "prior": 0.05492,
+    "loss": 9.2046,
+    "loss_se": 0.9708,
+    "rung_prob": null
+   }
+  ]
+ },
+ {
+  "game": "net-4",
+  "band": "net",
+  "rung_elo": 1400,
+  "seat": 2,
+  "turn": 56,
+  "phase": "turn",
+  "position": {
+   "seat": 2,
+   "hand": [
+    12,
+    18,
+    19,
+    20,
+    20,
+    21,
+    23,
+    27
+   ],
+   "step": 56
+  },
+  "best": 27,
+  "bot_move": 12,
+  "bot_loss": 4.5882,
+  "bot_loss_se": 3.9946,
+  "word": "mistake",
+  "moves": [
+   {
+    "action": 27,
+    "text": "discard E",
+    "ev": 2.5603,
+    "se": 1.2222,
+    "prior": 2e-05,
+    "loss": 0.0,
+    "loss_se": 0.0,
+    "rung_prob": null
+   },
+   {
+    "action": 20,
+    "text": "discard 3s",
+    "ev": -1.2858,
+    "se": 0.5833,
+    "prior": 0.0,
+    "loss": 3.8461,
+    "loss_se": 1.0674,
+    "rung_prob": null
+   },
+   {
+    "action": 12,
+    "text": "discard 4p",
+    "ev": -2.0279,
+    "se": 4.2427,
+    "prior": 0.99998,
+    "loss": 4.5882,
+    "loss_se": 3.9946,
+    "rung_prob": null
+   },
+   {
+    "action": 23,
+    "text": "discard 6s",
+    "ev": -2.1793,
+    "se": 0.4326,
+    "prior": 0.0,
+    "loss": 4.7396,
+    "loss_se": 1.1899,
+    "rung_prob": null
+   },
+   {
+    "action": 18,
+    "text": "discard 1s",
+    "ev": -2.3098,
+    "se": 0.4411,
+    "prior": 0.0,
+    "loss": 4.8701,
+    "loss_se": 1.1029,
+    "rung_prob": null
+   },
+   {
+    "action": 19,
+    "text": "discard 2s",
+    "ev": -2.3333,
+    "se": 0.4151,
+    "prior": 0.0,
+    "loss": 4.8936,
+    "loss_se": 1.1063,
+    "rung_prob": null
+   },
+   {
+    "action": 21,
+    "text": "discard 4s",
+    "ev": -2.3367,
+    "se": 0.4004,
+    "prior": 0.0,
+    "loss": 4.8969,
+    "loss_se": 1.1283,
+    "rung_prob": null
+   },
+   {
+    "action": 88,
+    "text": "added kong 2s",
+    "ev": -6.3607,
+    "se": 3.8607,
+    "prior": 0.0,
+    "loss": 8.921,
+    "loss_se": 3.859,
+    "rung_prob": null
+   }
+  ]
+ },
+ {
+  "game": "net-39",
+  "band": "net",
+  "rung_elo": 1400,
+  "seat": 1,
+  "turn": 46,
+  "phase": "turn",
+  "position": {
+   "seat": 1,
+   "hand": [
+    18,
+    20,
+    20,
+    22,
+    23,
+    23,
+    25,
+    25,
+    25,
+    29,
+    29
+   ],
+   "step": 46
+  },
+  "best": 29,
+  "bot_move": 20,
+  "bot_loss": 4.1316,
+  "bot_loss_se": 1.2028,
+  "word": "mistake",
+  "moves": [
+   {
+    "action": 29,
+    "text": "discard W",
+    "ev": 5.2361,
+    "se": 2.1504,
+    "prior": 0.22396,
+    "loss": 0.0,
+    "loss_se": 0.0,
+    "rung_prob": null
+   },
+   {
+    "action": 22,
+    "text": "discard 5s",
+    "ev": 1.721,
+    "se": 1.6934,
+    "prior": 0.00239,
+    "loss": 3.5151,
+    "loss_se": 1.4281,
+    "rung_prob": null
+   },
+   {
+    "action": 18,
+    "text": "discard 1s",
+    "ev": 1.3784,
+    "se": 1.5133,
+    "prior": 0.10406,
+    "loss": 3.8577,
+    "loss_se": 1.3865,
+    "rung_prob": null
+   },
+   {
+    "action": 20,
+    "text": "discard 3s",
+    "ev": 1.1046,
+    "se": 1.5225,
+    "prior": 0.66269,
+    "loss": 4.1316,
+    "loss_se": 1.2028,
+    "rung_prob": null
+   },
+   {
+    "action": 23,
+    "text": "discard 6s",
+    "ev": 1.0338,
+    "se": 1.3006,
+    "prior": 0.00684,
+    "loss": 4.2023,
+    "loss_se": 1.4732,
+    "rung_prob": null
+   },
+   {
+    "action": 25,
+    "text": "discard 8s",
+    "ev": -0.7303,
+    "se": 1.4731,
+    "prior": 6e-05,
+    "loss": 5.9665,
+    "loss_se": 1.5422,
+    "rung_prob": null
+   }
+  ]
+ }
+]
