@@ -1,7 +1,6 @@
 # Board
 
 ## Workers
-- slot 1: Task 40e, finishing this run (code, tests, page toggle built; queue job 634 labels and fits the head)
 
 ## Results
 - Task 40e (slot 1, 2026-12-02, waiting: queue job 634 `hk-40e-distill`): `mahjong.rl.distill_value` (self-play positions, oracle labels over K = 16 re-deals, a value head on the frozen trunk, MJNN export with the policy unchanged), tests (Rust reads the export to 1e-3 points, same hand from either file), `draw_luck_study.py extend` (the 200 study draws scored with the new head), the page shows a third value when `runs/p13_distill/value-distilled.mjnn` exists (checked in Chromium on 8038, stopped). K = 16 chosen: label noise 0.8 % of the label variance. Cost of one call, both heads alike (same layers): native 3.3 ms, Node 12.6 / 12.1 ms, phone (3 × Node) about 37 ms. Report skeleton `docs/study-results/value-distill.md`; job 634 fills sections 3-4; a later run writes the verdict and the inbox line. No paid calls.
