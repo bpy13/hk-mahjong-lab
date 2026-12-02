@@ -118,6 +118,14 @@ Example, Why it matters, Options with the Default marked. The orchestrator turns
   - Asked by the Task 40c worker (slot 1), 2026-12-02; screenshots in `runs/p13_drawluck_shots/` of the workers clone (`s-draw-light.png`, `s-po-light.png`, `s-postats-dark.png`, `s-board-dark.png`, `s-start-light.png`).
   - Card sent 2026-12-02 (orchestrator chat).
 
+- **The draw-luck chart can now be ranked by head, oracle or play-out mean (toggle above the chart). Is that what you meant?**
+  - What it is: Task 40d, your "rank by oracle and by head". A 排序 rank-by choice above the per-draw chart re-sorts the bars and shows the drawn tile's rank under that order; the play-out option appears once play-outs have run; the choice is remembered.
+  - Example: seed 1 draw: drawn tile 16th of 34 by head, 15th by oracle.
+  - Why it matters: a checkpoint; the 8036 server needs a restart on this build before you see it.
+  - Options: (a) fine as is; (b) say what to change.
+  - Default: (a).
+  - Asked by the Task 40d worker (slot 1), 2026-12-02.
+
 ## Answered
 
 - **The 24-hour self-play network beats the three-stage bot by +1.21 ± 0.27 points a hand over 40,000 deals. Stop and take it, train it another 24 hours, or try the paired setting?**
