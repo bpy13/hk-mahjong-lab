@@ -116,6 +116,42 @@ Every finished hand is written to `runs/games/<id>.json` (seed, rules, level, yo
 seat, every action and the result), enough to replay it exactly:
 `HkState(seed, **rules)` then apply the actions in order.
 
+## Draw luck (study page, port 8035)
+
+Plan 2026-11-16 Task 40b. A separate page on its own port; the play UI does not change.
+
+```powershell
+conda activate mahjong
+$env:PYTHONPATH = "python"          # a worker checkout; not needed after `pip install -e .`
+uvicorn mahjong.server.drawluck_app:app --port 8035
+```
+
+Open http://127.0.0.1:8035. It needs `runs/luckless48/final.mjnn` and `final.pt` (the
+hour-72 network and its trainer checkpoint).
+
+* **Deal and play**: a seed (`HkState(seed)`) or a wall of Task 40's ladder (`seed:deal`,
+  the `deal` keys of `runs/p13_ladder/pairs/*`); the raw hour-72 network plays every seat.
+  The left column lists every action; blue lines are wall draws, brown ones claims.
+* **A draw**: every tile the drawer could have drawn (the tiles hidden from them just
+  before, with counts), each ranked by two values of the position after it, both the
+  drawer's expected final points: **head**, the exported value head, run without the oracle
+  input it was trained with (the run trained it with opponents' hands and the next wall
+  tiles; the export drops that input), and **oracle**, the checkpoint's critic with that
+  input, averaged over 16 re-deals of what is hidden from the drawer. **Luck** = value −
+  the count-weighted mean over the alternatives (0 on average). The real tile is
+  highlighted.
+* **Play-outs** (32, 128 or 512 hands a tile): each alternative played to the end by the
+  network at every seat (temperature 1, hidden tiles re-dealt), ranked by mean points beside
+  both values, with Spearman, mean absolute error, bias and the play-outs' own split-half
+  Spearman (the agreement their noise allows). 32 hands a tile took about 4 minutes
+  (2026-12-02, PC busy with other jobs); the first request after a start loads the
+  checkpoint (about a minute), later draws about 4 s.
+* **Starting hand**: at a seat's first turn, its hand against 32 others cut at random from
+  its tiles and those hidden from it.
+* Claims are shown, not scored (an opponent's discard is their choice).
+* Below: the agreement table over about 200 draws (`experiments/draw_luck_study.py`,
+  `runs/p13_drawluck/summary.json`; `docs/study-results/elo-ladder.md` §6).
+
 ## API
 
 | Method | Path | Purpose |

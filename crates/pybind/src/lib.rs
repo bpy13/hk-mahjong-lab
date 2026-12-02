@@ -208,6 +208,35 @@ impl PyState {
         }
     }
 
+    /// The same position with `tile` drawn instead of the tile the player to move
+    /// just drew (``State::with_drawn``, plan 2026-11-16 Task 40b); ``None`` unless
+    /// this turn began with a draw and a `tile` is hidden from the mover.
+    fn with_drawn(&self, tile: u32) -> PyResult<Option<Self>> {
+        let t = tile_from(tile)?;
+        Ok(self.inner.with_drawn(t).map(|inner| PyState { inner }))
+    }
+
+    /// The same position with the player to move (on their turn) holding `hand`
+    /// (tile indices, as many as now) instead, `drawn` the tile of it drawn this
+    /// turn (``State::with_hand``, plan 2026-11-16 Task 40b); ``None`` if it
+    /// cannot be built from the mover's tiles and those hidden from them.
+    #[pyo3(signature = (hand, drawn=None))]
+    fn with_hand(&self, hand: Vec<u32>, drawn: Option<u32>) -> PyResult<Option<Self>> {
+        let mut counts = TileCounts::new();
+        for i in hand {
+            let t = tile_from(i)?;
+            if t.is_bonus() {
+                return Err(value_error("a hand has no bonus tiles"));
+            }
+            counts.add(t);
+        }
+        let d = drawn.map(tile_from).transpose()?;
+        Ok(self
+            .inner
+            .with_hand(counts, d)
+            .map(|inner| PyState { inner }))
+    }
+
     /// The undrawn wall in draw order. Hidden information.
     fn wall(&self) -> Vec<u32> {
         self.inner.wall().iter().map(|t| t.index() as u32).collect()
@@ -499,6 +528,11 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(search::tournament_hands, m)?)?;
     m.add_function(wrap_pyfunction!(rl::feature_sizes, m)?)?;
     m.add_function(wrap_pyfunction!(rl::net_forward, m)?)?;
+    m.add_function(wrap_pyfunction!(rl::net_values, m)?)?;
+    m.add_function(wrap_pyfunction!(rl::net_inputs, m)?)?;
+    m.add_function(wrap_pyfunction!(rl::playouts, m)?)?;
+    m.add_function(wrap_pyfunction!(rl::play_to_end, m)?)?;
+    m.add_function(wrap_pyfunction!(rl::tournament_wall, m)?)?;
     m.add_function(wrap_pyfunction!(rl::encode_state, m)?)?;
     m.add_function(wrap_pyfunction!(rl::encode_history, m)?)?;
     m.add_function(wrap_pyfunction!(rl::teacher_data, m)?)?;

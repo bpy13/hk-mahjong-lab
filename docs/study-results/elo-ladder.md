@@ -248,3 +248,34 @@ the model is the one the fit uses. On the 250-wall pairings the two agree within
 Files: `runs/p13_ladder/ladder.json`, `ladder.md`, `span.json`, `rungs_stage.json`,
 `fit_stage.json`, `timing.json`, `elo_ladder.log` (in the workers clone; produced in checkout
 `hk-mahjong-lab-2` by job 624 and copied). No GPU, no paid calls.
+
+## 6. Draw luck: how well the network's value ranks the tiles a draw could have brought
+
+Plan 2026-11-16 Task 40b. Brian, 2026-12-02: "lay out all the possible alternatives to the one
+drawn or claimed, and rank them among the possible options"; "we know for big2 that the EV is
+not accurate on an absolute sense, but I am unaware of its performance in mahjong, absolute or
+relative". The page (`docs/ui.md`, "Draw luck", port 8035) shows every draw of a hand this way;
+this section measures it over about 200 draws.
+
+**Two values.** The hour-72 run (`runs/luckless48`) trained its value head with an oracle input
+(opponents' hands and the next wall tiles, `oracle_baseline`). The exported `final.mjnn` drops
+that input, so its head (**head**, what `leaf=value` search reads) runs without an input it
+was trained with. **oracle** is the checkpoint's critic (`final.pt`) with that input, averaged
+over 16 re-deals of what is hidden from the drawer (Task 43 plans this critic for the luck term).
+Both give the drawer's expected final points after each alternative tile.
+
+**Method** (`experiments/draw_luck_study.py`): hands `HkState(seed)` for seeds 0, 1, ... played
+by the raw network at every seat; two wall draws a hand at random. Every alternative tile gets
+both values and 32 play-outs (the network at temperature 1 at every seat, everything hidden from
+the drawer re-dealt, the same seeds for every alternative). Per draw: Spearman between each value
+and the play-out means; pooled over draws: the correlation of (value, play-out mean) pairs, both
+centred per draw (only the ranking within a draw counts), the play-outs' own split-half
+reliability (Spearman-Brown) and the correlation corrected for it, so that noise in the
+reference does not read as an inaccurate value; mean absolute error with its SE.
+
+**Pilot (one draw, hand 4 step 6, 32 play-outs):** head Spearman 0.47, oracle 0.31; the
+play-outs' own split-half Spearman 0.23, so 32 play-outs a tile rank the alternatives little
+better than chance on their own. Mean |value − play-out| 12.9 (head, bias −11.8) and 8.6
+(oracle, bias −3.6) points. One draw says nothing yet; the table below does.
+
+Table: pending queue job (see the plan line of Task 40b).

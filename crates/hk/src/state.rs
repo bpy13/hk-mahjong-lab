@@ -1572,6 +1572,71 @@ impl State {
         (pool, sizes)
     }
 
+    /// A copy in which the tile the player to move just drew is `tile` instead
+    /// (plan 2026-11-16 Task 40b, draw luck), through [`State::with_hand`]: the
+    /// real draw goes back where `tile` was hidden. `None` unless this turn began
+    /// with a draw, or if `tile` is a bonus tile or none is hidden from the mover.
+    pub fn with_drawn(&self, tile: Tile) -> Option<State> {
+        let drawn = self.last_drawn()?;
+        if tile.is_bonus() {
+            return None;
+        }
+        let mut hand = self.hands[self.current as usize];
+        hand.remove(drawn);
+        hand.add(tile);
+        self.with_hand(hand, Some(tile))
+    }
+
+    /// A copy in which the player to move, on their turn, holds `hand` (as many
+    /// concealed tiles as now) instead (plan 2026-11-16 Task 40b: other starting
+    /// hands). Each tile that comes into the hand leaves the undrawn wall (or, if
+    /// none is left there, another seat's concealed hand) and a tile that leaves
+    /// the hand takes its place, so every tile is still in play once and
+    /// everything public stays the same. `drawn` is the tile of `hand` drawn this
+    /// turn and must be given exactly when the turn began with a draw. `None` if
+    /// the hand cannot be built from the mover's tiles and those hidden from them.
+    pub fn with_hand(&self, hand: TileCounts, drawn: Option<Tile>) -> Option<State> {
+        if self.phase != Phase::Turn {
+            return None;
+        }
+        let seat = self.current as usize;
+        let old = self.hands[seat];
+        if hand.total() != old.total() {
+            return None;
+        }
+        match (self.last_drawn(), drawn) {
+            (Some(_), Some(d)) if !d.is_bonus() && hand[d] > 0 => {}
+            (None, None) => {}
+            _ => return None,
+        }
+        let mut s = self.clone();
+        let mut incoming = Vec::new();
+        let mut outgoing = Vec::new();
+        for t in Tile::all_kinds() {
+            let (now, was) = (hand[t], old[t]);
+            incoming.extend(std::iter::repeat_n(t, now.saturating_sub(was) as usize));
+            outgoing.extend(std::iter::repeat_n(t, was.saturating_sub(now) as usize));
+        }
+        for (inc, out) in incoming.into_iter().zip(outgoing) {
+            if let Some(i) = (s.front as usize..s.back as usize).find(|&i| s.wall[i] == inc) {
+                s.wall[i] = out;
+            } else {
+                let other = (0..4).find(|&p| p != seat && s.hands[p][inc] > 0)?;
+                s.hands[other].remove(inc);
+                s.hands[other].add(out);
+            }
+        }
+        // Another seat's passed-win lock follows from its hand and the log.
+        for p in (0..4).filter(|&p| p != seat) {
+            s.passed_wins[p] = s.passed_wins_from_log(p);
+        }
+        s.hands[seat] = hand;
+        if drawn.is_some() {
+            s.last_drawn = drawn;
+        }
+        Some(s)
+    }
+
     /// A copy in which the tiles hidden from `observer` are re-dealt: the other
     /// seats get `hands` (the observer's entry is ignored) and the undrawn wall
     /// becomes `wall`, in draw order. Other seats' pending claim declarations are

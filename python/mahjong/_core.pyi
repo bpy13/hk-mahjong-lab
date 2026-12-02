@@ -82,6 +82,13 @@ class HkState:
     def apply(self, code: int) -> None: ...
     def copy(self) -> HkState: ...
     def determinize(self, observer: int, seed: int | None = None) -> HkState: ...
+    def with_drawn(self, tile: int) -> HkState | None:
+        """The same position with ``tile`` drawn instead of the mover's last draw (the real
+        draw goes back where ``tile`` was hidden); ``None`` unless this turn began with a
+        draw and a ``tile`` is hidden from the mover (plan 2026-11-16 Task 40b)."""
+    def with_hand(self, hand: list[int], drawn: int | None = None) -> HkState | None:
+        """The same position with the mover (on their turn) holding ``hand`` instead, cut
+        from their tiles and those hidden from them; ``drawn`` names this turn's draw."""
     def wall(self) -> list[int]: ...
     def hand(self, seat: int) -> list[int]: ...
     def passed_wins(self) -> list[list[int]]:
@@ -163,6 +170,26 @@ def feature_sizes() -> tuple[int, int, int]:
 def net_forward(path: str, features: bytes) -> tuple[bytes, tuple[int, int]]:
     """Runs an MJNN file (v1-v3) in Rust on ``n x input_len`` float32 rows; returns the
     ``n x output_len`` float32 outputs and ``(input_len, output_len)``."""
+
+def net_values(path: str, states: list[HkState]) -> list[list[float]]:
+    """Each seat's expected final points (absolute seats) by an MJNN value head, read from
+    the view of the player to act in each state."""
+
+def net_inputs(path: str, states: list[HkState]) -> tuple[bytes, bytes, tuple[int, int]]:
+    """Network input rows and oracle rows (float32 bytes) of each state's player to act,
+    with ``(input_len, ORACLE_LEN)``."""
+
+def playouts(
+    state: HkState, spec: str, n: int, seed: int = 0, observer: int | None = None
+) -> list[list[int]]:
+    """``n`` hands played to the end by ``spec`` at every seat, each after re-dealing what is
+    hidden from ``observer`` (default the player to act, seed ``seed + i``): points per seat."""
+
+def play_to_end(state: HkState, spec: str, seed: int = 0) -> list[int]:
+    """The action codes ``spec`` plays from ``state`` to the end at every seat."""
+
+def tournament_wall(seed: int, deal: int, **rules: object) -> list[int]:
+    """Wall ``deal`` of a duplicate tournament with ``seed`` (``tournament_hands``' walls)."""
 
 def encode_state(state: HkState) -> tuple[list[float], list[float], list[int]]:
     """Features, oracle features and legal-action mask for the player to act."""

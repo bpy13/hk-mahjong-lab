@@ -84,8 +84,8 @@ pub use race::{Mode, RaceBot, RaceConfig, RaceDecision, RaceTerms, WinChoice};
 pub use reasons::{Reason, ReasonArgs, ReasonKey};
 pub use solo::{solo, SoloStats};
 pub use tournament::{
-    duplicate, tournament, AgentResult, Seatings, Summary, Tournament, TournamentConfig,
-    TournamentResult,
+    duplicate, tournament, tournament_wall, AgentResult, Seatings, Summary, Tournament,
+    TournamentConfig, TournamentResult,
 };
 pub use view::SeatView;
 pub use world::{sample_world, WorldSampler};

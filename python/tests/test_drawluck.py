@@ -1,0 +1,158 @@
+"""Draw luck (plan 2026-11-16 Task 40b): the alternatives a draw could have brought, their
+luck terms, the comparison with play-outs and the page's API."""
+
+from __future__ import annotations
+
+import importlib.util
+import math
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+from mahjong import drawluck
+from mahjong._core import HkState
+
+HAVE_NETS = Path(drawluck.NET).exists() and Path(drawluck.CKPT).exists()
+needs_nets = pytest.mark.skipif(not HAVE_NETS, reason="runs/luckless48 networks not here")
+
+
+def test_ranked_shares_ties_and_spearman() -> None:
+    assert drawluck.ranked({1: 5.0, 2: 7.0, 3: 5.0, 4: 1.0}) == {2: 1, 1: 2, 3: 2, 4: 4}
+    assert drawluck.spearman([1, 2, 3, 4], [10, 20, 30, 40]) == pytest.approx(1.0)
+    assert drawluck.spearman([1, 2, 3, 4], [4, 3, 2, 1]) == pytest.approx(-1.0)
+    assert math.isnan(drawluck.spearman([1, 2], [1, 2]))
+
+
+def test_luck_table_sums_to_zero_and_ranks() -> None:
+    """Count-weighted luck over the alternatives is 0 for every value, on any numbers."""
+    rng = np.random.default_rng(3)
+    for _ in range(50):
+        tiles = sorted(rng.choice(34, size=int(rng.integers(2, 34)), replace=False).tolist())
+        count = {t: int(rng.integers(1, 5)) for t in tiles}
+        value = {m: {t: float(rng.normal(0, 10)) for t in tiles} for m in drawluck.METHODS}
+        drawn = tiles[int(rng.integers(len(tiles)))]
+        table = drawluck.luck_table(tiles, count, value, drawn)
+        for m in drawluck.METHODS:
+            assert drawluck.check_luck_sum(table, m) == pytest.approx(0.0, abs=1e-9)
+            best = max(tiles, key=lambda t: value[m][t])
+            assert next(r for r in table["rows"] if r["tile"] == best)[f"rank_{m}"] == 1
+        assert sum(r["actual"] for r in table["rows"]) == 1
+
+
+def test_draw_pool_puts_the_drawn_tile_back() -> None:
+    s = HkState(11)
+    s.apply(s.legal_actions()[0])  # the dealer discards; the next seat draws
+    while not drawluck.is_draw(s):
+        s.apply(s.legal_actions()[0])
+    p = s.current_player()
+    obs = s.observation(p)
+    pool = drawluck.draw_pool(s)
+    assert pool[obs["last_drawn"]] == obs["unseen"][obs["last_drawn"]] + 1
+    assert sum(pool) == sum(obs["unseen"]) + 1
+    for t in range(34):
+        alt = s.with_drawn(t)
+        assert (alt is not None) == (pool[t] > 0)
+        if alt is not None:
+            assert alt.observation(p)["last_drawn"] == t
+            assert alt.current_player() == p
+
+
+def test_compare_on_known_points() -> None:
+    """Values equal to the play-out means agree perfectly; an offset is bias, not luck error."""
+    rows = [
+        {"tile": t, "count": c, "value_head": v, "value_oracle": v + 5.0}
+        for t, c, v in [(0, 4, 3.0), (1, 2, 1.0), (2, 1, -2.0)]
+    ]
+    tiles = [r["tile"] for r in rows]
+    table = drawluck.luck_table(
+        tiles,
+        {r["tile"]: r["count"] for r in rows},
+        {m: {r["tile"]: r[f"value_{m}"] for r in rows} for m in drawluck.METHODS},
+        drawn=1,
+    )
+    pts = {0: [2, 4, 2, 4], 1: [0, 2, 0, 2], 2: [-3, -1, -3, -1]}
+    res = drawluck.compare(table, pts)
+    assert res["methods"]["head"]["spearman"] == pytest.approx(1.0)
+    assert res["methods"]["head"]["mae"] == pytest.approx(0.0)
+    assert res["methods"]["oracle"]["bias"] == pytest.approx(5.0)
+    assert res["methods"]["oracle"]["luck_mae"] == pytest.approx(0.0)
+    assert res["actual"]["po_rank"] == 2
+
+
+@needs_nets
+def test_luck_sums_to_zero_on_real_draws() -> None:
+    """Both values on real draws of a network hand: luck averages 0 over the alternatives,
+    and the real tile is one of them."""
+    hand = drawluck.new_hand(5)
+    states = hand.states()
+    draws = [s for s in states if drawluck.is_draw(s)]
+    assert len(draws) > 10
+    for s in draws[:: max(1, len(draws) // 3)][:3]:
+        luck = drawluck.draw_luck(s, k=4)
+        for m in drawluck.METHODS:
+            assert drawluck.check_luck_sum(luck, m) == pytest.approx(0.0, abs=1e-9)
+            assert all(math.isfinite(r[f"value_{m}"]) for r in luck["rows"])
+        assert sum(r["count"] for r in luck["rows"]) == luck["pool"]
+        assert [r["tile"] for r in luck["rows"] if r["actual"]] == [luck["drawn"]["tile"]]
+
+
+@needs_nets
+def test_start_luck_and_playouts_run() -> None:
+    hand = drawluck.new_hand(2)
+    states = hand.states()
+    start = drawluck.start_luck(states[0], n=8, k=2)
+    assert start["of"] == 9 and len(start["samples"]) == 8
+    assert 1 <= start["head"]["rank"] <= 9
+    s = next(s for s in states if drawluck.is_draw(s))
+    luck = drawluck.draw_luck(s, k=2)
+    pts = drawluck.playout_points(s, [r["tile"] for r in luck["rows"]][:3], n=2, seed=1)
+    assert all(len(p) == 2 for p in pts.values())
+
+
+@needs_nets
+def test_page_api() -> None:
+    from fastapi.testclient import TestClient
+    from mahjong.server.drawluck_app import app
+
+    c = TestClient(app)
+    assert "Draw luck" in c.get("/").text
+    h = c.post("/api/hand", json={"seed": 3}).json()
+    i = next(n for n, st in enumerate(h["steps"]) if st["draw"])
+    step = c.get(f"/api/hand/{h['id']}/step/{i}").json()
+    assert step["luck"]["drawn"]["tile"] == h["steps"][i]["drawn"]["tile"]
+    assert c.post(f"/api/hand/{h['id']}/step/{i}/playouts?n=7").status_code == 400
+    assert c.post("/api/hand", json={"ladder": "5:3"}).json()["source"]["kind"] == "ladder"
+
+
+def test_study_stats_on_synthetic_draws() -> None:
+    """The study's corrected correlation is near 1 when the value is the true mean and the
+    play-outs are noise around it."""
+    path = Path(__file__).resolve().parents[2] / "experiments" / "draw_luck_study.py"
+    spec = importlib.util.spec_from_file_location("draw_luck_study", path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["draw_luck_study"] = mod
+    spec.loader.exec_module(mod)
+    rng = np.random.default_rng(0)
+    recs = []
+    for _ in range(150):
+        true = rng.normal(0, 3, size=20)
+        recs.append(
+            {
+                "wall": 80,
+                "alts": [
+                    {
+                        "count": 3,
+                        "head": float(t),
+                        "oracle": float(t) + 2,
+                        "points": (t + rng.normal(0, 16, size=32)).tolist(),
+                    }
+                    for t in true
+                ],
+            }
+        )
+    st = mod.stats(recs, "head")
+    assert st["pooled_r"] < 0.9  # the noisy reference hides the agreement...
+    assert st["pooled_r_corrected"] == pytest.approx(1.0, abs=0.1)  # ...the correction finds it
+    assert mod.stats(recs, "oracle")["bias"] == pytest.approx(2.0, abs=0.3)

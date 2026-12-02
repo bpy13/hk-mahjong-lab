@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Draw luck · hour-72 network</title>
+<style>
+  :root { --bg:#f7f6f2; --ink:#1d1d1b; --mute:#6b6a65; --line:#dedbd2; --good:#1f7a4d; --bad:#b3372e; --hi:#fff3c4; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.4 system-ui, "Segoe UI", sans-serif; background:var(--bg); color:var(--ink); }
+  header { padding:10px 16px; border-bottom:1px solid var(--line); display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+  header h1 { font-size:16px; margin:0 12px 0 0; }
+  header input { width:110px; padding:3px 6px; }
+  button { padding:4px 10px; border:1px solid #888; background:#fff; border-radius:4px; cursor:pointer; }
+  button:disabled { opacity:.5; cursor:default; }
+  main { display:grid; grid-template-columns: 300px 1fr; height: calc(100vh - 50px); }
+  #steps { overflow:auto; border-right:1px solid var(--line); font-family: ui-monospace, Consolas, monospace; font-size:12px; }
+  #steps div { padding:2px 8px; cursor:pointer; white-space:nowrap; }
+  #steps div.draw { color:#0b4f8a; }
+  #steps div.claim { color:#7a4a00; }
+  #steps div.sel { background:var(--hi); }
+  #steps div:hover { background:#eee; }
+  #right { overflow:auto; padding:12px 16px; }
+  .seat { margin:4px 0; font-family: ui-monospace, Consolas, monospace; }
+  .seat b { display:inline-block; width:58px; font-family:system-ui; }
+  .seat.act { background:var(--hi); }
+  .mute { color:var(--mute); }
+  table { border-collapse:collapse; margin:8px 0; }
+  th, td { padding:2px 8px; border-bottom:1px solid var(--line); text-align:right; }
+  th { font-weight:600; background:#efede6; }
+  td.l, th.l { text-align:left; }
+  tr.actual td { background:var(--hi); font-weight:600; }
+  .pos { color:var(--good); } .neg { color:var(--bad); }
+  .bar { display:inline-block; height:9px; background:#9bb7d4; vertical-align:middle; }
+  .bar.neg { background:#e0a39d; }
+  h2 { font-size:15px; margin:16px 0 4px; }
+  .note { color:var(--mute); max-width:900px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Draw luck</h1>
+  <label>seed <input id="seed" type="number" value="1" min="0"></label>
+  <label>or ladder wall <input id="ladder" placeholder="seed:deal"></label>
+  <button id="go">Deal and play</button>
+  <span id="status" class="mute"></span>
+</header>
+<main>
+  <div id="steps"></div>
+  <div id="right">
+    <p class="note">A hand played by the hour-72 network (<code>runs/luckless48/final.mjnn</code>) at every seat.
+      Blue lines are wall draws: click one to see every tile the drawer could have drawn (the tiles hidden
+      from them just before, with counts), two values of the position after each (the drawer's
+      expected final points), ranked, and its <b>luck</b> = value − the count-weighted mean over the
+      alternatives. Brown lines are claims: shown, not scored (an opponent's discard is their choice).
+      <b>Play-outs</b> play each alternative to the end with the network at every seat (temperature 1,
+      everything hidden from the drawer re-dealt each time) and ranks them a second way.</p>
+    <div id="detail"></div>
+    <h2>Value against play-outs over many draws</h2>
+    <div id="study" class="mute">loading…</div>
+  </div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const SEATS = ["E 東", "S 南", "W 西", "N 北"];
+let hand = null, sel = null, lastLuck = null;
+const f = (x, d = 2) => (x === null || x === undefined) ? "–" : Number(x).toFixed(d);
+const sgn = (x) => x > 0 ? "pos" : x < 0 ? "neg" : "";
+const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  if (!r.ok) throw new Error((await r.text()) || r.statusText);
+  return r.json();
+}
+
+$("go").onclick = async () => {
+  $("go").disabled = true; $("status").textContent = "playing the hand…";
+  try {
+    const body = { seed: Number($("seed").value) || 0 };
+    if ($("ladder").value.trim()) body.ladder = $("ladder").value.trim();
+    hand = await api("/api/hand", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const draws = hand.steps.filter((s) => s.draw).length;
+    $("status").textContent = `hand ${hand.id}: ${hand.steps.length - 1} actions, ${draws} draws; result ${hand.deltas ? hand.deltas.join(" / ") : "?"}`;
+    renderSteps();
+    const first = hand.steps.findIndex((s) => s.draw);
+    show(first >= 0 ? first : 0);
+  } catch (e) { $("status").textContent = "error: " + e.message; }
+  $("go").disabled = false;
+};
+
+function renderSteps() {
+  const claims = /^(pung|kong|chow|win)/i;
+  $("steps").innerHTML = hand.steps.map((s, i) => {
+    const cls = s.draw ? "draw" : (s.phase === "claim" && s.action && claims.test(s.action) ? "claim" : "");
+    const who = s.seat === null ? "" : SEATS[s.seat].split(" ")[0];
+    const drew = s.drawn ? ` draws ${s.drawn.text}` : "";
+    const act = s.action === null ? "end" : s.action;
+    return `<div class="${cls}" data-i="${i}">${String(i).padStart(3)} ${who} w${String(s.wall).padStart(3)}${drew} · ${esc(act)}</div>`;
+  }).join("");
+  for (const d of $("steps").children) d.onclick = () => show(Number(d.dataset.i));
+}
+
+async function show(i) {
+  sel = i;
+  for (const d of $("steps").children) d.classList.toggle("sel", Number(d.dataset.i) === i);
+  $("detail").innerHTML = "<p class='mute'>…</p>";
+  const st = hand.steps[i];
+  const data = await api(`/api/hand/${hand.id}/step/${i}`);
+  lastLuck = data.luck || null;
+  let html = renderBoard(data.board);
+  if (data.luck) {
+    html += renderLuck(data.luck);
+  } else if (st.phase === "claim") {
+    html += `<p class="mute">A claim decision: not scored (an opponent's discard is their choice).</p>`;
+  }
+  if (st.seat !== null && hand.first_turn[st.seat] === i) {
+    html += `<p><button id="startBtn">Starting hand against 32 others</button></p><div id="startOut"></div>`;
+  }
+  $("detail").innerHTML = html;
+  if ($("poBtn")) $("poBtn").onclick = () => runPlayouts(i);
+  if ($("startBtn")) $("startBtn").onclick = () => runStart(i);
+}
+
+function renderBoard(b) {
+  return "<h2>Table</h2>" + b.seats.map((s, p) => {
+    const tiles = s.hand.map((t) => `${t.text}`).join(" ");
+    const melds = s.melds.length ? " | " + s.melds.map((m) => m.tiles).join(" · ") : "";
+    const bonus = s.bonus.length ? ` <span class="mute">[${s.bonus.join(" ")}]</span>` : "";
+    return `<div class="seat ${b.to_act === p ? "act" : ""}"><b>${SEATS[p]}</b>${tiles}${melds}${bonus}
+      <div class="mute" style="margin-left:62px">river: ${s.river.join(" ") || "–"}</div></div>`;
+  }).join("") + `<div class="mute">wall ${b.wall} left</div>`;
+}
+
+const M = { head: "head", oracle: "oracle" };
+function renderLuck(L) {
+  const A = L.actual;
+  const luckCell = (x, maxAbs) => {
+    const w = Math.round(60 * Math.abs(x) / maxAbs);
+    return `<td class="l"><span class="${sgn(x)}" style="display:inline-block;width:48px;text-align:right">${f(x)}</span>
+      <span class="bar ${x < 0 ? "neg" : ""}" style="width:${w}px"></span></td>`;
+  };
+  const mx = (k) => Math.max(...L.rows.map((r) => Math.abs(r[k])), 0.01);
+  const mh = mx("luck_head"), mo = mx("luck_oracle");
+  let h = `<h2>${SEATS[L.seat]} drew ${L.drawn.text} ${L.drawn.zh} (${L.kinds} kinds, ${L.pool} tiles could have come)</h2>
+    <div>head: rank ${A.head.rank}, luck <span class="${sgn(A.head.luck)}">${f(A.head.luck)}</span> (mean ${f(L.mean.head)});
+      oracle critic: rank ${A.oracle.rank}, luck <span class="${sgn(A.oracle.luck)}">${f(A.oracle.luck)}</span> (mean ${f(L.mean.oracle)})</div>
+    <p class="note"><b>head</b> = the exported <code>final.mjnn</code> value head, run without the oracle input it was trained with
+      (the run trained it with opponents' hands and the next wall tiles; the export drops that input).
+      <b>oracle</b> = the checkpoint's critic (<code>final.pt</code>) with its oracle input, averaged over ${L.k} re-deals of
+      everything hidden from the drawer. Both in the drawer's expected final points.</p>
+    <p>Play-outs: <select id="poN"><option>32</option><option>128</option><option>512</option></select> hands each
+      <button id="poBtn">Run</button> <span id="poStatus" class="mute"></span></p>
+    <table id="luckTable"><tr><th class="l">tile</th><th>count</th>
+    <th>head rank</th><th>head value</th><th class="l">head luck</th>
+    <th>oracle rank</th><th>oracle value</th><th class="l">oracle luck</th>
+    <th>play-out rank</th><th>play-out mean</th><th>±se</th></tr>`;
+  for (const r of L.rows) {
+    h += `<tr class="${r.actual ? "actual" : ""}" data-t="${r.tile}"><td class="l">${r.text} ${r.zh}</td><td>${r.count}</td>
+      <td>${r.rank_head}</td><td>${f(r.value_head)}</td>${luckCell(r.luck_head, mh)}
+      <td>${r.rank_oracle}</td><td>${f(r.value_oracle)}</td>${luckCell(r.luck_oracle, mo)}
+      <td class="po">–</td><td class="po">–</td><td class="po">–</td></tr>`;
+  }
+  return h + "</table>";
+}
+
+async function runPlayouts(i) {
+  const n = Number($("poN").value);
+  $("poBtn").disabled = true;
+  $("poStatus").textContent = `playing ${n} hands for each tile… (32: a few minutes when the PC is busy; 512 takes 16 times as long)`;
+  const t0 = performance.now();
+  try {
+    const R = await api(`/api/hand/${hand.id}/step/${i}/playouts?n=${n}`, { method: "POST" });
+    if (sel !== i) return;
+    const byTile = Object.fromEntries(R.rows.map((r) => [r.tile, r]));
+    for (const tr of $("luckTable").querySelectorAll("tr[data-t]")) {
+      const r = byTile[tr.dataset.t], c = tr.querySelectorAll("td.po");
+      c[0].textContent = r.po_rank; c[1].textContent = f(r.po_mean); c[2].textContent = f(r.po_se);
+    }
+    const m = (k) => `${k}: Spearman <b>${f(R.methods[k].spearman)}</b>, mean |value − play-out| ${f(R.methods[k].mae)},
+      bias ${f(R.methods[k].bias)}, |luck error| ${f(R.methods[k].luck_mae)}`;
+    $("poStatus").innerHTML = `${R.n} hands each, ${f((performance.now() - t0) / 1000, 0)} s. ${m("head")}; ${m("oracle")}.
+      The play-outs' own split-half Spearman is ${f(R.split_half)} (the agreement their noise allows).
+      Actual tile: play-out rank ${R.actual.po_rank}, play-out luck ${f(R.actual.po_luck)}.`;
+  } catch (e) { $("poStatus").textContent = "error: " + e.message; }
+  $("poBtn").disabled = false;
+}
+
+async function runStart(i) {
+  $("startBtn").disabled = true;
+  $("startOut").innerHTML = "<span class='mute'>…</span>";
+  const S = await api(`/api/hand/${hand.id}/step/${i}/start?n=32`);
+  const one = (k) => `${k}: rank ${S[k].rank} of ${S.of}, value ${f(S[k].value)}, luck <span class="${sgn(S[k].luck)}">${f(S[k].luck)}</span> (others' mean ${f(S[k].mean)})`;
+  let h = `<h2>${SEATS[S.seat]}'s hand at its first turn</h2><div>${one("head")}; ${one("oracle")}</div>
+    <div class="mute">Each other hand is cut at random from the seat's tiles and those hidden from it; everything public unchanged.</div>
+    <table><tr><th class="l">other hand</th><th>head</th><th>oracle</th></tr>`;
+  for (const r of S.samples) h += `<tr><td class="l" style="font-family:ui-monospace,Consolas,monospace">${r.hand}</td><td>${f(r.head)}</td><td>${f(r.oracle)}</td></tr>`;
+  $("startOut").innerHTML = h + "</table>";
+}
+
+async function loadStudy() {
+  const S = await api("/api/study");
+  if (!S.ready) { $("study").textContent = "The study over ~200 draws has not finished yet (runs/p13_drawluck/summary.json)."; return; }
+  let h = `<p class="note">${esc(S.note || "")}</p><table><tr><th class="l">group · value</th>`;
+  for (const c of S.columns) h += `<th>${esc(c)}</th>`;
+  h += "</tr>";
+  for (const row of S.table) h += `<tr><td class="l">${esc(row.group)}</td>` + row.values.map((v) => `<td>${f(v)}</td>`).join("") + "</tr>";
+  $("study").innerHTML = h + "</table>";
+  $("study").classList.remove("mute");
+}
+loadStudy();
+</script>
+</body>
+</html>

@@ -67,6 +67,177 @@ pub(crate) fn net_forward<'py>(
     Ok((f32_bytes(py, &y), (inp, out)))
 }
 
+/// Networks loaded by [`net_values`], by path (a 10 MB file is read once).
+static NETS: std::sync::Mutex<Vec<(String, std::sync::Arc<Mlp>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn cached_net(path: &str) -> PyResult<std::sync::Arc<Mlp>> {
+    let mut nets = NETS.lock().expect("net cache poisoned");
+    if let Some((_, n)) = nets.iter().find(|(p, _)| p == path) {
+        return Ok(n.clone());
+    }
+    let n = std::sync::Arc::new(Mlp::load(path).map_err(value_error)?);
+    nets.push((path.to_string(), n.clone()));
+    Ok(n)
+}
+
+/// The value head of an MJNN network (v3, a 4-wide `value` output) on each
+/// state, read from the view of the player to act: each seat's expected final
+/// points (absolute seats, the training log scale undone). Plan 2026-11-16
+/// Task 40b (draw luck).
+#[pyfunction]
+pub(crate) fn net_values(
+    py: Python<'_>,
+    path: &str,
+    states: Vec<PyRef<'_, PyState>>,
+) -> PyResult<Vec<[f64; 4]>> {
+    let net = cached_net(path)?;
+    let range = match net.output("value") {
+        Some(r) if r.len() == 4 => r,
+        _ => return Err(value_error("the network has no 4-wide `value` output")),
+    };
+    let ss: Vec<State> = states.iter().map(|s| s.inner.clone()).collect();
+    if ss.iter().any(|s| s.is_terminal()) {
+        return Err(value_error("the hand is over"));
+    }
+    Ok(py.detach(|| {
+        ss.par_iter()
+            .map(|s| {
+                let me = s.current_player().expect("checked");
+                let out = net.forward_state(s);
+                let mut v = [0.0; 4];
+                for (rel, x) in out[range.clone()].iter().enumerate() {
+                    let y = *x as f64;
+                    v[(me + rel) % 4] =
+                        y.signum() * mahjong_search::pimc::VALUE_LOG_SCALE * y.abs().exp_m1();
+                }
+                v
+            })
+            .collect()
+    }))
+}
+
+/// Plays `n` hands from `state` to the end with agent `spec` in every seat,
+/// each after re-dealing everything hidden from `observer` (default: the player
+/// to act) with seed `seed + i`. Returns each hand's net points per seat. Plan
+/// 2026-11-16 Task 40b (play-outs of draw alternatives).
+#[pyfunction]
+#[pyo3(signature = (state, spec, n, seed=0, observer=None))]
+pub(crate) fn playouts(
+    py: Python<'_>,
+    state: &PyState,
+    spec: &str,
+    n: usize,
+    seed: u64,
+    observer: Option<usize>,
+) -> PyResult<Vec<[i32; 4]>> {
+    let s = state.inner.clone();
+    let obs = match observer.or(s.current_player()) {
+        Some(o) if o < 4 => o,
+        Some(o) => return Err(value_error(format!("seat {o} out of range"))),
+        None => return Err(value_error("the hand is over")),
+    };
+    let agent = Agent::parse(spec).map_err(value_error)?;
+    Ok(py.detach(|| {
+        (0..n as u64)
+            .into_par_iter()
+            .map(|i| {
+                let mut rng = SmallRng::seed_from_u64(seed.wrapping_add(i));
+                let mut g = s.determinize(obs, &mut rng);
+                let mut legal = Vec::new();
+                while !g.is_terminal() {
+                    g.legal_actions(&mut legal);
+                    let a = agent.choose(&g, &legal, &mut rng);
+                    g.apply(a);
+                }
+                g.result().expect("hand over").deltas
+            })
+            .collect()
+    }))
+}
+
+/// [`net_inputs`]' result: input rows, oracle rows and their widths.
+type InputRows<'py> = (Bound<'py, PyBytes>, Bound<'py, PyBytes>, (usize, usize));
+
+/// The input rows MJNN network `path` reads for each state (the player to act's
+/// view: features plus the passed and history blocks the network was built with)
+/// and the oracle rows (`ORACLE_LEN` each: what is hidden from that player), as
+/// little-endian `float32` bytes, with `(input_len, ORACLE_LEN)`. For running a
+/// trainer checkpoint's oracle critic in PyTorch on live states (plan 2026-11-16
+/// Task 40b).
+#[pyfunction]
+pub(crate) fn net_inputs<'py>(
+    py: Python<'py>,
+    path: &str,
+    states: Vec<PyRef<'_, PyState>>,
+) -> PyResult<InputRows<'py>> {
+    let net = cached_net(path)?;
+    let ss: Vec<State> = states.iter().map(|s| s.inner.clone()).collect();
+    if ss.iter().any(|s| s.is_terminal()) {
+        return Err(value_error("the hand is over"));
+    }
+    let inp = net.input_len();
+    let (x, o): (Vec<f32>, Vec<f32>) = py.detach(|| {
+        let rows: Vec<(Vec<f32>, Vec<f32>)> = ss
+            .par_iter()
+            .map(|s| {
+                let mut o = vec![0.0; ORACLE_LEN];
+                encode_oracle(s, &mut o);
+                (net.encode_input(s), o)
+            })
+            .collect();
+        let mut x = Vec::with_capacity(rows.len() * inp);
+        let mut oo = Vec::with_capacity(rows.len() * ORACLE_LEN);
+        for (a, b) in rows {
+            x.extend(a);
+            oo.extend(b);
+        }
+        (x, oo)
+    });
+    Ok((f32_bytes(py, &x), f32_bytes(py, &o), (inp, ORACLE_LEN)))
+}
+
+/// Wall `deal` of a duplicate tournament with `seed` (the walls of
+/// `tournament_hands`, e.g. Task 40's ladder), in draw order.
+#[pyfunction]
+#[pyo3(signature = (seed, deal, **rules))]
+pub(crate) fn tournament_wall(
+    seed: u64,
+    deal: u64,
+    rules: Option<&Bound<'_, PyDict>>,
+) -> PyResult<Vec<u32>> {
+    let rules = rules_from(rules)?;
+    let (wall, _) = mahjong_search::tournament_wall(&rules, seed, deal);
+    Ok(wall.iter().map(|t| t.index() as u32).collect())
+}
+
+/// The action codes agent `spec` plays from `state` to the end of the hand, in
+/// every seat (one generator seeded with `seed`). Loads a network once, where
+/// calling `agent_action` move by move loads it at every move.
+#[pyfunction]
+#[pyo3(signature = (state, spec, seed=0))]
+pub(crate) fn play_to_end(
+    py: Python<'_>,
+    state: &PyState,
+    spec: &str,
+    seed: u64,
+) -> PyResult<Vec<u16>> {
+    let mut s = state.inner.clone();
+    let agent = Agent::parse(spec).map_err(value_error)?;
+    Ok(py.detach(|| {
+        let mut rng = SmallRng::seed_from_u64(seed);
+        let mut legal = Vec::new();
+        let mut out = Vec::new();
+        while !s.is_terminal() {
+            s.legal_actions(&mut legal);
+            let a = agent.choose(&s, &legal, &mut rng);
+            out.push(a.code());
+            s.apply(a);
+        }
+        out
+    }))
+}
+
 /// The encoding of the decision of the player to act: `(features, oracle, mask)`
 /// as lists (for tests and one-off use; training uses [`VecEnv`]).
 #[pyfunction]
