@@ -144,6 +144,7 @@ Example, Why it matters, Options with the Default marked. The orchestrator turns
   - Options: (a) fine, carry on with the oracle for luck and grading (Tasks 43, 46) as already noted; (b) first measure luck error finely (about 256 play-outs a tile on 50 draws, roughly 30 thread-hours, cpu lane); (c) something else.
   - Default: (a).
   - Asked by the Task 40b worker (slot 2), 2026-12-02; figures from `runs/p13_drawluck/summary.md` in the workers clone.
+  - Card sent 2026-12-02 (orchestrator chat).
 
 ## Answered
 
