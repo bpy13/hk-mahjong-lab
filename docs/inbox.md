@@ -128,6 +128,23 @@ Example, Why it matters, Options with the Default marked. The orchestrator turns
   - Card sent 2026-12-02 (orchestrator chat).
   - Answer: Brian, 2026-12-02, after using the draw-luck page (Tasks 40c/40d): "oracle is clearly better than heads". Toggle accepted as built.
 
+- **Over 200 draws, the network's values rank the tiles a draw could have brought about half right (corrected r 0.67 head, 0.69 oracle), and both read 12-15 points low. Enough to build luck and grading on, with the oracle as you chose?**
+  - What it is: Task 40b's agreement table (queue job 633): 200 wall draws from 100 hands of the hour-72 network; every tile that could have come valued by the exported head and by the oracle critic (16 re-deals), and played out 32 times by the network. Page: http://127.0.0.1:8036 (run command in `docs/ui.md`, "Draw luck"). Report: `docs/study-results/elo-ladder.md` §6.
+
+    | draws | value | Spearman, mean | pooled r corrected | bias (points) | luck error / play-out SE |
+    |---|---|---|---|---|---|
+    | all 200 | head | 0.28 | 0.67 | −15.1 ± 1.4 | 6.90 / 7.88 |
+    | all 200 | oracle | 0.29 | 0.69 | −11.8 ± 1.3 | 6.83 / 7.88 |
+    | wall ≥ 60 (97) | head | 0.30 | 0.69 | −8.2 ± 0.9 | 6.94 / 8.32 |
+    | wall ≥ 60 (97) | oracle | 0.34 | 0.71 | −4.6 ± 0.9 | 6.89 / 8.32 |
+    | wall < 60 (103) | head | 0.25 | 0.66 | −21.5 ± 2.4 | 6.86 / 7.48 |
+    | wall < 60 (103) | oracle | 0.25 | 0.69 | −18.5 ± 2.3 | 6.78 / 7.48 |
+  - Example: the raw per-draw Spearman (about 0.3) looks weak because 32 play-outs barely rank the tiles themselves (split-half 0.15); corrected for that noise each value explains a little under half of the real spread between a draw's tiles. The per-tile luck error (6.8-6.9 points) is below the play-outs' own SE (7.5-8.3), so at 32 play-outs it is all reference noise and the two values cannot be told apart on luck.
+  - Why it matters: a checkpoint. Relative accuracy is what the luck term uses (the offset cancels within a draw); the absolute offset matters where a value is read as points (search leaf, hint numbers). The oracle is ahead on every row, by little, which agrees with your "oracle is clearly better than heads"; Task 40e (visible-only head copying the oracle) is building on that.
+  - Options: (a) fine, carry on with the oracle for luck and grading (Tasks 43, 46) as already noted; (b) first measure luck error finely (about 256 play-outs a tile on 50 draws, roughly 30 thread-hours, cpu lane); (c) something else.
+  - Default: (a).
+  - Asked by the Task 40b worker (slot 2), 2026-12-02; figures from `runs/p13_drawluck/summary.md` in the workers clone.
+
 ## Answered
 
 - **The 24-hour self-play network beats the three-stage bot by +1.21 ± 0.27 points a hand over 40,000 deals. Stop and take it, train it another 24 hours, or try the paired setting?**
