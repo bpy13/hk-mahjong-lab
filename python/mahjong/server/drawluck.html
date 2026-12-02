@@ -9,14 +9,14 @@
   :root {
     --page:#efe9dc; --panel:#fbf7ec; --ink:#1d1b16; --mute:#6d675c; --line:#e3ddd0; --border:#a59f92;
     --felt:#1d5c43; --felt-dark:#154532; --on-felt:#f3efe4; --hi:#e0a100; --hi-bg:#fff1c2;
-    --head:#2a78d6; --oracle:#eb6834; --distilled:#2e9e5b; --grid:#e3ddd0; --axis:#a59f92; --po:#1d1b16;
+    --policy:#2a78d6; --oracle:#eb6834; --distilled:#2e9e5b; --grid:#e3ddd0; --axis:#a59f92; --po:#1d1b16;
     --draw:#1f4e9c; --claim:#8a4b00;
   }
   @media (prefers-color-scheme: dark) {
     :root {
       --page:#16171a; --panel:#202226; --ink:#e6e1d4; --mute:#9a9486; --line:#3a3c41; --border:#4a4c52;
       --felt:#17402f; --felt-dark:#0d271c; --on-felt:#e9e4d6; --hi:#f0b429; --hi-bg:#3b3220;
-      --head:#3987e5; --oracle:#d95926; --distilled:#3fb871; --grid:#34363b; --axis:#6a6c72; --po:#f0efec;
+      --policy:#3987e5; --oracle:#d95926; --distilled:#3fb871; --grid:#34363b; --axis:#6a6c72; --po:#f0efec;
       --draw:#7fb0f0; --claim:#e0a35a;
     }
   }
@@ -133,21 +133,23 @@ const WINDS = ["東", "南", "西", "北"];
 const NUM = "一二三四五六七八九", SUITS = "萬筒索", HON = ["東", "南", "西", "北", "白", "發", "中"], BON = ["梅", "蘭", "菊", "竹", "春", "夏", "秋", "冬"];
 const tileName = (t) => t < 27 ? NUM[t % 9] + SUITS[Math.floor(t / 9)] : t < 34 ? HON[t - 27] : BON[t - 34];
 let hand = null, sel = null, L = null, PO = null, MODE = "luck", SHOWN = [];
-/** The values the server computes (head, oracle; distilled when runs/p13_distill/value-distilled.mjnn exists). */
+/** The rankings the server computes: policy (a preference score, not points; Task 40f), oracle, and distilled when runs/p13_distill/value-distilled.mjnn exists (both in points). */
 const DESC = {
-  head: "head：匯出的估值頭（無 oracle 輸入）",
+  policy: "policy：主網絡的出牌取向（1 − 打出這種牌的機率；不是分數）",
   oracle: (k) => `oracle：checkpoint critic，${k} 次重發平均`,
   distilled: "distilled：只看可見牌、學 oracle 平均的估值頭（Task 40e）",
 };
 const methodsOf = (o) => Object.keys(DESC).filter((m) => o && o[m] !== undefined);
-let METHODS = ["head", "oracle"];
-let RANKBY = "head";
+let METHODS = ["policy", "oracle"];
+/** The methods in points (the chart's bars); the policy score is on its own 0-1 scale. */
+const pointsOf = () => METHODS.filter((m) => m !== "policy");
+let RANKBY = "policy";
 try { const v = localStorage.getItem("drawluck.rankby"); if (v in DESC || v === "po") RANKBY = v; } catch (e) { /* storage blocked */ }
 // ORDER-BEGIN
-/** Rows sorted high to low by `key` (a value method: head | oracle | distilled, or po), each with `shown_rank` (ties share the best rank). `po` maps tile -> play-out row. */
+/** Rows sorted high to low by `key` (a method: policy | oracle | distilled, or po), each with `shown_rank` (ties share the best rank). `po` maps tile -> play-out row. */
 function orderRows(rows, key, po) {
-  if (key === "po" && !po) key = "head";
-  if (key !== "po" && rows.length && rows[0]["value_" + key] === undefined) key = "head";
+  if (key === "po" && !po) key = "policy";
+  if (key !== "po" && rows.length && rows[0]["value_" + key] === undefined) key = "policy";
   const v = (r) => key === "po" ? po[r.tile].po_mean : r["value_" + key];
   const out = rows.map((r) => ({ ...r })).sort((a, b) => v(b) - v(a) || a.tile - b.tile);
   out.forEach((r, i) => { r.shown_rank = i > 0 && v(out[i - 1]) === v(r) ? out[i - 1].shown_rank : i + 1; });
@@ -274,7 +276,10 @@ function renderLuck(L) {
   const A = L.actual;
   return `<h2>${WINDS[L.seat]}家摸到 ${tile(L.drawn.tile, "md", "hi")} ${L.drawn.zh} <span class="mute" style="font-weight:400;font-size:13px">（${L.kinds} 種、${L.pool} 隻牌可能摸到）</span></h2>
     <div class="hero">
-      ${METHODS.map((m) => `<div><div class="k"><span class="sw" style="background:var(--${m})"></span>運氣 luck · ${m}</div><div class="v">${sf(A[m].luck)}</div>
+      ${METHODS.map((m) => m === "policy"
+        ? `<div><div class="k"><span class="sw" style="background:var(--${m})"></span>取向 preference · ${m}</div><div class="v">第 ${A[m].rank} / ${L.kinds} 名</div>
+        <div class="s">百分位 percentile ${f(A[m].percentile, 0)}%（勝過這麼多比例的可能牌）· score ${f(A[m].value, 3)}（不是分數 not points）</div></div>`
+        : `<div><div class="k"><span class="sw" style="background:var(--${m})"></span>運氣 luck · ${m}</div><div class="v">${sf(A[m].luck)}</div>
         <div class="s">第 ${A[m].rank} / ${L.kinds} 名 · value ${f(A[m].value)} · mean ${f(L.mean[m])}</div></div>`).join("")}
       <div id="poHero"></div>
     </div>
@@ -285,7 +290,7 @@ function renderLuck(L) {
       <span><span class="sw" style="background:var(--hi-bg);outline:2px solid var(--hi)"></span> 實際摸到</span>
     </div>
     <div class="controls" style="margin:6px 0">顯示：
-      <label><input type="radio" name="mode" value="luck" ${MODE === "luck" ? "checked" : ""}> 運氣 luck（value − 加權平均，兩種估值同一基線）</label>
+      <label><input type="radio" name="mode" value="luck" ${MODE === "luck" ? "checked" : ""}> 運氣 luck（value − 加權平均；只畫分數的估值，policy 不是分數）</label>
       <label><input type="radio" name="mode" value="value" ${MODE === "value" ? "checked" : ""}> 估值 value（原始預期分）</label></div>
     <div class="controls" style="margin:6px 0">排序 rank by：
       ${METHODS.map((m) => `<label><input type="radio" name="rankby" value="${m}" ${RANKBY === m ? "checked" : ""}> ${m}</label>`).join("")}
@@ -296,22 +301,23 @@ function renderLuck(L) {
       <button id="poBtn">開始</button> <span id="poStatus" class="mute"></span></div>
     <div id="poStats" class="stats"></div>
     <details><summary>數字表 table view</summary><div id="luckTable"></div></details>
-    <p class="note"><b>head</b> = the exported <code>final.mjnn</code> value head, run without the oracle input it was trained with.
-      <b>oracle</b> = the checkpoint's critic (<code>final.pt</code>) with its oracle input, averaged over ${L.k} re-deals of everything
+    <p class="note"><b>policy</b> = the hour-72 network's own move preference (the main head of <code>final.mjnn</code>): how much it wants to keep the drawn tile,
+      <code>1 − P(discard that tile)</code> over the legal moves (a declared win ranks highest). It is a <b>preference score, not points</b>, so it has no luck in points:
+      its luck is the tile's rank and percentile among the count-weighted alternatives, and its number is shown under each tile. <b>oracle</b> = the checkpoint's critic (<code>final.pt</code>) with its oracle input, averaged over ${L.k} re-deals of everything
       hidden from the drawer. ${METHODS.includes("distilled") ? `<b>distilled</b> = a value head on the same trunk that reads only the visible tiles,
       trained to predict the oracle average (Task 40e, <code>runs/p13_distill/value-distilled.mjnn</code>).` : ""} All in the drawer's expected final points. <b>Play-outs</b> play each alternative to the end with the
-      network at every seat (temperature 1, hidden tiles re-dealt). Bars sorted by the chosen ranking (default head value); the number under each tile is how many
+      network at every seat (temperature 1, hidden tiles re-dealt). Bars (points only) sorted by the chosen ranking (default policy); the number under each tile is how many
       of it the drawer could have drawn.</p>`;
 }
 
 function luckTable() {
   const po = PO ? Object.fromEntries(PO.rows.map((r) => [r.tile, r])) : {};
-  let h = `<table><tr><th class="l">牌</th><th>count</th>${METHODS.map((m) => `<th>${m} rank</th><th>${m} value</th><th>${m} luck</th>`).join("")}
+  let h = `<table><tr><th class="l">牌</th><th>count</th>${METHODS.map((m) => m === "policy" ? `<th>policy rank</th><th>policy score</th><th>policy pct</th>` : `<th>${m} rank</th><th>${m} value</th><th>${m} luck</th>`).join("")}
     <th>play-out rank</th><th>play-out mean</th><th>±SE</th></tr>`;
   for (const r of L.rows) {
     const p = po[r.tile];
     h += `<tr class="${r.actual ? "actual" : ""}"><td class="l">${tile(r.tile, "xs")} ${r.zh}</td><td>${r.count}</td>
-      ${METHODS.map((m) => `<td>${r["rank_" + m]}</td><td>${f(r["value_" + m])}</td><td>${sf(r["luck_" + m])}</td>`).join("")}
+      ${METHODS.map((m) => m === "policy" ? `<td>${r.rank_policy}</td><td>${f(r.value_policy, 3)}</td><td>${f(r.pct_policy, 0)}%</td>` : `<td>${r["rank_" + m]}</td><td>${f(r["value_" + m])}</td><td>${sf(r["luck_" + m])}</td>`).join("")}
       <td>${p ? p.po_rank : "–"}</td><td>${p ? f(p.po_mean) : "–"}</td><td>${p ? f(p.po_se) : "–"}</td></tr>`;
   }
   return h + "</table>";
@@ -328,7 +334,7 @@ function niceTicks(lo, hi, n = 5) {
 /** Bars: one per value method per alternative, sorted by the chosen method; play-out dots with ±1 SE. */
 function drawChart() {
   const po = PO ? Object.fromEntries(PO.rows.map((r) => [r.tile, r])) : null;
-  const by = RANKBY === "po" && !po ? "head" : RANKBY;
+  const by = RANKBY === "po" && !po ? "policy" : RANKBY;
   const rows = SHOWN = orderRows(L.rows, by, po);
   const ra = rows.find((r) => r.actual);
   $("rankPoLabel").style.display = po ? "" : "none";
@@ -337,11 +343,11 @@ function drawChart() {
   const vm = (r, m) => luck ? r["luck_" + m] : r["value_" + m];
   const vp = (p) => luck ? p.po_luck : p.po_mean;
   $("meanLegend").style.display = luck ? "none" : "";
-  const colW = 32, ml = 52, mr = 70, mt = 22, plotH = 260, mb = 64;
+  const colW = 32, ml = 52, mr = 70, mt = 22, plotH = 260, mb = 78;
   const W = ml + mr + colW * rows.length, H = mt + plotH + mb;
   const vals = [0];
   for (const r of rows) {
-    for (const m of METHODS) vals.push(vm(r, m));
+    for (const m of pointsOf()) vals.push(vm(r, m));
     if (po && po[r.tile]) { const p = po[r.tile]; vals.push(vp(p) - (p.po_se || 0), vp(p) + (p.po_se || 0)); }
   }
   let lo = Math.min(...vals), hi = Math.max(...vals);
@@ -356,7 +362,7 @@ function drawChart() {
   s += `<text x="12" y="${mt + plotH / 2}" transform="rotate(-90 12 ${mt + plotH / 2})" text-anchor="middle">${luck ? "運氣 luck = value − mean" : "預期終局分 expected points"}</text>`;
   rows.forEach((r, i) => {
     if (r.actual) {
-      s += `<rect x="${x0(i) + 1}" y="${mt - 16}" width="${colW - 2}" height="${plotH + 16 + 58}" rx="5" fill="var(--hi-bg)" stroke="var(--hi)" stroke-width="1.5"/>`;
+      s += `<rect x="${x0(i) + 1}" y="${mt - 16}" width="${colW - 2}" height="${plotH + 16 + 72}" rx="5" fill="var(--hi-bg)" stroke="var(--hi)" stroke-width="1.5"/>`;
       s += `<text x="${x0(i) + colW / 2}" y="${mt - 4}" text-anchor="middle" style="fill:var(--ink);font-weight:700">實際</text>`;
     }
   });
@@ -366,8 +372,8 @@ function drawChart() {
   };
   rows.forEach((r, i) => {
     const cx = x0(i) + colW / 2;
-    const bw = Math.floor(22 / METHODS.length) - 1, left = cx - (METHODS.length * (bw + 1) - 1) / 2;
-    METHODS.forEach((m, j) => { s += bar(left + j * (bw + 1), bw, vm(r, m), `var(--${m})`); });
+    const pm = pointsOf(), bw = Math.floor(22 / pm.length) - 1, left = cx - (pm.length * (bw + 1) - 1) / 2;
+    pm.forEach((m, j) => { s += bar(left + j * (bw + 1), bw, vm(r, m), `var(--${m})`); });
     if (po && po[r.tile]) {
       const p = po[r.tile], se = p.po_se || 0, pm = vp(p);
       s += `<line x1="${cx}" x2="${cx}" y1="${y(pm - se)}" y2="${y(pm + se)}" stroke="var(--po)" stroke-width="2"/>`;
@@ -377,6 +383,7 @@ function drawChart() {
     }
     s += `<svg x="${x0(i) + 3}" y="${mt + plotH + 8}" width="${colW - 6}" height="${(colW - 6) * 4 / 3}" viewBox="0 0 36 48" class="t ${r.actual ? "hi" : ""}"><rect class="face" x="1" y="1" width="34" height="46" rx="5"/><use href="#t${r.tile}"/></svg>`;
     s += `<text x="${cx}" y="${mt + plotH + 8 + (colW - 6) * 4 / 3 + 14}" text-anchor="middle">×${r.count}</text>`;
+    if (r.value_policy !== undefined) s += `<text x="${cx}" y="${mt + plotH + 8 + (colW - 6) * 4 / 3 + 27}" text-anchor="middle" style="fill:var(--policy);font-size:10px">${f(r.value_policy, 2)}</text>`;
     s += `<rect class="hov" data-i="${i}" x="${x0(i)}" y="${mt}" width="${colW}" height="${plotH + mb - 4}"/>`;
   });
   s += `<line x1="${ml}" x2="${W - mr}" y1="${y(0)}" y2="${y(0)}" stroke="var(--axis)" stroke-width="1.2"/>`;
@@ -386,7 +393,7 @@ function drawChart() {
     s += `<text x="${W - mr + 4}" y="${y(0) + 4}">平均 = 0</text>`;
   } else {
     // Labels of means that would overlap are spread out in value order.
-    const order = [...METHODS].sort((a, b) => L.mean[b] - L.mean[a]);
+    const order = pointsOf().sort((a, b) => L.mean[b] - L.mean[a]);
     let last = -1e9;
     order.forEach((m) => { const yy = Math.max(y(L.mean[m]), last + 12); last = yy; s += meanLine(L.mean[m], `var(--${m})`, "平均", yy - y(L.mean[m])); });
     if (PO) s += `<line x1="${ml}" x2="${W - mr}" y1="${y(PO.po_mean)}" y2="${y(PO.po_mean)}" stroke="var(--po)" stroke-width="1" stroke-dasharray="2 3"/>`;
@@ -406,7 +413,8 @@ function wireChart() {
     const r = SHOWN[Number(t.dataset.i)], p = PO && PO.rows.find((q) => q.tile === r.tile);
     tip.innerHTML = `<div style="display:flex;gap:8px;align-items:center">${tile(r.tile, "md", r.actual ? "hi" : "")}<div><b>${r.zh}</b> ×${r.count}${r.actual ? "　<b>實際摸到</b>" : ""}<br>
       機會 ${(100 * r.chance).toFixed(1)}%</div></div>
-      ${METHODS.map((m) => `<span class="sw" style="background:var(--${m})"></span> ${m} <b>${f(r["value_" + m])}</b>，luck ${sf(r["luck_" + m])}，第 ${r["rank_" + m]} 名`).join("<br>")}
+      ${METHODS.map((m) => m === "policy" ? `<span class="sw" style="background:var(--${m})"></span> policy 取向 <b>${f(r.value_policy, 3)}</b>，百分位 ${f(r.pct_policy, 0)}%，第 ${r.rank_policy} 名`
+        : `<span class="sw" style="background:var(--${m})"></span> ${m} <b>${f(r["value_" + m])}</b>，luck ${sf(r["luck_" + m])}，第 ${r["rank_" + m]} 名`).join("<br>")}
       ${p ? `<br>● play-out <b>${f(p.po_mean)}</b> ± ${f(p.po_se)}，luck ${sf(p.po_luck)}，第 ${p.po_rank} 名` : ""}`;
     tip.style.display = "block";
     tip.style.left = `${Math.min(e.pageX + 14, window.scrollX + innerWidth - tip.offsetWidth - 10)}px`;
@@ -428,7 +436,7 @@ async function runPlayouts(i) {
     $("poHero").innerHTML = `<div class="k">● 運氣 luck · play-out</div><div class="v">${sf(R.actual.po_luck)}</div>
       <div class="s">第 ${R.actual.po_rank} / ${L.kinds} 名 · ${R.n} 局／每隻牌</div>`;
     const m = (k) => `<tr><td class="l"><span class="sw" style="background:var(--${k})"></span> ${k}</td><td>${f(R.methods[k].spearman)}</td>
-      <td>${f(R.methods[k].mae)}</td><td>${sf(R.methods[k].bias)}</td><td>${f(R.methods[k].luck_mae)}</td></tr>`;
+      <td>${f(R.methods[k].mae)}</td><td>${R.methods[k].bias == null ? "–" : sf(R.methods[k].bias)}</td><td>${f(R.methods[k].luck_mae)}</td></tr>`;
     $("poStats").innerHTML = `<table><tr><th class="l">value</th><th>Spearman vs play-out</th><th>mean |value − play-out|</th><th>bias</th><th>|luck error|</th></tr>
       ${Object.keys(R.methods).map(m).join("")}</table>
       <span class="mute">實打自身 split-half Spearman ${f(R.split_half)}（雜訊容許的最高一致度）。</span>`;
@@ -447,7 +455,7 @@ async function runStart(i) {
   const ms = methodsOf(S);
   const all = [...S.samples.map((r) => ({ ...r, actual: false })),
     { tiles: S.hand.map((h) => h.tile).sort((a, b) => a - b), ...Object.fromEntries(ms.map((m) => [m, S[m].value])), actual: true }]
-    .sort((a, b) => b.head - a.head);
+    .sort((a, b) => b.oracle - a.oracle);
   const span = (k) => { const v = all.map((r) => r[k]); return [Math.min(0, ...v), Math.max(0, ...v)]; };
   const TW = 170;
   /** A bar from zero to v on a fixed track per method, so signs read at a glance. */
@@ -460,7 +468,7 @@ async function runStart(i) {
   };
   let h = `<div class="hero">${ms.map(one).join("")}</div>
     <div class="legend">${ms.map((m) => `<span><span class="sw" style="background:var(--${m})"></span> ${m}</span>`).join("")}</div>
-    <p class="note">其他起手牌：從該家的牌和它看不見的牌中隨機切出，公開部分不變。Sorted by head value; the real hand is outlined. Each bar runs from 0 (the thin line) to the value; each value on its own scale.</p><div class="sh">`;
+    <p class="note">其他起手牌：從該家的牌和它看不見的牌中隨機切出，公開部分不變。Sorted by oracle value (the policy preference is about a drawn tile, so it is not scored here); the real hand is outlined. Each bar runs from 0 (the thin line) to the value; each value on its own scale.</p><div class="sh">`;
   for (const r of all) {
     h += `<div class="row ${r.actual ? "actual" : ""}">${tiles(r.tiles, "xs")}<span class="barcell">${ms.map((m) => barc(r[m], m)).join("")}${r.actual ? "<b>← 實際</b>" : ""}</span></div>`;
   }

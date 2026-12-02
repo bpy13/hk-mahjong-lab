@@ -28,7 +28,14 @@ draws (all; wall at least 60 tiles left; fewer):
 
     python experiments/draw_luck_study.py run --out runs/p13_drawluck --draws 200
     python experiments/draw_luck_study.py extend --out runs/p13_drawluck   # Task 40e
+    python experiments/draw_luck_study.py policy --out runs/p13_drawluck   # Task 40f
     python experiments/draw_luck_study.py summary --out runs/p13_drawluck
+
+Task 40f adds the network's policy preference (``policy``: ``1 - P(discard the tile's
+type)``, a win highest; ``policy_logit``: ``-ln P(discard)``, the same order without float
+saturation; ``policy_tb``: ``policy`` with ties broken by the distilled value) as rankings
+only: a preference score is not points, so the MAE, bias and luck-error columns are empty
+for them, and the table beside them holds the rank statistics.
 """
 
 from __future__ import annotations
@@ -161,6 +168,8 @@ def stats(recs: list[dict[str, Any]], method: str, ref: str = "po") -> dict[str,
     rel = 2 * r_half / (1 + r_half) if r_half > -1 else math.nan
     if ref != "po":
         rel = math.nan
+    if method in POLICY_METHODS:  # not points: no error columns
+        mae = bias = luck_mae = noise = [math.nan]
     sp_ok = [x for x in sp if not math.isnan(x)]
     sph_ok = [x for x in sp_half if not math.isnan(x)]
     m_mae, s_mae = mean_se(mae)
@@ -211,8 +220,13 @@ LABEL = {
     "head": "head (no oracle input)",
     "oracle": "oracle critic",
     "distilled": "distilled head (Task 40e)",
+    "policy": "policy preference (Task 40f)",
+    "policy_logit": "policy, log-odds reading",
+    "policy_tb": "policy, ties by distilled value",
 }
 SIDE = "distilled.jsonl"
+POLICY_SIDE = "policy.jsonl"
+POLICY_METHODS = ("policy", "policy_logit", "policy_tb")
 
 
 def read_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -234,7 +248,47 @@ def records(out: Path) -> list[dict[str, Any]]:
             for r in recs:
                 for a in r["alts"]:
                     a["distilled"] = side[(r["hand"], r["step"])][a["tile"]]
+    if (out / POLICY_SIDE).exists():
+        side = {(r["hand"], r["step"]): r["scores"] for r in read_jsonl(out / POLICY_SIDE)}
+        if all((r["hand"], r["step"]) in side for r in recs):
+            for r in recs:
+                sc = side[(r["hand"], r["step"])]
+                for a in r["alts"]:
+                    keep, logit = sc[str(a["tile"])]
+                    a["policy"] = keep
+                    a["policy_logit"] = logit
+                    # ties (to 1e-9) in the keep score fall back to the distilled value
+                    a["policy_tb"] = round(keep, 9) + 1e-6 * a.get("distilled", a["oracle"])
     return recs
+
+
+def policy(out: Path) -> None:
+    """Task 40f: the policy's keep scores of every alternative of every draw in
+    ``out/draws.jsonl`` (positions rebuilt, as :func:`extend`), appended to
+    ``out/policy.jsonl`` (resumable). The draws' play-outs are reused."""
+    path = out / POLICY_SIDE
+    done = {(r["hand"], r["step"]) for r in read_jsonl(path)} if path.exists() else set()
+    todo = [r for r in read_jsonl(out / "draws.jsonl") if (r["hand"], r["step"]) not in done]
+    log(f"policy: {len(done)} draws have the policy scores, {len(todo)} to do")
+    states_of: dict[int, list[Any]] = {}
+    for r in todo:
+        if r["hand"] not in states_of:
+            states_of = {r["hand"]: drawluck.new_hand(r["hand"]).states()}
+        s = states_of[r["hand"]][r["step"]]
+        tiles = [a["tile"] for a in r["alts"]]
+        alts = [s.with_drawn(t) for t in tiles]
+        if any(a is None for a in alts) or s.current_player() != r["seat"]:
+            raise RuntimeError(f"hand {r['hand']} step {r['step']} does not rebuild")
+        sc = drawluck.keep_scores(alts, tiles)
+        rec = {
+            "hand": r["hand"],
+            "step": r["step"],
+            "scores": {
+                str(t): [k, g] for t, k, g in zip(tiles, sc["keep"], sc["logit"], strict=True)
+            },
+        }
+        with path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(rec) + "\n")
 
 
 def extend(out: Path, net: str | None = None) -> None:
@@ -292,7 +346,7 @@ def summary(out: Path) -> dict[str, Any]:
                     "values": [s[c] for c, _ in COLUMNS],
                 }
             )
-            if m != "oracle":
+            if m not in ("oracle", *POLICY_METHODS):
                 s = stats(rs, m, "oracle")
                 table_oracle.append(
                     {
@@ -343,7 +397,7 @@ def summary(out: Path) -> dict[str, Any]:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("stage", choices=["run", "extend", "summary", "all"])
+    ap.add_argument("stage", choices=["run", "extend", "policy", "summary", "all"])
     ap.add_argument("--out", default="runs/p13_drawluck")
     ap.add_argument("--draws", type=int, default=200)
     ap.add_argument("--playouts", type=int, default=32)
@@ -356,6 +410,8 @@ def main() -> None:
         run(out, a.draws, a.playouts, a.k)
     if a.stage == "extend" or (a.stage == "all" and Path(drawluck.DISTILLED).exists()):
         extend(out)
+    if a.stage in ("policy", "all"):
+        policy(out)
     if a.stage in ("summary", "all"):
         summary(out)
 

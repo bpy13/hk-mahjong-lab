@@ -135,7 +135,13 @@ hour-72 network and its trainer checkpoint).
   drawn tile outlined; 打 discard; 碰 槓 上 食糊 claims in brown; 過 passes faded); ↑ ↓ step.
   Above the draw, the table: all four hands (the drawn tile set apart and outlined), melds,
   bonus tiles and rivers (claimed discards faded), wall count in the middle.
-* **distilled** (Task 40e): a third value appears beside head and oracle (bars, hero box, rank-by
+* **policy** (Task 40f, replaces the old head): the hour-72 network's own move preference as the
+  default ranking: `1 − P(discard the drawn tile's type)` over the legal moves from the drawer's
+  view, a declared win highest. A preference score, not points, so its luck is the drawn tile's
+  rank and percentile among the count-weighted alternatives (hero box, tooltip, table); the score
+  sits under each tile and the bars show only the values in points. No policy in the starting-hand
+  comparison. Measured in `docs/study-results/value-distill.md` §7.
+* **distilled** (Task 40e): a value appears beside oracle (bars, hero box, rank-by
   radio, table, starting hand) when `runs/p13_distill/value-distilled.mjnn` exists at start-up: a
   value head on the same trunk that reads only the visible tiles, trained to predict the oracle
   average (`python -m mahjong.rl.distill_value`; `docs/study-results/value-distill.md`). The
@@ -145,16 +151,14 @@ hour-72 network and its trainer checkpoint).
   fails when the sprite is stale; rewrite it with
   `UPDATE_TILE_SPRITE=1 npx vitest run src/tileSprite.test.ts` (in `web/`).
 * **The chart** (Task 40c): one column per tile that could have been drawn, its picture and
-  count on the axis, sorted by head value; head (blue) and oracle (orange) bars, play-out
+  count on the axis, sorted by the chosen ranking (default policy); oracle (orange) and distilled bars, play-out
   means as dots with ±1 SE whiskers once run, the real tile's column outlined. 運氣 view
   (default) plots luck, so both values share the zero line; 估值 view plots raw values with
   each method's count-weighted mean dashed. Hover a column for its numbers; 數字表 opens the
   table. The luck numbers stand above in large type.
 * **A draw**: every tile the drawer could have drawn (the tiles hidden from them just
-  before, with counts), each ranked by two values of the position after it, both the
-  drawer's expected final points: **head**, the exported value head, run without the oracle
-  input it was trained with (the run trained it with opponents' hands and the next wall
-  tiles; the export drops that input), and **oracle**, the checkpoint's critic with that
+  before, with counts), each ranked by the policy's preference (**policy**, above) and by values of
+  the position after it, in the drawer's expected final points: **oracle**, the checkpoint's critic with that
   input, averaged over 16 re-deals of what is hidden from the drawer. **Luck** = value −
   the count-weighted mean over the alternatives (0 on average). The real tile is
   highlighted.

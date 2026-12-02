@@ -76,8 +76,8 @@ def test_compare_on_known_points() -> None:
     )
     pts = {0: [2, 4, 2, 4], 1: [0, 2, 0, 2], 2: [-3, -1, -3, -1]}
     res = drawluck.compare(table, pts)
-    assert res["methods"]["head"]["spearman"] == pytest.approx(1.0)
-    assert res["methods"]["head"]["mae"] == pytest.approx(0.0)
+    assert res["methods"]["policy"]["spearman"] == pytest.approx(1.0)
+    assert math.isnan(res["methods"]["policy"]["mae"])  # a preference score, not points
     assert res["methods"]["oracle"]["bias"] == pytest.approx(5.0)
     assert res["methods"]["oracle"]["luck_mae"] == pytest.approx(0.0)
     assert res["actual"]["po_rank"] == 2
@@ -106,7 +106,7 @@ def test_start_luck_and_playouts_run() -> None:
     states = hand.states()
     start = drawluck.start_luck(states[0], n=8, k=2)
     assert start["of"] == 9 and len(start["samples"]) == 8
-    assert 1 <= start["head"]["rank"] <= 9
+    assert 1 <= start["oracle"]["rank"] <= 9 and "policy" not in start
     s = next(s for s in states if drawluck.is_draw(s))
     luck = drawluck.draw_luck(s, k=2)
     pts = drawluck.playout_points(s, [r["tile"] for r in luck["rows"]][:3], n=2, seed=1)
@@ -172,6 +172,7 @@ def test_study_stats_on_synthetic_draws() -> None:
                 "alts": [
                     {
                         "count": 3,
+                        "policy": float(t),
                         "head": float(t),
                         "oracle": float(t) + 2,
                         "points": (t + rng.normal(0, 16, size=32)).tolist(),
@@ -187,7 +188,7 @@ def test_study_stats_on_synthetic_draws() -> None:
 
 
 def test_page_rank_by_orders_and_ranks() -> None:
-    """Task 40d: the page's `orderRows` sorts by head, oracle or play-out mean and re-ranks."""
+    """Task 40d: the page's `orderRows` sorts by policy, oracle or play-out mean and re-ranks."""
     import json
     import shutil
     import subprocess
@@ -203,20 +204,54 @@ def test_page_rank_by_orders_and_ranks() -> None:
     )
     code = html.split("// ORDER-BEGIN")[1].split("// ORDER-END")[0]
     rows = [
-        {"tile": 1, "value_head": 3.0, "value_oracle": 1.0, "actual": False},
-        {"tile": 2, "value_head": 2.0, "value_oracle": 5.0, "actual": True},
-        {"tile": 3, "value_head": 1.0, "value_oracle": 5.0, "actual": False},
+        {"tile": 1, "value_policy": 3.0, "value_oracle": 1.0, "actual": False},
+        {"tile": 2, "value_policy": 2.0, "value_oracle": 5.0, "actual": True},
+        {"tile": 3, "value_policy": 1.0, "value_oracle": 5.0, "actual": False},
     ]
     po = {1: {"po_mean": 0.0}, 2: {"po_mean": 9.0}, 3: {"po_mean": 4.0}}
     js = (
         code
         + f"const rows={json.dumps(rows)}, po={json.dumps(po)};"
         + "const o=(k,p)=>orderRows(rows,k,p).map(r=>[r.tile,r.shown_rank]);"
-        + "console.log(JSON.stringify([o('head',null),o('oracle',null),o('po',po),o('po',null)]));"
+        + "const r=[o('policy',null),o('oracle',null),o('po',po),o('po',null)];"
+        + "console.log(JSON.stringify(r));"
     )
     out = subprocess.run([node, "-e", js], capture_output=True, text=True, check=True).stdout
     head, oracle, playout, fallback = json.loads(out)
     assert head == [[1, 1], [2, 2], [3, 3]]
     assert oracle == [[2, 1], [3, 1], [1, 3]]  # tie shares rank 1, then rank 3
     assert playout == [[2, 1], [3, 2], [1, 3]]
-    assert fallback == head  # no play-outs yet: falls back to head
+    assert fallback == head  # no play-outs yet: falls back to policy
+
+
+def test_percentile_counts_ties_half() -> None:
+    v = {0: 1.0, 1: 2.0, 2: 2.0, 3: 3.0}
+    c = {0: 1, 1: 1, 2: 2, 3: 1}
+    # the tile itself counts as a tie with itself: half of its own chance
+    assert drawluck.percentile(v, c, 3) == pytest.approx(100 * 4.5 / 5)
+    assert drawluck.percentile(v, c, 0) == pytest.approx(100 * 0.5 / 5)
+    assert drawluck.percentile(v, c, 1) == pytest.approx(100 * (1 + 0.5 * 3) / 5)
+
+
+@needs_nets
+def test_policy_scores_on_real_draws() -> None:
+    """Task 40f: the policy is a distribution over the legal moves, and the keep score is
+    one minus the probability of discarding the drawn tile (a win scores above every other)."""
+    states = drawluck.new_hand(5).states()
+    draws = [s for s in states if drawluck.is_draw(s)][:6]
+    p = drawluck.policy_probs(draws)
+    assert p.shape == (6, 134)
+    assert np.allclose(p.sum(1), 1.0)
+    for s, row in zip(draws, p, strict=True):
+        assert {i for i in range(134) if row[i] > 0} == set(s.legal_actions())
+    tiles = [s.observation(s.current_player())["last_drawn"] for s in draws]
+    sc = drawluck.keep_scores(draws, tiles)
+    for i, t in enumerate(tiles):
+        if p[i, 34] == 0:
+            assert sc["keep"][i] == pytest.approx(1.0 - p[i, t])
+            assert 0.0 <= sc["keep"][i] <= 1.0
+        else:
+            assert sc["keep"][i] > drawluck.WIN_SCORE
+    luck = drawluck.draw_luck(draws[0], k=2)
+    assert luck["rows"][0]["rank_policy"] == 1  # rows come best policy first
+    assert 0 <= luck["actual"]["policy"]["percentile"] <= 100

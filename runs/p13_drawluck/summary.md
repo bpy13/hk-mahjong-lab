@@ -7,12 +7,21 @@ Against the play-out means:
 | all (200) | head (no oracle input) | 0.28 | 0.30 | 0.15 | 0.47 | 0.49 | 0.67 | 16.94 | 1.29 | -15.07 | 1.37 | 6.90 | 0.26 | 7.88 |
 | all (200) | oracle critic | 0.29 | 0.33 | 0.15 | 0.49 | 0.49 | 0.69 | 15.05 | 1.20 | -11.75 | 1.34 | 6.83 | 0.25 | 7.88 |
 | all (200) | distilled head (Task 40e) | 0.30 | 0.33 | 0.15 | 0.48 | 0.49 | 0.69 | 14.94 | 1.18 | -11.70 | 1.31 | 6.84 | 0.25 | 7.88 |
+| all (200) | policy preference (Task 40f) | 0.29 | 0.30 | 0.15 | 0.35 | 0.49 | 0.49 | nan | nan | nan | nan | nan | nan | nan |
+| all (200) | policy, log-odds reading | 0.29 | 0.30 | 0.15 | 0.36 | 0.49 | 0.52 | nan | nan | nan | nan | nan | nan | nan |
+| all (200) | policy, ties by distilled value | 0.30 | 0.32 | 0.15 | 0.35 | 0.49 | 0.49 | nan | nan | nan | nan | nan | nan | nan |
 | wall ≥ 60 (97) | head (no oracle input) | 0.30 | 0.32 | 0.12 | 0.38 | 0.31 | 0.69 | 11.08 | 0.68 | -8.22 | 0.89 | 6.94 | 0.24 | 8.32 |
 | wall ≥ 60 (97) | oracle critic | 0.34 | 0.37 | 0.12 | 0.39 | 0.31 | 0.71 | 9.84 | 0.58 | -4.56 | 0.89 | 6.89 | 0.24 | 8.32 |
 | wall ≥ 60 (97) | distilled head (Task 40e) | 0.34 | 0.37 | 0.12 | 0.39 | 0.31 | 0.71 | 9.81 | 0.58 | -4.62 | 0.89 | 6.90 | 0.24 | 8.32 |
+| wall ≥ 60 (97) | policy preference (Task 40f) | 0.29 | 0.28 | 0.12 | 0.22 | 0.31 | 0.40 | nan | nan | nan | nan | nan | nan | nan |
+| wall ≥ 60 (97) | policy, log-odds reading | 0.29 | 0.28 | 0.12 | 0.34 | 0.31 | 0.61 | nan | nan | nan | nan | nan | nan | nan |
+| wall ≥ 60 (97) | policy, ties by distilled value | 0.31 | 0.31 | 0.12 | 0.22 | 0.31 | 0.40 | nan | nan | nan | nan | nan | nan | nan |
 | wall < 60 (103) | head (no oracle input) | 0.25 | 0.28 | 0.17 | 0.52 | 0.62 | 0.66 | 22.46 | 2.29 | -21.52 | 2.36 | 6.86 | 0.44 | 7.48 |
 | wall < 60 (103) | oracle critic | 0.25 | 0.27 | 0.17 | 0.54 | 0.62 | 0.69 | 19.96 | 2.17 | -18.52 | 2.26 | 6.78 | 0.44 | 7.48 |
 | wall < 60 (103) | distilled head (Task 40e) | 0.25 | 0.28 | 0.17 | 0.54 | 0.62 | 0.68 | 19.78 | 2.13 | -18.36 | 2.22 | 6.78 | 0.44 | 7.48 |
+| wall < 60 (103) | policy preference (Task 40f) | 0.30 | 0.32 | 0.17 | 0.43 | 0.62 | 0.55 | nan | nan | nan | nan | nan | nan | nan |
+| wall < 60 (103) | policy, log-odds reading | 0.30 | 0.32 | 0.17 | 0.45 | 0.62 | 0.57 | nan | nan | nan | nan | nan | nan | nan |
+| wall < 60 (103) | policy, ties by distilled value | 0.29 | 0.32 | 0.17 | 0.43 | 0.62 | 0.55 | nan | nan | nan | nan | nan | nan | nan |
 
 Against the oracle average (the same draws):
 

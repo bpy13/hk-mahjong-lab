@@ -186,3 +186,46 @@ Files: `runs/p13_distill/value-distilled.mjnn` (10.92 MB, in the workers worktre
 the other networks; other checkouts copy it in), `train.json` (tracked), `head.pt`,
 `data/chunk-*.npz` (the labelled positions), `job.log`; `runs/p13_drawluck/summary.md` and
 `summary.json` (tracked), `distilled.jsonl`.
+
+## 7. Ranking the draws by the policy instead of a value (Task 40f)
+
+Brian, 2026-12-02: rank the draws by the network's own move preference, not a value head.
+`drawluck.keep_scores` reads the hour-72 policy (main head of `final.mjnn`, softmax over the
+legal moves, drawer's view) in each alternative draw: a declared win scores 2 + its
+probability, otherwise **keep = 1 − P(discard the drawn tile's type)** (a kong of it is not a
+discard, so counts as keeping). Not points, so the page shows rank and percentile among the
+count-weighted alternatives, not luck in points. Two other readings measured beside it:
+`log-odds` (−ln P(discard), the same order without float saturation) and `ties by distilled`
+(keep, equal scores to 1e-9 broken by the distilled value). Same 200 draws and 32 play-outs as
+§4 (`python experiments/draw_luck_study.py policy`, then `summary`; `runs/p13_drawluck/
+policy.jsonl`, `summary.md`).
+
+| value | per-draw Spearman, mean (median) | pooled r (centred) | pooled r corrected for play-out noise |
+|---|---|---|---|
+| old head | 0.28 (0.30) | 0.47 | 0.67 |
+| oracle | 0.29 (0.33) | 0.49 | 0.69 |
+| distilled | 0.30 (0.33) | 0.48 | 0.69 |
+| **policy keep** | 0.29 (0.30) | 0.35 | 0.49 |
+| policy, log-odds | 0.29 (0.30) | 0.36 | 0.52 |
+| policy, ties by distilled | 0.30 (0.32) | 0.35 | 0.49 |
+
+Play-out split-half Spearman is 0.15 (the most the reference allows). By wall left: with at
+least 60 tiles the policy's per-draw Spearman is 0.29 against 0.34 (oracle, distilled) and
+pooled corrected r 0.40 (log-odds 0.61) against 0.71; with fewer it is 0.30 against 0.25 and
+0.55 against 0.68.
+
+Reading: the per-draw **rank** agreement with the play-outs is the same as the values' (0.29
+against 0.28-0.30; the differences are far inside the noise of a reference whose own split-half
+is 0.15). The pooled r is lower (0.49 against 0.69 corrected) because it also weighs how far
+apart the tiles sit, and the keep score is nearly flat (many tiles about 1.0, the discards
+about 0): the log-odds reading, which spreads the flat part, recovers some (0.52, and 0.61 when
+much wall is left) but is not clearly better than keep, so the page uses **keep**. The
+policy is not clearly better than the values at ranking draws, and not worse by the rank
+statistic; its numbers do not compare in points (no MAE, bias or luck-error columns). A win
+is the alternative in only 26 of the 6,393 alternatives, so the win-highest rule hardly shows in these numbers.
+
+Page (`python/mahjong/server/drawluck.html`): the old head is gone; **policy** is the default
+ranking and the first number (rank / kinds, percentile, score), the score sits under each tile
+in the chart, the bars show only the two values in points (oracle, distilled), the table has
+rank, score and percentile for the policy. The starting-hand comparison has no policy (it is a
+preference about a drawn tile). The study table keeps the old head's row for reference.
