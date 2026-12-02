@@ -155,6 +155,7 @@ Example, Why it matters, Options with the Default marked. The orchestrator turns
   - Options: (a) swap: the app's expert search (`leaf=value`) and hints read `value-distilled.mjnn` (policy unchanged; one network path in the hk-games hand-over), and Tasks 43 and 46 use it where the oracle cannot run; (b) first re-run Task 39's confirm match with the new head as the leaf (about 30 thread-h, cpu lane) and swap only if the knee holds or rises; (c) keep the old head.
   - Default: (a); (b) can follow as a check without blocking it, since the cost is equal and the policy is unchanged.
   - Asked by the Task 40e worker (slot 1), 2026-12-02; figures from `runs/p13_distill/train.json` and `runs/p13_drawluck/summary.md` (both tracked).
+  - Card sent 2026-12-02 (orchestrator chat).
 
 ## Answered
 
