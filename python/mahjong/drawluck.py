@@ -18,6 +18,9 @@ of the hour-72 network (``runs/luckless48``) give the drawer's expected final po
   averaged over ``k`` re-deals of everything hidden from the drawer (the same seeds for
   every alternative): the critic as trained, the hidden tiles averaged out. Task 43 plans
   this critic for the luck term.
+* ``distilled`` (Task 40e, when ``runs/p13_distill/value-distilled.mjnn`` exists): a value
+  head on the same trunk, visible input only, trained to predict the ``oracle`` average
+  (:mod:`mahjong.rl.distill_value`); read in Rust like ``head``.
 
 For each value: **mean** = the value averaged over the alternatives, each weighted by its
 count (the chance of drawing it, given what the drawer can see); **luck** of a tile = its
@@ -56,8 +59,12 @@ ROOT = Path(__file__).resolve().parents[2]
 #: The hour-72 self-play network (Task 40's `net` rung) and its trainer checkpoint.
 NET = str(ROOT / "runs" / "luckless48" / "final.mjnn")
 CKPT = str(ROOT / "runs" / "luckless48" / "final.pt")
-#: The two values, as the page and the tables name them.
-METHODS = ("head", "oracle")
+#: Task 40e: the value head distilled from the oracle average, visible input only
+#: (``mahjong.rl.distill_value``; the policy of ``final.mjnn`` unchanged). A third value
+#: wherever the file exists.
+DISTILLED = str(ROOT / "runs" / "p13_distill" / "value-distilled.mjnn")
+#: The values, as the page and the tables name them (``distilled`` only with its file).
+METHODS = ("head", "oracle") + (("distilled",) if Path(DISTILLED).exists() else ())
 #: The value head's training scale (``sign(x) * ln(1 + |x| / 8)``, ``VALUE_LOG_SCALE``).
 VALUE_LOG_SCALE = 8.0
 
@@ -117,8 +124,11 @@ def oracle_values(
 
 
 def values(states: list[HkState], seat: int, k: int = 16, seed: int = 0) -> dict[str, list[float]]:
-    """Both values (:data:`METHODS`) of ``seat`` in each state."""
-    return {"head": head_values(states, seat), "oracle": oracle_values(states, seat, k, seed)}
+    """Every value (:data:`METHODS`) of ``seat`` in each state."""
+    out = {"head": head_values(states, seat), "oracle": oracle_values(states, seat, k, seed)}
+    if "distilled" in METHODS:
+        out["distilled"] = head_values(states, seat, DISTILLED)
+    return out
 
 
 # ---------------------------------------------------------------------------
