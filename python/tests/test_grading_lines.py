@@ -155,7 +155,8 @@ def test_rating_recovers_strengths_and_is_not_capped():
     for n, v in true.items():
         assert s[n] == pytest.approx(v, abs=0.6)
     ratings, c = rt.to_rating(s, "random", "net")
-    assert ratings["random"] == 0.0 and ratings["net"] == 3000.0
+    assert ratings["random"] == pytest.approx(0.0, abs=1e-9)
+    assert ratings["net"] == pytest.approx(3000.0, abs=1e-9)
     assert ratings["better"] > 3000.0  # a player above the network rates above it
     assert c == pytest.approx(3000 / 20, rel=0.05)
     # equal players come out equal: each name split by rotation parity

@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 
 import numpy as np
+import pytest
 from mahjong.teach.grading import elo
 
 TRUE = {"r600": 600.0, "r900": 900.0, "medium": 1200.0, "r1450": 1450.0, "r1700": 1700.0}
@@ -51,7 +52,7 @@ def test_two_players_elo_matches_the_closed_form() -> None:
         w = d % 4 != 0  # 3 of 4
         games.append({"deal": d, "players": ["a", "b"], "scores": [1.0, 0.0] if w else [0.0, 1.0]})
     fit = elo.fit_elo(games, anchor=("b", 1000.0), prior_games=0.0)
-    assert fit["b"] == 1000.0
+    assert fit["b"] == pytest.approx(1000.0, abs=1e-9)  # the anchor, after float arithmetic
     assert abs(fit["a"] - 1000.0 - 400 * math.log10(3)) < 1e-6
 
 
@@ -65,7 +66,7 @@ def test_synthetic_ladder_is_recovered_within_its_range() -> None:
     games = synthetic_games(TRUE, deals=3000, seed=1)
     report = elo.ladder_report(games, anchor=("medium", 1200.0), resamples=300, seed=2)
     assert report.order == sorted(TRUE, key=TRUE.get)
-    assert report.elo["medium"] == 1200.0
+    assert report.elo["medium"] == pytest.approx(1200.0, abs=1e-9)
     covered = 0
     for name, true in TRUE.items():
         lo, hi = report.range95[name]
