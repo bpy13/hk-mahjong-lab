@@ -135,6 +135,11 @@ hour-72 network and its trainer checkpoint).
   drawn tile outlined; 打 discard; 碰 槓 上 食糊 claims in brown; 過 passes faded); ↑ ↓ step.
   Above the draw, the table: all four hands (the drawn tile set apart and outlined), melds,
   bonus tiles and rivers (claimed discards faded), wall count in the middle.
+* **distilled** (Task 40e): a third value appears beside head and oracle (bars, hero box, rank-by
+  radio, table, starting hand) when `runs/p13_distill/value-distilled.mjnn` exists at start-up: a
+  value head on the same trunk that reads only the visible tiles, trained to predict the oracle
+  average (`python -m mahjong.rl.distill_value`; `docs/study-results/value-distill.md`). The
+  study table below the hand then has a second table, the heads against the oracle average.
 * **Tile pictures** are the study UI's (`web/src/components/TileFace.tsx`), as an SVG sprite
   `python/mahjong/server/drawluck_tiles.svg` served at `/tiles.svg`. `web/src/tileSprite.test.ts`
   fails when the sprite is stale; rewrite it with
