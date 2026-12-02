@@ -1,6 +1,7 @@
 # Board
 
 ## Workers
+- slot 1: Task 40f, started
 
 ## Results
 - Task 40e (slot 1, 2026-12-02, done, ticked; queue job 634 `hk-40e-distill` 20:37-22:57 exit 0): a value head on the hour-72 network's frozen trunk, visible input only, trained on 396,344 self-play positions (5,000 hands) to predict the oracle critic over K = 16 re-deals (label noise 0.2 % of label variance); `runs/p13_distill/value-distilled.mjnn` (same layers, cost and size as the old head: 3.3 ms native, 12 ms Node, about 37 ms a phone call; policy byte-identical). Held out (39,718 positions) against the oracle: MAE 0.51 points, offset +0.03, r 0.995 (old head 3.35, −3.34, 0.94). Study's 200 draws: distilled head equals the oracle on every play-out statistic (corrected pooled r 0.69), against the oracle Spearman 0.79 → 0.91, luck error 0.43 → 0.20 a tile. Verdict: close enough to replace the old head; inbox question (checkpoint, default: swap). Page shows the third value once 8036 restarts. `test_compare_on_known_points` fixed to cover every value method. Report `docs/study-results/value-distill.md` §3-6; `train.json`, `summary.md/.json` tracked. No paid calls.
