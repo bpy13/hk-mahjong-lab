@@ -61,8 +61,10 @@ def test_draw_pool_puts_the_drawn_tile_back() -> None:
 
 def test_compare_on_known_points() -> None:
     """Values equal to the play-out means agree perfectly; an offset is bias, not luck error."""
+    # Every value the module knows (``distilled`` joins when its file exists): oracle offset by 5.
     rows = [
-        {"tile": t, "count": c, "value_head": v, "value_oracle": v + 5.0}
+        {"tile": t, "count": c}
+        | {f"value_{m}": v + (5.0 if m == "oracle" else 0.0) for m in drawluck.METHODS}
         for t, c, v in [(0, 4, 3.0), (1, 2, 1.0), (2, 1, -2.0)]
     ]
     tiles = [r["tile"] for r in rows]

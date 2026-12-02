@@ -50,3 +50,11 @@ web/playwright-report/
 /runs/p13_mistakes_pilot/*
 !/runs/p13_mistakes_pilot/summary.json
 !/runs/p13_mistakes_pilot/candidates.json
+# Task 40e: the distilled head's fit and the 200-draw summary (the .mjnn, 10.9 MB, stays with the other networks).
+!/runs/p13_distill/
+/runs/p13_distill/*
+!/runs/p13_distill/train.json
+!/runs/p13_drawluck/
+/runs/p13_drawluck/*
+!/runs/p13_drawluck/summary.md
+!/runs/p13_drawluck/summary.json

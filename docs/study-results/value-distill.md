@@ -4,10 +4,9 @@ Plan 2026-11-16 Task 40e. Brian, 2026-12-02, on the draw-luck page: "oracle is c
 than heads"; asked whether to train a visible-only value estimate that copies the oracle so it
 fits on a phone: "yes, add it".
 
-Status (2026-12-02, slot 1): the pipeline, its tests and the page toggle are built; the labelled
-positions, the fitted head and the measurement come from queue job 634 (`hk-40e-distill`, about
-1.2 h in the cpu lane). Sections 3 and 4 hold its numbers when it ends; nothing from the 40-hand
-smoke test is reported here.
+Status (2026-12-02, slot 1): done. The pipeline, its tests and the page toggle were built first;
+queue job 634 (`hk-40e-distill`, cpu lane, 2.3 h) labelled the positions, fitted the head and
+measured it (sections 3 and 4); section 6 gives the verdict.
 
 ## 1. The three values
 
@@ -57,16 +56,82 @@ only the visible input and is trained to predict the oracle average.
 
 ## 3. Fit on held-out hands
 
-Pending job 634 (`runs/p13_distill/train.json`): positions, hands, label noise over the set;
-held-out MSE (log scale), MAE and bias in points, r and R² against the label, for the new head
-and the old head on the same positions.
+Job 634 (`hk-40e-distill`, cpu lane, 20:37-22:57, exit 0; `runs/p13_distill/train.json`,
+`job.log`). 5,000 self-play hands gave 396,344 positions (79 a hand); 500 hands (39,718
+positions) held out by hand. Label noise over the whole set, from each chunk's K = 64 check:
+SD over re-deals of the K = 16 mean, median 0.36 points, mean 0.42, p90 0.63, against a label
+SD of 8.35 points across positions: 0.2 % of the label variance (median), under the 1 %
+target. The fit took 522 s on the cached trunk outputs; the best held-out epoch was 29 of 30
+(train MSE 0.00606, held-out 0.00730 on the log scale: little overfit).
+
+Held-out positions, each head against the oracle average (K = 16) on the same positions:
+
+| Head (visible input only) | MSE, log scale | MAE, points | bias, points | r | R² |
+|---|---|---|---|---|---|
+| old head (`final.mjnn`) | 0.0582 | 3.35 | −3.34 | 0.941 | 0.717 |
+| distilled head (`value-distilled.mjnn`) | 0.0073 | 0.51 | +0.03 | 0.995 | 0.990 |
+
+The old head's error against the oracle is almost all a constant offset (MAE 3.35, bias −3.34):
+dropping the oracle input it was trained with shifted its scale by about 3.3 points for the
+player to act and left the ordering mostly intact (r 0.94). The distilled head removes the
+offset and takes the residual MAE from 3.35 to 0.51 points, about 1.4 × the label's own noise
+(0.36), so the remaining error is close to the floor K = 16 allows. R² 0.99 on a frozen trunk
+means the trunk already encodes what the oracle average depends on; fine-tuning it was not
+needed.
 
 ## 4. On the study's 200 draws
 
-Pending job 634 (`runs/p13_drawluck/summary.md`): the Task 40b statistics (per-draw Spearman,
-pooled centred r, play-out reliability and the corrected r, |value − play-out|, bias, |luck
-error|) for old head, new head and oracle against the play-outs, and old head and new head
-against the oracle average.
+Job 634 ran `experiments/draw_luck_study.py extend` and `summary` on the Task 40b draws
+(`runs/p13_drawluck/summary.md`, `summary.json`, `distilled.jsonl`): 200 wall draws from 100
+hands of the raw hour-72 network (seeds 0-99, none in the training set), every tile that could
+have come valued by the three values and played out 32 times. The Task 40b statistics
+(`docs/study-results/elo-ladder.md` §6 defines them).
+
+Against the play-out means:
+
+| draws | value | Spearman, mean | Spearman, median | play-out split-half | pooled r (centred) | play-out reliability | pooled r corrected | \|value − play-out\| ± SE | bias ± SE | \|luck error\| ± SE | play-out SE |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| all (200) | old head | 0.28 | 0.30 | 0.15 | 0.47 | 0.49 | 0.67 | 16.94 ± 1.29 | −15.07 ± 1.37 | 6.90 ± 0.26 | 7.88 |
+| all (200) | oracle | 0.29 | 0.33 | 0.15 | 0.49 | 0.49 | 0.69 | 15.05 ± 1.20 | −11.75 ± 1.34 | 6.83 ± 0.25 | 7.88 |
+| all (200) | distilled head | 0.30 | 0.33 | 0.15 | 0.48 | 0.49 | 0.69 | 14.94 ± 1.18 | −11.70 ± 1.31 | 6.84 ± 0.25 | 7.88 |
+| wall ≥ 60 (97) | old head | 0.30 | 0.32 | 0.12 | 0.38 | 0.31 | 0.69 | 11.08 ± 0.68 | −8.22 ± 0.89 | 6.94 ± 0.24 | 8.32 |
+| wall ≥ 60 (97) | oracle | 0.34 | 0.37 | 0.12 | 0.39 | 0.31 | 0.71 | 9.84 ± 0.58 | −4.56 ± 0.89 | 6.89 ± 0.24 | 8.32 |
+| wall ≥ 60 (97) | distilled head | 0.34 | 0.37 | 0.12 | 0.39 | 0.31 | 0.71 | 9.81 ± 0.58 | −4.62 ± 0.89 | 6.90 ± 0.24 | 8.32 |
+| wall < 60 (103) | old head | 0.25 | 0.28 | 0.17 | 0.52 | 0.62 | 0.66 | 22.46 ± 2.29 | −21.52 ± 2.36 | 6.86 ± 0.44 | 7.48 |
+| wall < 60 (103) | oracle | 0.25 | 0.27 | 0.17 | 0.54 | 0.62 | 0.69 | 19.96 ± 2.17 | −18.52 ± 2.26 | 6.78 ± 0.44 | 7.48 |
+| wall < 60 (103) | distilled head | 0.25 | 0.28 | 0.17 | 0.54 | 0.62 | 0.68 | 19.78 ± 2.13 | −18.36 ± 2.22 | 6.78 ± 0.44 | 7.48 |
+
+Against the oracle average, the same draws:
+
+| draws | value | Spearman, mean | Spearman, median | pooled r (centred) | \|value − oracle\| ± SE | bias ± SE | \|luck error\| ± SE |
+|---|---|---|---|---|---|---|---|
+| all (200) | old head | 0.79 | 0.86 | 0.98 | 3.33 ± 0.17 | −3.32 ± 0.17 | 0.43 ± 0.02 |
+| all (200) | distilled head | 0.91 | 0.95 | 0.99 | 0.53 ± 0.04 | +0.05 ± 0.05 | 0.20 ± 0.01 |
+| wall ≥ 60 (97) | old head | 0.76 | 0.79 | 0.93 | 3.67 ± 0.29 | −3.66 ± 0.29 | 0.46 ± 0.03 |
+| wall ≥ 60 (97) | distilled head | 0.93 | 0.96 | 0.99 | 0.37 ± 0.03 | −0.06 ± 0.05 | 0.14 ± 0.01 |
+| wall < 60 (103) | old head | 0.82 | 0.89 | 0.99 | 3.02 ± 0.19 | −3.00 ± 0.19 | 0.41 ± 0.03 |
+| wall < 60 (103) | distilled head | 0.90 | 0.94 | 0.99 | 0.68 ± 0.07 | +0.16 ± 0.10 | 0.25 ± 0.03 |
+
+Reading the tables:
+
+* **The distilled head is the oracle, to the play-outs.** On every row against the play-outs
+  the distilled head and the oracle agree within 0.01 of Spearman or r and within 0.1 points
+  of error or bias, far inside the ± 1.2-point SE. The old head is behind both on every row,
+  by the same small margins Task 40b found (corrected r 0.67 against 0.69; 3.3 points more
+  offset).
+* **Against the oracle itself, the gap closes.** Per-draw Spearman 0.79 → 0.91 (median
+  0.86 → 0.95), |value − oracle| 3.33 → 0.53 points, offset −3.32 → +0.05. The luck term,
+  where the offset cancels within a draw, still halves its error (0.43 → 0.20 points a tile):
+  the old head's error was not only the offset. The remaining 0.2 points is small beside the
+  play-outs' own 7.5-8.3 SE a tile.
+* **What it does not fix.** All three values sit 12-15 points below the play-out means
+  (Task 40b's finding: the critic's absolute scale, trained on the self-play reward, is not
+  the play-out mean), and the corrected pooled r stays near 0.69. The distilled head copies the
+  oracle, so it inherits the oracle's own gap to the play-outs.
+* **The hands-seen caveat.** Labels came from the hour-72 network's own self-play at
+  temperature 1; the study's draws are the same distribution. Positions far from it (weak bots'
+  hands, hand-made puzzle positions) are extrapolation for the new head exactly as for the old
+  one, since both read the same frozen trunk.
 
 ## 5. Phone cost
 
@@ -88,5 +153,36 @@ the 0.5 ms between the Node medians is run-to-run noise under load. Files:
 
 ## 6. Verdict
 
-Pending: whether the new head is close enough to the oracle to replace the old head in the
-expert search and the hints (inbox checkpoint).
+**Close enough to replace the old head.** On 39,718 held-out positions the distilled head
+matches the oracle's 16-re-deal average to 0.51 points MAE with no offset (r 0.995, R² 0.99),
+against 3.35 points and a −3.3-point offset for the old head; on the study's 200 draws it is
+indistinguishable from the oracle on every play-out statistic and halves the old head's luck
+error against the oracle. It costs the phone exactly what the old head costs (same layers, same
+10.92 MB file, 3.3 ms native, 12 ms Node, about 37 ms a call on a phone), and the policy
+tensors are byte-identical, so swapping the file changes only the value every reader sees.
+
+What the swap buys, by reader:
+
+* **Hint numbers and anything that shows a value as points** (the draw-luck page, the Task 46
+  hints): the −3.3-point offset goes; the number shown is the oracle's mean points to about
+  ±0.5.
+* **Expert search with `leaf=value`** (Task 39's rungs) and the luck term (Task 43): only the
+  relative accuracy counts, because the offset cancels between options and within a draw. That
+  gain is real but modest: Spearman against the oracle 0.79 → 0.91, luck error 0.43 → 0.20
+  points a tile. Task 39's strength numbers were measured with the old head; a search that
+  reads the new head should be re-timed and re-measured before its rung is moved, since nothing
+  here measures play strength.
+* **The oracle stays the reference** where PyTorch is available (Task 43's rating computed
+  after the hand), per Brian's 2026-12-02 note; the distilled head is its phone-sized stand-in,
+  not an improvement on it.
+
+Proposal to Brian (inbox, checkpoint): make `runs/p13_distill/value-distilled.mjnn` the value
+the app's expert search and hints read, keeping `final.mjnn`'s policy; a one-line change of the
+network path in the hk-games hand-over. Alternatives: keep the old head (nothing changes), or
+first re-run Task 39's confirm match with the new head as the search leaf (about 30 thread-h in
+the cpu lane) to see whether the better value moves the knee.
+
+Files: `runs/p13_distill/value-distilled.mjnn` (10.92 MB, in the workers worktree only, like
+the other networks; other checkouts copy it in), `train.json` (tracked), `head.pt`,
+`data/chunk-*.npz` (the labelled positions), `job.log`; `runs/p13_drawluck/summary.md` and
+`summary.json` (tracked), `distilled.jsonl`.
