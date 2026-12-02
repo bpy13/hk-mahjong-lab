@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 from mahjong import drawluck
 from mahjong._core import HkState
+from mahjong.hk import tile_text
 
 HAVE_NETS = Path(drawluck.NET).exists() and Path(drawluck.CKPT).exists()
 needs_nets = pytest.mark.skipif(not HAVE_NETS, reason="runs/luckless48 networks not here")
@@ -116,13 +117,37 @@ def test_page_api() -> None:
     from mahjong.server.drawluck_app import app
 
     c = TestClient(app)
-    assert "Draw luck" in c.get("/").text
+    assert "摸牌運氣" in c.get("/").text
+    sprite = c.get("/tiles.svg")
+    assert sprite.headers["content-type"].startswith("image/svg+xml")
+    assert all(f'id="t{t}"' in sprite.text for t in range(42))
     h = c.post("/api/hand", json={"seed": 3}).json()
     i = next(n for n, st in enumerate(h["steps"]) if st["draw"])
     step = c.get(f"/api/hand/{h['id']}/step/{i}").json()
     assert step["luck"]["drawn"]["tile"] == h["steps"][i]["drawn"]["tile"]
+    # Task 40c: tile indices beside the text, for the pictures.
+    seat = step["board"]["seats"][h["steps"][i]["seat"]]
+    assert h["steps"][i]["drawn"]["tile"] in [t["tile"] for t in seat["hand"]]
+    assert all(set(s) >= {"bonus_tiles", "river_all"} for s in step["board"]["seats"])
     assert c.post(f"/api/hand/{h['id']}/step/{i}/playouts?n=7").status_code == 400
     assert c.post("/api/hand", json={"ladder": "5:3"}).json()["source"]["kind"] == "ladder"
+
+
+def test_action_tile() -> None:
+    """The tile a history line shows (Task 40c): discards, kongs and chows from the code,
+    claims on a discard from the claim; none for pass and self-drawn win."""
+    from mahjong._core import action_text
+
+    for code in [*range(34), *range(35, 103), *range(107, 134)]:
+        assert tile_text(drawluck.action_tile(HkState(1), code)) == action_text(code).split()[-1]
+    assert drawluck.action_tile(HkState(1), 103) is None
+    assert drawluck.action_tile(HkState(1), 34) is None
+    hand = drawluck.new_hand(1, None, None)
+    states = hand.states()
+    claims = [(s, a) for s, a in zip(states, hand.actions, strict=False) if a in (104, 105, 106)]
+    assert claims
+    for s, a in claims:
+        assert drawluck.action_tile(s, a) == s.observation(0)["claim"][0]
 
 
 def test_study_stats_on_synthetic_draws() -> None:

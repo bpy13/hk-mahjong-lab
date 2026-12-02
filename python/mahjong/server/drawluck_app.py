@@ -23,6 +23,9 @@ from mahjong.hk import tile_chinese, tile_text
 
 app = FastAPI(title="mahjong draw luck", version="0.1.0")
 PAGE = Path(__file__).with_name("drawluck.html")
+#: Tile faces as SVG symbols ``#t0``..``#t41``, made from the study UI's ``TileFace``
+#: (``web/src/tileSprite.test.ts``).
+TILES = Path(__file__).with_name("drawluck_tiles.svg")
 STUDY = drawluck.ROOT / "runs" / "p13_drawluck" / "summary.json"
 HANDS: dict[int, tuple[drawluck.Hand, list[Any]]] = {}
 
@@ -52,19 +55,31 @@ def get(hid: int) -> tuple[drawluck.Hand, list[Any]]:
 
 
 def board(state: Any) -> dict[str, Any]:
-    """All four seats (a study page shows every hand), rivers, melds and bonus tiles."""
+    """All four seats (a study page shows every hand), rivers, melds and bonus tiles.
+
+    Text fields for reading, tile indices (``tile``, ``idx``, ``*_tiles``) for the pictures;
+    ``river_all`` is the seat's every discard in order with its claimed flag."""
     obs = state.observation(0)
     seats = []
     for p in range(4):
+        river = [(t, bool(c)) for s, t, c in obs["river"] if s == p]
         seats.append(
             {
-                "hand": [{"text": tile_text(t), "zh": tile_chinese(t)} for t in state.hand(p)],
+                "hand": [
+                    {"tile": t, "text": tile_text(t), "zh": tile_chinese(t)} for t in state.hand(p)
+                ],
                 "melds": [
-                    {"kind": m["kind"], "tiles": " ".join(tile_text(t) for t in m["tiles"])}
+                    {
+                        "kind": m["kind"],
+                        "tiles": " ".join(tile_text(t) for t in m["tiles"]),
+                        "idx": list(m["tiles"]),
+                    }
                     for m in obs["melds"][p]
                 ],
                 "bonus": [tile_text(t) for t in obs["bonus"][p]],
-                "river": [tile_text(t) for s, t, claimed in obs["river"] if s == p and not claimed],
+                "bonus_tiles": list(obs["bonus"][p]),
+                "river": [tile_text(t) for t, claimed in river if not claimed],
+                "river_all": [{"tile": t, "claimed": c} for t, c in river],
             }
         )
     return {"seats": seats, "wall": obs["wall_remaining"], "to_act": state.current_player()}
@@ -73,6 +88,11 @@ def board(state: Any) -> dict[str, Any]:
 @app.get("/")
 def page() -> FileResponse:
     return FileResponse(PAGE)
+
+
+@app.get("/tiles.svg")
+def tiles() -> FileResponse:
+    return FileResponse(TILES, media_type="image/svg+xml")
 
 
 @app.post("/api/hand")

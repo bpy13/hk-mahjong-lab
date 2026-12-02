@@ -129,9 +129,22 @@ uvicorn mahjong.server.drawluck_app:app --port 8035
 Open http://127.0.0.1:8035. It needs `runs/luckless48/final.mjnn` and `final.pt` (the
 hour-72 network and its trainer checkpoint).
 
-* **Deal and play**: a seed (`HkState(seed)`) or a wall of Task 40's ladder (`seed:deal`,
-  the `deal` keys of `runs/p13_ladder/pairs/*`); the raw hour-72 network plays every seat.
-  The left column lists every action; blue lines are wall draws, brown ones claims.
+* **發牌開打** (deal and play): a seed (`HkState(seed)`) or a wall of Task 40's ladder
+  (`seed:deal`, the `deal` keys of `runs/p13_ladder/pairs/*`); the raw hour-72 network plays
+  every seat. The left column lists every action with tile pictures (摸 a wall draw, the
+  drawn tile outlined; 打 discard; 碰 槓 上 食糊 claims in brown; 過 passes faded); ↑ ↓ step.
+  Above the draw, the table: all four hands (the drawn tile set apart and outlined), melds,
+  bonus tiles and rivers (claimed discards faded), wall count in the middle.
+* **Tile pictures** are the study UI's (`web/src/components/TileFace.tsx`), as an SVG sprite
+  `python/mahjong/server/drawluck_tiles.svg` served at `/tiles.svg`. `web/src/tileSprite.test.ts`
+  fails when the sprite is stale; rewrite it with
+  `UPDATE_TILE_SPRITE=1 npx vitest run src/tileSprite.test.ts` (in `web/`).
+* **The chart** (Task 40c): one column per tile that could have been drawn, its picture and
+  count on the axis, sorted by head value; head (blue) and oracle (orange) bars, play-out
+  means as dots with ±1 SE whiskers once run, the real tile's column outlined. 運氣 view
+  (default) plots luck, so both values share the zero line; 估值 view plots raw values with
+  each method's count-weighted mean dashed. Hover a column for its numbers; 數字表 opens the
+  table. The luck numbers stand above in large type.
 * **A draw**: every tile the drawer could have drawn (the tiles hidden from them just
   before, with counts), each ranked by two values of the position after it, both the
   drawer's expected final points: **head**, the exported value head, run without the oracle

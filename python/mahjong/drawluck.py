@@ -311,7 +311,11 @@ def start_luck(state: HkState, n: int = 32, seed: int = 0, k: int = 16) -> dict[
         }
     out["samples"] = sorted(
         (
-            {"hand": " ".join(tile_text(t) for t in h), **{m: vals[m][i + 1] for m in METHODS}}
+            {
+                "hand": " ".join(tile_text(t) for t in h),
+                "tiles": h,
+                **{m: vals[m][i + 1] for m in METHODS},
+            }
             for i, h in enumerate(hands)
         ),
         key=lambda r: -r["head"],
@@ -431,11 +435,33 @@ def compare(luck: dict[str, Any], pts: dict[int, list[int]]) -> dict[str, Any]:
     }
 
 
+def action_tile(state: HkState, action: int | None) -> int | None:
+    """The tile an action is about: the discard, the kong's tile, the lowest tile of a chow,
+    the claimed discard for pung, kong and win on a discard; None for pass, self-drawn win
+    and the end (action codes as ``mahjong_hk::Action::code``)."""
+    if action is None:
+        return None
+    if action < 34:
+        return action
+    if 35 <= action < 69:
+        return action - 35
+    if 69 <= action < 103:
+        return action - 69
+    if 107 <= action < 134:
+        return action - 107
+    if action in (104, 105, 106):
+        claim = state.observation(0)["claim"]
+        return None if claim is None else int(claim[0])
+    return None
+
+
 def step_summary(state: HkState, action: int | None) -> dict[str, Any]:
-    """One line of the hand: who acts, the phase, the action, whether it follows a draw."""
+    """One line of the hand: who acts, the phase, the action (``tile`` the tile it is
+    about, :func:`action_tile`), whether it follows a draw."""
     p = state.current_player()
     drawn = None if p is None else state.observation(p)["last_drawn"]
     return {
+        "tile": action_tile(state, action),
         "seat": p,
         "phase": state.phase(),
         "wall": state.observation(0)["wall_remaining"],
