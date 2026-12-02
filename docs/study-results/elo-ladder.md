@@ -278,4 +278,39 @@ play-outs' own split-half Spearman 0.23, so 32 play-outs a tile rank the alterna
 better than chance on their own. Mean |value − play-out| 12.9 (head, bias −11.8) and 8.6
 (oracle, bias −3.6) points. One draw says nothing yet; the table below does.
 
-Table: pending queue job (see the plan line of Task 40b).
+**Result (queue job 633, 2026-12-02, 8 threads).** 200 draws from 100 hands of the raw hour-72 network, 32 play-outs an alternative, oracle critic averaged over 16 re-deals; 1.6 h of wall time.
+
+| draws | value | Spearman, mean | Spearman, median | play-out split-half Spearman | pooled r (centred) | play-out reliability | pooled r corrected | |value - play-out| | ± SE | bias | ± SE | |luck error| | ± SE | play-out SE |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| all (200) | head (no oracle input) | 0.28 | 0.30 | 0.15 | 0.47 | 0.49 | 0.67 | 16.94 | 1.29 | -15.07 | 1.37 | 6.90 | 0.26 | 7.88 |
+| all (200) | oracle critic | 0.29 | 0.33 | 0.15 | 0.49 | 0.49 | 0.69 | 15.05 | 1.20 | -11.75 | 1.34 | 6.83 | 0.25 | 7.88 |
+| wall ≥ 60 (97) | head (no oracle input) | 0.30 | 0.32 | 0.12 | 0.38 | 0.31 | 0.69 | 11.08 | 0.68 | -8.22 | 0.89 | 6.94 | 0.24 | 8.32 |
+| wall ≥ 60 (97) | oracle critic | 0.34 | 0.37 | 0.12 | 0.39 | 0.31 | 0.71 | 9.84 | 0.58 | -4.56 | 0.89 | 6.89 | 0.24 | 8.32 |
+| wall < 60 (103) | head (no oracle input) | 0.25 | 0.28 | 0.17 | 0.52 | 0.62 | 0.66 | 22.46 | 2.29 | -21.52 | 2.36 | 6.86 | 0.44 | 7.48 |
+| wall < 60 (103) | oracle critic | 0.25 | 0.27 | 0.17 | 0.54 | 0.62 | 0.69 | 19.96 | 2.17 | -18.52 | 2.26 | 6.78 | 0.44 | 7.48 |
+
+Values in points a hand for the drawer. Spearman is per draw; pooled r is over every (draw, tile)
+pair, both centred per draw; "wall" is the tiles left before the draw; |luck error| is
+|value luck − play-out luck| per tile; play-out SE is the play-out mean's own standard error.
+
+What it says:
+
+* **Ranking.** Both values rank a draw's alternatives about equally well. The raw per-draw
+  Spearman (0.25-0.34) looks weak, but 32 play-outs barely rank the tiles themselves (split-half
+  Spearman 0.15, reliability 0.49). Corrected for that noise, the pooled correlation with the
+  true play-out value is 0.67 (head) and 0.69 (oracle): each value explains a little under half
+  of the real spread between the tiles a draw could have brought. The oracle is ahead on the
+  corrected r in every row, by little (0.02-0.03).
+* **Luck.** The per-tile luck error (6.8-6.9 points) is smaller than the play-out mean's own SE
+  (7.5-8.3): at 32 play-outs a tile it cannot be told apart from the reference's own noise, so
+  this study bounds the luck error from above and cannot rank the two values on it. That needs
+  several hundred play-outs a tile.
+* **Absolute level.** Both values sit below the play-outs: −15.1 ± 1.4 points (head) and
+  −11.8 ± 1.3 (oracle) over all draws; −8.2 and −4.6 early in the wall (60 or more tiles left),
+  −21.5 and −18.5 late. Luck is a difference within a draw, so this offset cancels there; it
+  matters wherever a value is read as expected points (a search leaf, a hint's number). The
+  oracle's offset is the smaller one.
+
+Files: `runs/p13_drawluck/summary.md`, `summary.json`, `draws.jsonl`, `draw_luck_study.log`
+(in the workers clone; produced by job 633 from the frozen copy `runs/p13_drawluck/pkg`).
+No GPU, no paid calls.
