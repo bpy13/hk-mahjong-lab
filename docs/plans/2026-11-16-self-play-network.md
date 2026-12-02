@@ -773,7 +773,7 @@ Rules for this phase:
   - Done when: the final table holds every rung with ranges; an inbox question: "app levels = <five rungs> at <ratings>; OK?"; queue ids here. Hand-over (hk-games, text for the orchestrator): `ladder.json` and the five levels for `shared/ratings.json` mahjong.
   - Notes: about 10 CPU-h.
 
-- [ ] **Task 42a: mistake-mining pilot (four bands, 50 hands each)** (sonnet) `[parallel-ok]` needs: Task 38, Task 40
+- [ ] **Task 42a: mistake-mining pilot (four bands, 50 hands each)** (sonnet) `[parallel-ok]` needs: Task 38, Task 40 (taken: slot 2, 2026-12-02 15:30)
   - Why: Brian, 2026-11-27 (big2): "have bots at various elos play against each others to find out the mistakes and their EV distributions"; his 2026-12-01 line extends it here.
   - What: the Task 42 pipeline small: four bands from Task 40 (lowest non-random, two middle, the raw network), 50 same-rung hands each, every decision of every seat labelled with a provisional reference (the deepest `fast`-rollout setting Task 39 has timed, root-fixed per option, `belief-order.mjnn`); share forced and flat; cost per labelled decision; 40 puzzle candidates by Task 44's rules at today's lines.
   - Files: `experiments/mine_mistakes.py` (shared with Task 42), `experiments/mine_mistakes_job.ps1`, `python/tests/test_mine_mistakes.py` (the file validates against the shape above), `runs/p13_mistakes_pilot/`, `docs/study-results/mistakes.md` §0.
