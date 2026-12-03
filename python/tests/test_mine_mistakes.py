@@ -158,3 +158,83 @@ def test_summary_and_puzzles(tmp_path: Path) -> None:
     assert s["label_seconds_per_decision"] == 1.0 and s["same_best_share"] == 1.0
     chosen = mm.stage_puzzles(tmp_path, 2, ["net"])
     assert len(chosen) == 2 and (tmp_path / "candidates.json").exists()
+
+
+# -- Task 42 ------------------------------------------------------------------------------
+
+
+def test_reference_from_a_task39_setting_name() -> None:
+    ref = mm.parse_setting("k3-n128-fast-full")
+    assert ref == {
+        "name": "k3-n128-fast-full",
+        "candidates": 3,
+        "samples": 128,
+        "rollout": "fast",
+        "depth": None,
+    }
+    spec = mm.reference_spec("n.mjnn", "b.mjnn", ref)
+    assert "samples=128" in spec and "candidates=3" in spec and "leaf=" not in spec
+    assert "belief=b.mjnn,weights=1" in spec and spec.endswith("threads=1")
+    assert mm.parse_setting("k3-n64-fast-d4")["depth"] == 4
+    assert "belief" not in mm.reference_spec("n.mjnn", None, ref)  # the uniform relabel
+    with pytest.raises(ValueError):
+        mm.parse_setting("n128")
+
+
+def test_bands_are_every_rung_but_random() -> None:
+    bands = mm.resolve_bands("all")
+    assert "random" not in bands and bands[0] == "easy" and bands[-1] == "net"
+    assert len(bands) == 11
+    assert mm.resolve_bands(None) == mm.BANDS and mm.resolve_bands("easy,net") == ["easy", "net"]
+
+
+def test_hand_has_both_relabels_and_claims(tmp_path: Path) -> None:
+    net = _tiny_net(tmp_path / "tiny.mjnn")
+    cfg = {
+        "net": str(net),
+        "belief": str(ROOT / "models" / "belief-order.mjnn"),
+        "reference": mm.parse_setting("k3-n4-fast-full"),
+        "elo": {"easy": -461},
+    }
+    if not (ROOT / "models" / "belief-order.mjnn").exists():
+        cfg["belief"] = None
+    _hand, decisions = mm.play_hand("easy", "efficiency", None, 1, cfg)
+    phases = {r["phase"] for r in decisions}
+    assert {"turn", "claim"} <= phases
+    assert any("repeat" in r for r in decisions) and any("uniform" in r for r in decisions)
+    for r in decisions:
+        assert mm.validate_decision(r) == []
+        assert not ("repeat" in r and "uniform" in r)  # different decisions
+        if "uniform" in r:
+            assert r["uniform"]["loss"] >= 0
+
+
+def test_summary_quantiles_report_and_histograms(tmp_path: Path) -> None:
+    rows = []
+    for i in range(100):
+        r = _decision(i / 10, 4.0)
+        r.update(game=f"net-{i // 10}", turn=i, seconds=2.0)
+        if i % 20 == 0:
+            r["repeat"] = {"best": 1, "loss": i / 10}
+        if i % 20 == 10:
+            r["uniform"] = {"best": 2, "loss": i / 10 + 5}
+        rows.append(r)
+    (tmp_path / "decisions-net.jsonl").write_text(
+        "\n".join(json.dumps(r) for r in rows), encoding="utf-8"
+    )
+    s = mm.summarize(tmp_path, ["net"])["net"]
+    assert s["graded"] == 100
+    assert s["played_loss_quantiles"] == {"50": 5.0, "75": 7.5, "90": 9.0, "97": 9.7, "99": 9.9}
+    assert s["uniform_checked"] == 5 and s["uniform_same_best_share"] == 0.0
+    assert s["uniform_same_word_share"] is not None and s["same_word_share"] == 1.0
+    cfg = {"elo": {"net": 1400}}
+    text = mm.stage_report(tmp_path, ["net"], cfg, tmp_path / "img")
+    assert "| net | 1400 | 10 | 100 |" in text and "hist-net" in text
+    assert (tmp_path / "img" / "hist-net.svg").read_text().count("<rect") > 10
+    assert (tmp_path / "report.md").exists()
+
+
+def test_run_size_from_the_pilot() -> None:
+    pilot = {"a": {"decisions_per_hand": 100.0, "forced_share": 0.0}}
+    hours = mm.size_run(3.6, 10, pilot, (200,))
+    assert hours["200"] == pytest.approx(3.6 * 100 * 1.1 * 200 * 10 / 3600)

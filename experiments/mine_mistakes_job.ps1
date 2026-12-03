@@ -2,6 +2,13 @@
 #   experiments\mine_mistakes_job.ps1 -Freeze       # once: copy the package, driver and models
 #   jobq.ps1 add -Lane cpu -Threads 8 -Label hk-42a-mistakes-pilot `
 #       -Script <checkout>\experiments\mine_mistakes_job.ps1 -Dir <checkout>
+# Task 42 (after Brian's answer to the Task 39 question names the analysis setting):
+#   experiments\mine_mistakes_job.ps1 -Out runs\p13_mistakes -Freeze
+#   jobq.ps1 add -Lane cpu -Threads 8 -Label hk-42-mistakes `
+#       -Script <checkout>\experiments\mine_mistakes_job.ps1 -Dir <checkout> `
+#       -ScriptArgs "-Out runs\p13_mistakes -Bands all -Reference k3-n128-fast-full -Hands 200 -Stage label"
+#   then, from the checkout (cheap): python experiments\mine_mistakes.py report
+#       --out runs\p13_mistakes --bands all --reference k3-n128-fast-full --img-dir docs\img\mistakes
 # Runs from the frozen copy in <out>\pkg (python\mahjong with its built _core.pyd, the driver,
 # the ladder file, belief-order and the hour-72 network). Resumable: a hand already in
 # hands.jsonl is not replayed, so the same command continues where it stopped.
@@ -10,6 +17,8 @@ param(
     [int]$Hands = 50,
     [int]$Count = 40,
     [string]$Stage = "all",
+    [string]$Reference = "",
+    [string]$Bands = "",
     [switch]$Freeze
 )
 
@@ -22,7 +31,7 @@ New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
 if ($Freeze) {
     if (Test-Path $pkg) { Remove-Item -Recurse -Force $pkg }
-    foreach ($d in @("python", "experiments", "models", "runs\luckless48", "runs\p13_ladder")) {
+    foreach ($d in @("python", "experiments", "models", "runs\luckless48", "runs\luckless", "runs\p13_ladder", "runs\p13_mistakes_pilot")) {
         New-Item -ItemType Directory -Force -Path (Join-Path $pkg $d) | Out-Null
     }
     Copy-Item -Recurse (Join-Path $repo "python\mahjong") (Join-Path $pkg "python\mahjong")
@@ -30,6 +39,11 @@ if ($Freeze) {
     Copy-Item (Join-Path $repo "experiments\mine_mistakes.py") (Join-Path $pkg "experiments\mine_mistakes.py")
     Copy-Item (Join-Path $repo "models\belief-order.mjnn") (Join-Path $pkg "models\belief-order.mjnn")
     Copy-Item (Join-Path $repo "runs\luckless48\final.mjnn") (Join-Path $pkg "runs\luckless48\final.mjnn")
+    # Task 42's bands include the old expert with belief and the hour-24 network.
+    Copy-Item (Join-Path $repo "models\belief.mjnn") (Join-Path $pkg "models\belief.mjnn")
+    Copy-Item (Join-Path $repo "runs\luckless\final.mjnn") (Join-Path $pkg "runs\luckless\final.mjnn")
+    $pilot = Join-Path $repo "runs\p13_mistakes_pilot\summary.json"
+    if (Test-Path $pilot) { Copy-Item $pilot (Join-Path $pkg "runs\p13_mistakes_pilot\summary.json") }
     Copy-Item (Join-Path $repo "runs\p13_ladder\ladder.json") (Join-Path $pkg "runs\p13_ladder\ladder.json")
     $head = (& git -C $repo rev-parse --short HEAD)
     Set-Content -Path (Join-Path $pkg "FROZEN.txt") -Value "frozen $(Get-Date -Format s) from $head" -Encoding utf8
@@ -54,10 +68,13 @@ if (-not $where.StartsWith((Resolve-Path $pkg).Path)) {
     Write-Output "mahjong imports from $where, not from $pkg"
     exit 1
 }
-Write-Output "mahjong at $where; $threads workers; stage $Stage; $Hands hands a band"
+Write-Output "mahjong at $where; $threads workers; stage $Stage; $Hands hands a band; reference '$Reference'; bands '$Bands'"
 
 # The driver resolves --out against its own root (the frozen copy), so point it at the
 # checkout's run folder by absolute path.
 $log = Join-Path $outDir "mine_mistakes.log"
-& $python -u (Join-Path $pkg "experiments\mine_mistakes.py") $Stage --out $outDir --hands $Hands --count $Count 2>&1 | Tee-Object -FilePath $log -Append
+$extra = @()
+if ($Reference) { $extra += @("--reference", $Reference) }
+if ($Bands) { $extra += @("--bands", $Bands) }
+& $python -u (Join-Path $pkg "experiments\mine_mistakes.py") $Stage --out $outDir --hands $Hands --count $Count @extra 2>&1 | Tee-Object -FilePath $log -Append
 exit $LASTEXITCODE
