@@ -2,9 +2,9 @@
 
 ## Workers
 - Task 36d (slot 1, 2026-12-03, running): trainer memory + self-resume
-- Task 42 (slot 2, 2026-12-03, running): report from jobs 681/730 into mistakes.md §1
 
 ## Results
+- Task 42 (slot 2, 2026-12-03, waiting: orchestrator): jobs 681/730 labelled 11 bands × 150 hands (35.3 thread-h, all files valid); §1 tables and histograms written. The labels are mostly noise at `k3-n128-fast-full`: paired loss SE 4.4 points, every band's mean loss 5-7, the same best move on a repeat label 30-36 %. Pairing the rollouts (the orchestrator's fix) is already in effect, so it changes nothing. SE under 1 needs about 19 × the samples (about 680 thread-h) or a value-head leaf (a new reference): orchestrator to decide. No paid calls.
 - Task 36c (slot 1, 2026-12-03, done, ticked): the hour 76-96 out-of-memory: the batch is a steady 316-321 k decisions (about 1.4 GB on the GPU) and never grew; job 696 failed copying 0.17 GB while another process held the card, so no leak. `Trainer.update` now restores its state, frees the cache, waits and retries with minibatches streamed from computer memory (same gradients; test with one forced out-of-memory equals the unfailed update bit for bit); the frozen package had the old `Buffer.take` and now has the current file. Chain re-queued as gpu jobs 717/719/721/723/725/727 and cpu checks 718-728 even. No paid calls.
 - Task 42 (slot 1, 2026-12-03, waiting: queue job 681 `hk-42-mistakes`): labelling queued with Brian's reference `k3-n128-fast-full`, 150 hands a band, all 11 rungs but random (about 116 thread-h at 8 threads); package frozen with a fresh `_core`, driver tests pass on it (9). Report into `docs/study-results/mistakes.md` §1 and the tick follow when it ends. No paid calls.
 - Task 42 (slot 3, 2026-12-03, waiting: Brian's Task 39 answer): pipeline built and tested (reference as a parameter, 11 bands, uniform relabel, report with SVG histograms, sizing); nothing queued. Reference cost pinned: `k3-n128` 2.54 s a decision (150 hands a band, about 116 thread-h), `k2-n64` 0.85 s (300 a band, about 77 thread-h). No paid calls.
