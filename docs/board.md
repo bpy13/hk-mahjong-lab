@@ -1,6 +1,7 @@
 # Board
 
 ## Workers
+- slot 1: Task 39 (finishing: jobs 626-631 done; knee, report sections 2-4, inbox question), since 2026-12-03 13:30
 
 ## Results
 - Task 40g (slot 1, 2026-12-03, done, ticked): the draw-luck page defaults to the distilled value (rank-by, first hero number, rows order); policy second, oracle unchanged; saved choice respected. Checked in Chromium on 8039 (stopped); 8036 needs a restart. No paid calls.
