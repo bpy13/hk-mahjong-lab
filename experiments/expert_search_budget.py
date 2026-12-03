@@ -475,32 +475,74 @@ def phone_estimates() -> dict[str, Any]:
     return out
 
 
+def wall_scores(name: str, opp: str = "raw") -> np.ndarray:
+    """A setting's slot-0 points per wall over every played block against ``opp``, in wall
+    order (the same walls for every setting: block ``b`` is seed ``70,000 + b``)."""
+    folder = lineup_folder(name, opp)
+    blocks = sorted(folder.glob("block_*.json")) if folder.exists() else []
+    return np.concatenate([slot_scores(p) for p in blocks]) if blocks else np.array([])
+
+
+def paired_difference(a: str, b: str, opp: str = "raw") -> dict[str, Any] | None:
+    """``a`` minus ``b`` on their shared walls (same walls, same opponents): mean, 95 %
+    bootstrap range, standard error and wall-to-wall correlation; ``None`` without shared walls."""
+    x, y = wall_scores(a, opp), wall_scores(b, opp)
+    m = min(len(x), len(y))
+    if m < 2:
+        return None
+    d = x[:m] - y[:m]
+    return {
+        "walls": int(m),
+        "mean": float(d.mean()),
+        "ci95": bootstrap(d),
+        "se": float(d.std(ddof=1) / math.sqrt(m)),
+        "corr": float(np.corrcoef(x[:m], y[:m])[0, 1]),
+    }
+
+
 def knee(
     res: dict[str, Any], nat: dict[str, Any], phone: dict[str, Any], budget_ms: float | None
 ) -> dict[str, Any]:
-    """The rule of the plan: the cheapest (native median) setting within ``KNEE_MARGIN`` points
-    of the best gain or whose 95 % range overlaps the best's, among those whose phone 95th
-    percentile is within ``budget_ms`` (none: no time limit). The best gain is read among the
-    settings with the most hands (the confirmed ones), since a screen row picked for its high
-    mean regresses when it is played on (2026-12-02: the three finalists' 2,000-hand gains of
-    +2.50, +2.26 and +0.87 became +0.88, +1.34 and +0.82 at 10,000); and the overlap clause
-    counts only for settings with at least as many hands as the best, since a row's own width
-    from a short screen says nothing about its parity with a resolved one."""
+    """The rule of the plan, read on the confirmed rows: the cheapest (native median) setting
+    within ``budget_ms`` at the phone 95th percentile that is (1) itself above the raw network
+    (its 95 % range excludes 0: a setting the raw network cannot be told from is no knee, the
+    raw network at 2 ms being cheaper) and (2) within ``KNEE_MARGIN`` points of the best gain or
+    not resolvably below it (the paired difference best - setting on their shared walls has a
+    95 % range that reaches 0). With no time limit (``budget_ms`` None) the pick is the best
+    confirmed gain itself: the plan's analysis setting is "the best setting", not the cheapest
+    at parity. The best gain is read among the settings with the most hands (the confirmed ones),
+    since a screen row picked for its high mean regresses when played on (2026-12-02: the three
+    finalists' 2,000-hand gains of +2.50, +2.26 and +0.87 became +0.88, +1.34 and +0.82 at
+    10,000); a row with fewer hands than the best is never at parity by overlap alone
+    (2026-12-03: by marginal ranges `k3-n16` at +0.31 [-0.28, +0.89] "overlapped" the best's
+    [+0.59, +2.16], while the paired difference +1.03 [+0.06, +1.97] says it is below)."""
     names = [n for n in res if n in nat and n != "raw"]
     if not names:
         return {"setting": None}
     most = max(res[n]["hands"] for n in names)
-    best = max((n for n in names if res[n]["hands"] == most), key=lambda n: res[n]["gain"]["mean"])
+    confirmed = [n for n in names if res[n]["hands"] == most]
+    best = max(confirmed, key=lambda n: res[n]["gain"]["mean"])
     bg, bci = res[best]["gain"]["mean"], res[best]["gain"]["ci95"]
-    ok = []
+    ok, pairs = [], {}
     for n in names:
         g, ci = res[n]["gain"]["mean"], res[n]["gain"]["ci95"]
-        resolved = res[n]["hands"] >= res[best]["hands"]
-        within = g >= bg - KNEE_MARGIN or (resolved and ci[1] >= bci[0])
+        above_raw = ci[0] > 0
+        if n == best:
+            parity = True
+        elif n in confirmed:
+            pd = paired_difference(best, n)
+            pairs[n] = pd
+            parity = pd is not None and pd["ci95"][0] <= 0
+        else:
+            parity = False
+        within = g >= bg - KNEE_MARGIN or parity
         in_budget = budget_ms is None or (n in phone and phone[n]["p95"] <= budget_ms)
-        if within and in_budget:
+        if above_raw and within and in_budget:
             ok.append(n)
-    pick = min(ok, key=lambda n: nat[n]["median"]) if ok else None
+    if budget_ms is None:
+        pick: str | None = best
+    else:
+        pick = min(ok, key=lambda n: nat[n]["median"]) if ok else None
     return {
         "setting": pick,
         "best": best,
@@ -508,6 +550,7 @@ def knee(
         "best_ci95": bci,
         "budget_ms": budget_ms,
         "candidates": ok,
+        "paired_vs_best": pairs,
         "gain": res[pick]["gain"] if pick else None,
         "native_median_ms": nat[pick]["median"] if pick else None,
         "phone_median_ms": phone[pick]["median"] if pick and pick in phone else None,
