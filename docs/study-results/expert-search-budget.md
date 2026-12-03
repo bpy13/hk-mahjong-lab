@@ -101,3 +101,128 @@ Driver `experiments/expert_search_budget.py` (stages `timing`, `screen`, `finali
   points a hand of the best measured gain or whose 95 % range overlaps the best's. The analysis
   setting: the same rule with no time limit, and the best measured gain beside it. Gain per
   doubling of time: the step slopes along the frontier and the least-squares slope.
+
+## 2. Results (Task 39, slot 1, 2026-12-03; queue jobs 626-631, 177 thread-hours)
+
+Every setting in one seat against three raw networks (the hour-72 network's top move), gain in
+points a hand with its 95 % bootstrap range over walls; native one-thread ms a decision pinned to
+one performance core (median / 95th percentile, 300 decisions); Node 22 WebAssembly for the
+finalists; phone = 3 x Node where Node was timed, else native x the timed Node/native factor of
+the settings with the same leaf (full rollouts 1.16 x, a value leaf 3.09 x: the fast bots are
+cheap in WebAssembly, the network is not) x 3. The levels columns are 500 walls (2,000 hands)
+each; the raw network's own row against the levels is played the same way. Rows in order of cost.
+
+| Setting | Hands | Gain over raw network | native ms median / p95 | Node ms median / p95 | phone ms median / p95 (est.) | vs three `hard` | vs three old expert | thread-h |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| raw |  | (0) | 2 / 3 | 7 / 10 | 20 / 29 | +5.93 [+3.30, +8.35] | +2.20 [-1.26, +5.54] |  |
+| k3-n16-fast-full | 2,000 | +0.08 [-1.36, +1.54] | 38 / 72 |  | 133 / 249 |  |  | 1.0 |
+| k3-n32-fast-full | 2,000 | +0.08 [-1.40, +1.64] | 69 / 130 |  | 241 / 453 |  |  | 1.2 |
+| **k2-n64-fast-full** (finalist, knee) | 10,000 | **+0.82 [+0.20, +1.45]** | 84 / 150 | 109 / 182 | 326 / 546 | +5.46 [+2.87, +7.91] | +4.45 [+0.98, +7.82] | 7.5 |
+| k3-n64-fast-full | 2,000 | +0.86 [-0.81, +2.55] | 114 / 200 |  | 395 / 693 |  |  | 2.1 |
+| k5-n64-fast-full | 2,000 | +0.70 [-1.06, +2.44] | 156 / 316 |  | 543 / 1097 |  |  | 3.1 |
+| k8-n64-fast-full | 1,000 | -0.55 [-3.34, +2.18] | 220 / 497 |  | 764 / 1724 |  |  | 2.7 |
+| **k3-n128-fast-full** (finalist, analysis) | 10,000 | **+1.34 [+0.59, +2.16]** | 246 / 459 | 253 / 432 | 758 / 1297 | +7.30 [+4.89, +9.52] | +4.60 [+1.31, +8.03] | 21.1 |
+| k3-n64-fast-d16 | 2,000 | +1.10 [-0.44, +2.66] | 400 / 550 |  | 1546 / 2126 |  |  | 4.6 |
+| k3-n64-fast-d8 | 2,000 | +1.29 [-0.53, +3.00] | 414 / 522 |  | 1598 / 2016 |  |  | 4.8 |
+| k3-n64-fast-d4 (finalist) | 10,000 | +0.88 [+0.03, +1.77] | 458 / 561 | 1415 / 1686 | 4245 / 5058 | +5.14 [+2.96, +7.50] | +2.76 [-0.26, +5.76] | 26.5 |
+| k3-n256-fast-full | 1,000 | +0.02 [-2.43, +2.51] | 520 / 911 |  | 1806 / 3163 |  |  | 4.5 |
+| k3-n64-net-d4 | 1,000 | +1.36 [-0.84, +3.68] | 3688 / 4691 |  | 34201 / 43499 |  |  | 27.5 |
+
+![Gain over the raw network against native ms a decision](../img/expert-search-budget/curve.png)
+
+(`docs/img/expert-search-budget/curve.png`, also `curve.svg`; filled marks are the finalists,
+the diamond the knee, the dashed line the efficient frontier.)
+
+**What the table says.**
+
+- **Search gains, but little, and only with full rollouts.** The three finalists at 10,000 hands
+  all beat the raw network with ranges above zero: +0.82, +1.34 and +0.88 points a hand. For
+  scale, the raw network beats three `hard` by +5.9 and the old expert by +2.2, so the best
+  search adds about a fifth of the network's own margin over `hard`. **Regression to the
+  mean**: the same three read +0.87, +2.26 and +2.50 on their first 2,000 hands; a screen row
+  chosen for a high mean loses about half of it when played on, so the 2,000-hand rows
+  (`d8` +1.29, `d16` +1.10, `net-d4` +1.36) should be read as "about +1 or less", not as the
+  best settings.
+- **More determinizations help up to 128, then nothing.** Along `n` at `k 3`: 16 and 32 read
+  +0.08, 64 +0.86, 128 +1.34, 256 +0.02 (1,000 hands only, range ±2.5). More candidates hurt:
+  `k 5` +0.70, `k 8` -0.55 (the fourth and later candidates are rarely better than the
+  network's move, and each costs rollouts). Cutting the rollout at depth 4, 8 or 16 and reading
+  the value head is no better than playing the hand out (`d4` +0.88 at 10,000 hands against
+  `full` +0.86 at 2,000) and costs 4 x the time, 13 x on a phone (the value leaf calls the
+  network, 3 x slower in WebAssembly). The network rollout at depth 4 (`net-d4`) reads +1.36
+  but costs 15 x `k3-n128` and its range covers 0; it is not resolved and not affordable (34 s
+  a decision on a phone, 3.7 s native). **Task 38b's condition** (no play-out setting with a
+  95 % range above the raw network) is not met: three settings have ranges above zero, so by
+  its own line Task 38b is ticked with no PUCT search.
+- **Paired differences between finalists** (same walls, same opponents; the wall-to-wall
+  correlation between two settings' points is only 0.05-0.19, so pairing narrows little):
+  `k3-n128` - `k2-n64` +0.52 [-0.40, +1.44]; `k3-n128` - `d4` +0.46 [-0.71, +1.58];
+  `d4` - `k2-n64` +0.06 [-0.98, +1.10]. The step from `k2-n64` to `k3-n128` is 1.1 standard
+  errors: likely real but not resolved at 10,000 hands (resolving ±0.5 at this noise needs
+  about 40,000 hands a side).
+- **Against the app's levels** (500 walls): every finalist and the raw network beat three
+  `hard` by 5-7 points a hand and the old expert (`pimc:samples=96,candidates=4`) by 2-5. The
+  knee `k2-n64` beats the old expert by +4.45 [+0.98, +7.82] at a quarter of its time on this
+  measure (the old expert's bot move is 360 ms in the app's own Chromium timing, hk-games
+  `docs/bot-speed.md`; `k2-n64` is 109 ms in Node).
+- **Gain per doubling of time** along the frontier of the measured rows: 38 -> 84 ms
+  (`k3-n16` -> `k2-n64`) +0.64 a doubling; 84 -> 246 ms (`k2-n64` -> `k3-n128`) +0.34 a
+  doubling (+0.09 then +0.43 through `k3-n64`); 246 -> 3,688 ms (`k3-n128` -> `net-d4`) +0.005
+  a doubling. Least-squares slope over the frontier 0.16 points a doubling. **The curve bends
+  between 84 and 246 ms native: each doubling buys half the previous one, and past 250 ms
+  nothing measurable.**
+
+## 3. The knee: expert and analysis settings
+
+Rule (plan Task 39, as big2): among settings whose phone 95th percentile is at most 1,000 ms
+for a bot move, the cheapest whose gain is within 0.2 points a hand of the best measured gain
+or whose 95 % range overlaps the best's. Two readings were needed and are now in the driver
+(`experiments/expert_search_budget.py`, `knee`): the best gain is read among the settings with
+the most hands (the confirmed ones, since a screen row picked for its mean regresses: above), and
+the overlap clause counts only for settings with at least as many hands as the best (a 2,000-hand
+row's own width says nothing about parity with a resolved row). Before those two readings the
+driver named `k3-n16-fast-full` (+0.08) as the knee, because its ±1.5 range overlapped the
+`net-d4` screen row's ±2.3 range: a knee by lack of evidence, not by evidence.
+
+- **Expert (bot move, phone 95th percentile at most 1,000 ms): `k2-n64-fast-full`**
+  (`netsearch:path=runs/luckless48/final.mjnn,candidates=2,samples=64,rollout=fast,belief=models/belief-order.mjnn,weights=1`):
+  +0.82 [+0.20, +1.45] points a hand over the raw network at 10,000 hands; native 84 ms median,
+  150 ms p95; Node 109 / 182 ms; phone (3 x Node, assumed) 326 / 546 ms, within the 1,000 ms
+  budget with half to spare. Within budget: `k3-n16` (phone p95 249 ms) and `k3-n32` (453 ms)
+  are cheaper but read +0.08 at 2,000 hands, 0.74 below `k2-n64`'s lower bound's neighbourhood
+  (paired +0.79 ± 0.92 on their 500 shared walls: unresolved, but no sign of a gain);
+  `k3-n64-fast-full` (phone p95 693 ms) reads +0.86 at 2,000 hands for 1.35 x the time, no
+  better than `k2-n64`; `k3-n128` (phone p95 1,297 ms, median 758) is over budget at the 95th
+  percentile. **Queue job 680** (`hk-39-cheap-confirm`) takes `k3-n16` and `k3-n32` to 10,000
+  hands (about 9 thread-hours) so the cheaper rows are resolved before Brian is asked; the
+  verdict changes only if one of them confirms near +0.8.
+- **Analysis (hint, review, grade; no hard limit): `k3-n128-fast-full`**
+  (`...,candidates=3,samples=128,rollout=fast,...`): +1.34 [+0.59, +2.16], the best measured
+  gain; native 246 / 459 ms, Node 253 / 432 ms, phone about 0.76 s a decision (1.3 s at the
+  95th percentile). By the rule's letter the analysis setting is also `k2-n64` (its range
+  overlaps `k3-n128`'s and it is cheaper); the verdict takes `k3-n128` because there is no time
+  limit and it is the best point estimate at 10,000 hands, by +0.52 paired (1.1 standard
+  errors). If Task 42's labelling budget is tight, one setting (`k2-n64`) for expert and
+  analysis is defensible; the grade lines then come from the same reference the expert plays.
+  Cost for Task 42: about 0.25 thread-seconds a decision natively (`k3-n128`), 0.08 for
+  `k2-n64`; a hand has about 70 decisions with a choice over four seats.
+- **Not chosen**: value-leaf settings (`d4`, `d8`, `d16`): no gain over full rollouts, 4 x the
+  native time and 13 x on a phone; `k 5` and `k 8`: no gain, more time; `n 256`: +0.02 at
+  1,000 hands for twice `k3-n128`'s time; `net-d4`: unresolved, 15 x the time.
+
+## 4. Caveats
+
+- The phone column is an estimate: 3 x Node 22 on this PC for the finalists and the raw
+  network, the rest scaled from native by the timed factor of the same leaf. hk-games
+  `docs/bot-speed.md` has no phone row for mahjong (its Task P2); the app's own Chromium timing
+  of the old expert (360 ms a bot move) suggests the factor is not far off. A real phone's number
+  replaces the budget check when it exists; `k2-n64` would still fit at 2 x the assumed factor.
+- Gains are against three copies of the raw network. Against the app's levels the ordering
+  holds (`k3-n128` first, `k2-n64` and the raw network level with each other within ±2.4), but
+  the levels columns are 2,000 hands each and separate little.
+- The 95th percentiles were timed on a loaded PC (other workers' jobs); the medians are pinned
+  and robust, the tails carry the load.
+- The all-network twin is 0 on every wall by construction (deterministic raw network): the gain
+  is the setting's mean against three raw networks; the twin only matters against the levels.
+- Rows at 1,000-2,000 hands (±1.5 to ±2.5 points) order the knobs but do not resolve
+  differences below about 1.5 points a hand; see the regression of the finalists above.

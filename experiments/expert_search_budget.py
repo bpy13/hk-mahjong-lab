@@ -443,10 +443,19 @@ def phone_estimates() -> dict[str, Any]:
     native x the median Node/native factor of the timed ones (8 if none yet: Task 37's
     `hint_net` factor)."""
     nat, node = timing("native"), timing("node")
-    factors = [
-        node[n]["median"] / nat[n]["median"] for n in node if n in nat and nat[n]["median"] > 0
-    ]
-    f = float(np.median(factors)) if factors else 8.0
+    factors = {
+        n: node[n]["median"] / nat[n]["median"]
+        for n in node
+        if n in nat and nat[n]["median"] > 0 and n != "raw"
+    }
+    f_all = float(np.median(list(factors.values()))) if factors else 8.0
+    # The factor differs by leaf: full rollouts run the fast bots (cheap in WebAssembly, about
+    # 1.0-1.3 x native), a value leaf runs the network at every leaf (about 3 x, like the raw
+    # network's 3.7 x). Use the timed settings with the same leaf when there are any.
+    by_leaf: dict[str, float] = {}
+    for leaf in {BY_NAME[n]["leaf"] for n in factors}:
+        same = [factors[n] for n in factors if BY_NAME[n]["leaf"] == leaf]
+        by_leaf[str(leaf)] = float(np.median(same))
     out: dict[str, Any] = {}
     for n, t in nat.items():
         if n in node:
@@ -456,27 +465,38 @@ def phone_estimates() -> dict[str, Any]:
                 "from": "node",
             }
         else:
+            f = by_leaf.get(str(BY_NAME[n]["leaf"]), f_all) if n in BY_NAME else f_all
             out[n] = {
                 "median": PHONE_PER_NODE * f * t["median"],
                 "p95": PHONE_PER_NODE * f * t["p95"],
                 "from": f"native x {f:.2f}",
             }
-    out["_node_per_native"] = {"factor": f, "timed": len(factors)}
+    out["_node_per_native"] = {"factor": f_all, "timed": len(factors), "by_leaf": by_leaf}
     return out
 
 
 def knee(
     res: dict[str, Any], nat: dict[str, Any], phone: dict[str, Any], budget_ms: float | None
 ) -> dict[str, Any]:
+    """The rule of the plan: the cheapest (native median) setting within ``KNEE_MARGIN`` points
+    of the best gain or whose 95 % range overlaps the best's, among those whose phone 95th
+    percentile is within ``budget_ms`` (none: no time limit). The best gain is read among the
+    settings with the most hands (the confirmed ones), since a screen row picked for its high
+    mean regresses when it is played on (2026-12-02: the three finalists' 2,000-hand gains of
+    +2.50, +2.26 and +0.87 became +0.88, +1.34 and +0.82 at 10,000); and the overlap clause
+    counts only for settings with at least as many hands as the best, since a row's own width
+    from a short screen says nothing about its parity with a resolved one."""
     names = [n for n in res if n in nat and n != "raw"]
     if not names:
         return {"setting": None}
-    best = max(names, key=lambda n: res[n]["gain"]["mean"])
+    most = max(res[n]["hands"] for n in names)
+    best = max((n for n in names if res[n]["hands"] == most), key=lambda n: res[n]["gain"]["mean"])
     bg, bci = res[best]["gain"]["mean"], res[best]["gain"]["ci95"]
     ok = []
     for n in names:
         g, ci = res[n]["gain"]["mean"], res[n]["gain"]["ci95"]
-        within = g >= bg - KNEE_MARGIN or ci[1] >= bci[0]
+        resolved = res[n]["hands"] >= res[best]["hands"]
+        within = g >= bg - KNEE_MARGIN or (resolved and ci[1] >= bci[0])
         in_budget = budget_ms is None or (n in phone and phone[n]["p95"] <= budget_ms)
         if within and in_budget:
             ok.append(n)
