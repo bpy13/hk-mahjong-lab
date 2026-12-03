@@ -9,6 +9,14 @@
 #       -ScriptArgs "-Out runs\p13_mistakes -Bands all -Reference k3-n128-fast-full -Hands 200 -Stage label"
 #   then, from the checkout (cheap): python experiments\mine_mistakes.py report
 #       --out runs\p13_mistakes --bands all --reference k3-n128-fast-full --img-dir docs\img\mistakes
+# Task 42 relabel (Brian, 2026-12-03: the stronger bot decides, a stable reference gives the EVs):
+#   experiments\mine_mistakes_job.ps1 -Out runs\p13_mistakes_stable -Freeze
+#   jobq.ps1 add -Lane cpu -Threads 8 -Label hk-42-stable `
+#       -Script <checkout>\experiments\mine_mistakes_job.ps1 -Dir <checkout> `
+#       -ScriptArgs "-Out runs\p13_mistakes_stable -Bands all -Stage stable -Src runs\p13_mistakes -Stable k3-n64-fast-d4"
+#   (add -Net runs\p13_distill\value-distilled.mjnn for the distilled value head), then
+#   python experiments\mine_mistakes.py stable-report --out runs\p13_mistakes_stable --bands all
+#       --img-dir docs\img\mistakes
 # Runs from the frozen copy in <out>\pkg (python\mahjong with its built _core.pyd, the driver,
 # the ladder file, belief-order and the hour-72 network). Resumable: a hand already in
 # hands.jsonl is not replayed, so the same command continues where it stopped.
@@ -19,6 +27,9 @@ param(
     [string]$Stage = "all",
     [string]$Reference = "",
     [string]$Bands = "",
+    [string]$Src = "",
+    [string]$Stable = "",
+    [string]$Net = "",
     [switch]$Freeze
 )
 
@@ -42,6 +53,12 @@ if ($Freeze) {
     # Task 42's bands include the old expert with belief and the hour-24 network.
     Copy-Item (Join-Path $repo "models\belief.mjnn") (Join-Path $pkg "models\belief.mjnn")
     Copy-Item (Join-Path $repo "runs\luckless\final.mjnn") (Join-Path $pkg "runs\luckless\final.mjnn")
+    # Task 42's stable relabel may read the distilled value head (Task 40e).
+    $distilled = Join-Path $repo "runs\p13_distill\value-distilled.mjnn"
+    if (Test-Path $distilled) {
+        New-Item -ItemType Directory -Force -Path (Join-Path $pkg "runs\p13_distill") | Out-Null
+        Copy-Item $distilled (Join-Path $pkg "runs\p13_distill\value-distilled.mjnn")
+    }
     $pilot = Join-Path $repo "runs\p13_mistakes_pilot\summary.json"
     if (Test-Path $pilot) { Copy-Item $pilot (Join-Path $pkg "runs\p13_mistakes_pilot\summary.json") }
     Copy-Item (Join-Path $repo "runs\p13_ladder\ladder.json") (Join-Path $pkg "runs\p13_ladder\ladder.json")
@@ -76,5 +93,8 @@ $log = Join-Path $outDir "mine_mistakes.log"
 $extra = @()
 if ($Reference) { $extra += @("--reference", $Reference) }
 if ($Bands) { $extra += @("--bands", $Bands) }
+if ($Src) { $extra += @("--src", (Join-Path $repo $Src)) }
+if ($Stable) { $extra += @("--stable", $Stable) }
+if ($Net) { $extra += @("--net", $Net) }
 & $python -u (Join-Path $pkg "experiments\mine_mistakes.py") $Stage --out $outDir --hands $Hands --count $Count @extra 2>&1 | Tee-Object -FilePath $log -Append
 exit $LASTEXITCODE

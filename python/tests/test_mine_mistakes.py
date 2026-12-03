@@ -9,6 +9,7 @@ import struct
 import sys
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import numpy as np
 import pytest
@@ -238,3 +239,56 @@ def test_run_size_from_the_pilot() -> None:
     pilot = {"a": {"decisions_per_hand": 100.0, "forced_share": 0.0}}
     hours = mm.size_run(3.6, 10, pilot, (200,))
     assert hours["200"] == pytest.approx(3.6 * 100 * 1.1 * 200 * 10 / 3600)
+
+
+def test_stable_loss_is_signed_and_its_se_exact_where_it_can_be() -> None:
+    moves = [
+        {"action": 1, "ev": 2.0, "loss": 0.0, "loss_se": 0.0},
+        {"action": 2, "ev": 1.5, "loss": 0.5, "loss_se": 0.2},
+        {"action": 3, "ev": 0.5, "loss": 1.5, "loss_se": 0.3},
+    ]
+    assert mm.stable_loss(moves, 2, 2) == (0.0, 0.0, True)
+    assert mm.stable_loss(moves, 1, 3) == (1.5, 0.3, True)  # stronger's move = stable best
+    assert mm.stable_loss(moves, 3, 1) == (-1.5, 0.3, True)  # played = stable best: below 0
+    assert mm.stable_loss(moves, 2, 3) == (1.0, 0.5, False)  # neither: the sum bounds it
+
+
+def test_stable_relabel_replays_the_hands(tmp_path: Path) -> None:
+    """Brian, 2026-12-03: the stronger bot's move is the best move, the stable reference
+    gives every EV; the relabel replays hands.jsonl and every line validates."""
+    net = _tiny_net(tmp_path / "tiny.mjnn")
+    src, out = tmp_path / "strong", tmp_path / "stable"
+    src.mkdir()
+    cfg: dict[str, Any] = {
+        "net": str(net),
+        "belief": None,
+        "reference": mm.parse_setting("k3-n4-fast-full"),
+        "elo": {"easy": -461},
+        "bands": ["easy"],
+    }
+    hand, decisions = mm.play_hand("easy", "efficiency", None, 0, cfg)
+    (src / "hands.jsonl").write_text(json.dumps(hand) + "\n", encoding="utf-8")
+    (src / "decisions-easy.jsonl").write_text(
+        "".join(json.dumps(r) + "\n" for r in decisions), encoding="utf-8"
+    )
+    (src / "reference.json").write_text(json.dumps({"reference": "strong"}), encoding="utf-8")
+    cfg["stable"] = mm.parse_setting("k3-n4-fast-d2")
+    cfg["recheck_every"], cfg["uniform_every"] = 3, 3
+    mm.stage_stable(src, out, 1, cfg)
+    rows = mm.read_jsonl(out / "decisions-easy.jsonl")
+    assert [r["turn"] for r in rows] == [r["turn"] for r in decisions]
+    strong = {r["turn"]: r for r in decisions}
+    for r in rows:
+        assert mm.validate_stable(r) == [], r
+        assert r["decider"] == decisions[0]["reference"] and "depth=2" in r["reference"]
+        if not r["forced"]:
+            assert r["best"] == strong[r["turn"]]["moves"][0]["action"]
+            if r["best"] == r["played"]:
+                assert r["loss"] == 0.0
+    assert any("repeat" in r for r in rows) and any("uniform" in r for r in rows)
+    mm.stage_stable(src, out, 1, cfg)  # resumes: nothing new
+    assert len(mm.read_jsonl(out / "decisions-easy.jsonl")) == len(rows)
+    s = mm.summarize_stable(out, ["easy"])["easy"]
+    assert 0 <= s["negative_loss_share"] <= 1 and s["rechecked"] > 0
+    text = mm.stage_stable_report(out, ["easy"], cfg, tmp_path / "img")
+    assert "Stable best" in text and (tmp_path / "img" / "hist-easy.svg").exists()

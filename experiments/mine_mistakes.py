@@ -550,21 +550,24 @@ def report_table(summary: dict[str, Any], bands: list[str], cfg: dict[str, Any])
     return "\n".join(out) + "\n"
 
 
-def histogram_svg(losses: list[float], title: str, top: float = 16.0, width: float = 0.25) -> str:
+def histogram_svg(
+    losses: list[float], title: str, top: float = 16.0, width: float = 0.25, low: float = 0.0
+) -> str:
     """An SVG histogram: share of graded decisions by played-move loss (log share axis,
-    1e-4 to 1), today's lines dashed; losses above ``top`` piled into the last bin. Plain SVG,
+    1e-4 to 1), today's lines dashed; losses above ``top`` piled into the last bin, below
+    ``low`` into the first (a signed loss, Task 42's stable EV, can be below 0). Plain SVG,
     no plotting library (the env has none; Task 39 drew its curve the same way)."""
     import math
 
-    nb = int(top / width)
+    nb = int(round((top - low) / width))
     counts = [0] * nb
     for x in losses:
-        counts[min(nb - 1, max(0, int(x / width)))] += 1
+        counts[min(nb - 1, max(0, int((x - low) // width)))] += 1
     w, h, ml, mr, mt, mb = 640, 300, 56, 12, 28, 44
     pw, ph = w - ml - mr, h - mt - mb
 
     def sx(v: float) -> float:
-        return ml + pw * v / top
+        return ml + pw * (v - low) / (top - low)
 
     def sy(share: float) -> float:
         return mt + ph * (-math.log10(max(share, 1e-4))) / 4
@@ -580,7 +583,7 @@ def histogram_svg(losses: list[float], title: str, top: float = 16.0, width: flo
         parts.append(
             f'<text x="{ml - 6}" y="{y + 4:.1f}" font-size="11" text-anchor="end">{label}</text>'
         )
-    for t in range(0, int(top) + 1, 2):
+    for t in range(int(low), int(top) + 1, 2):
         parts.append(
             f'<text x="{sx(t):.1f}" y="{mt + ph + 16}" font-size="11" '
             f'text-anchor="middle">{t}</text>'
@@ -588,9 +591,9 @@ def histogram_svg(losses: list[float], title: str, top: float = 16.0, width: flo
     n = max(len(losses), 1)
     for i, c in enumerate(counts):
         if c:
-            y, bw = sy(c / n), pw * width / top - 1
+            y, bw = sy(c / n), pw * width / (top - low) - 1
             parts.append(
-                f'<rect x="{sx(i * width) + 0.5:.1f}" y="{y:.1f}" width="{bw:.1f}" '
+                f'<rect x="{sx(low + i * width) + 0.5:.1f}" y="{y:.1f}" width="{bw:.1f}" '
                 f'height="{mt + ph - y:.1f}" fill="#4a6fa5"/>'
             )
     for line in LINES:
@@ -686,9 +689,335 @@ def size_run(
     return {str(h): mean_seconds * scored * extra * h * n_bands / 3600 for h in hands}
 
 
+# -- Task 42 (Brian, 2026-12-03): the stronger bot decides, a stable reference gives the EVs --
+#
+# "the decision should still use the stronger bot, but the EV calculation should use the more
+# stable one". The stronger bot's move (``moves[0]`` of the first labelling, Task 39's
+# ``k3-n128-fast-full``) stays the best move; every EV and every loss comes from the stable
+# reference: a short `fast` rollout plus the network's value at the leaf (the pilot's d4). Loss =
+# stable EV of the stronger bot's move minus stable EV of the move played: it is below 0 when the
+# stable EV prefers the played move. The hands replay from ``hands.jsonl``; no new self-play.
+
+#: The stable reference: the pilot's value-leaf setting (Task 42a, 1.8 s a decision).
+STABLE = "k3-n64-fast-d4"
+
+
+def stable_loss(moves: list[dict[str, Any]], best: int, played: int) -> tuple[float, float, bool]:
+    """Signed loss of ``played`` against ``best`` in the stable EVs of ``moves`` (one
+    :func:`moves_of` list, ``loss`` measured to the stable best), its standard error and
+    whether that error is exact. The paired error is exact when either move is the stable
+    best (``loss_se`` of the other); else the sum of the two ``loss_se`` (an upper bound:
+    the spread of a difference is at most the sum of the spreads)."""
+    by = {m["action"]: m for m in moves}
+    loss = round(by[best]["ev"] - by[played]["ev"], 4)
+    if best == played:
+        return 0.0, 0.0, True
+    top = moves[0]["action"]
+    if top == best:
+        return loss, by[played]["loss_se"], True
+    if top == played:
+        return loss, by[best]["loss_se"], True
+    return loss, round(by[best]["loss_se"] + by[played]["loss_se"], 4), False
+
+
+def stable_record(
+    strong: dict[str, Any],
+    state: Any,
+    spec: str,
+    uspec: str,
+    temperature: float | None,
+    recheck_every: int = RECHECK_EVERY,
+    uniform_every: int = UNIFORM_EVERY,
+) -> dict[str, Any]:
+    """One decision relabelled: ``strong`` is its line from the stronger labelling, ``state``
+    the position before the move."""
+    keep = (
+        "game",
+        "deal_id",
+        "band",
+        "rung_elo",
+        "seat",
+        "turn",
+        "phase",
+        "wall_left",
+        "position",
+        "played",
+        "legal_count",
+        "forced",
+    )
+    rec = {k: strong[k] for k in keep}
+    rec["reference"] = spec
+    rec["decider"] = strong["reference"]
+    if strong["forced"]:
+        return rec
+    played, best, turn = strong["played"], strong["moves"][0]["action"], strong["turn"]
+    seed = strong["deal_id"] * 1000 + turn
+    lab = label(state, played, seed, spec, temperature)
+    loss, se, exact = stable_loss(lab["moves"], best, played)
+    rec.update(
+        best=best,
+        moves=lab["moves"],
+        flat=lab["flat"],
+        loss=loss,
+        loss_se=se,
+        loss_se_exact=exact,
+        stable_best=lab["moves"][0]["action"],
+        stable_loss=lab["loss"],
+        seed=seed,
+        seconds=lab["seconds"],
+    )
+    if turn % recheck_every == 0:
+        again = label(state, played, seed + 500, spec, temperature)
+        rec["repeat"] = {
+            "best": again["moves"][0]["action"],
+            "loss": stable_loss(again["moves"], best, played)[0],
+        }
+    if turn % uniform_every == UNIFORM_OFFSET % uniform_every:
+        flat = label(state, played, seed, uspec, temperature)
+        rec["uniform"] = {
+            "best": flat["moves"][0]["action"],
+            "loss": stable_loss(flat["moves"], best, played)[0],
+        }
+    return rec
+
+
+def relabel_hand(
+    hand: dict[str, Any], strong: list[dict[str, Any]], cfg: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Every decision of one hand of ``hands.jsonl`` relabelled with the stable reference."""
+    from mahjong._core import HkState
+
+    ref = cfg["stable"]
+    spec = reference_spec(cfg["net"], cfg["belief"], ref)
+    uspec = reference_spec(cfg["net"], None, ref)
+    temperature = cfg["specs"][hand["band"]]["temperature"] if "specs" in cfg else None
+    by_turn = {r["turn"]: r for r in strong}
+    state = HkState(hand["seed"])
+    out = []
+    for turn, action in enumerate(hand["actions"]):
+        r = by_turn[turn]
+        if r["played"] != action or len(state.legal_actions()) != r["legal_count"]:
+            raise ValueError(f"{hand['game']} turn {turn}: the replay does not match")
+        out.append(
+            stable_record(
+                r,
+                state,
+                spec,
+                uspec,
+                temperature,
+                cfg.get("recheck_every", RECHECK_EVERY),
+                cfg.get("uniform_every", UNIFORM_EVERY),
+            )
+        )
+        state.apply(action)
+    return out
+
+
+def _relabel_worker(args: tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]) -> Any:
+    hand, strong, cfg = args
+    return hand, relabel_hand(hand, strong, cfg)
+
+
+def stage_stable(
+    src: Path, out: Path, threads: int, cfg: dict[str, Any], limit: int | None = None
+) -> None:
+    """Relabel ``src``'s hands (every band in ``cfg``) into ``out``; resumable by hand."""
+    out.mkdir(parents=True, exist_ok=True)
+    meta = out / "reference.json"
+    want = {
+        "reference": reference_spec(cfg["net"], cfg["belief"], cfg["stable"]),
+        "decider": json.loads((src / "reference.json").read_text(encoding="utf-8"))["reference"],
+    }
+    if meta.exists() and json.loads(meta.read_text(encoding="utf-8")) != want:
+        sys.exit(f"{out} was relabelled with another reference ({meta}); use a new --out")
+    meta.write_text(json.dumps(want), encoding="utf-8")
+    done = {h["game"] for h in read_jsonl(out / "hands.jsonl")}
+    hands = [h for h in read_jsonl(src / "hands.jsonl") if h["band"] in cfg["bands"]]
+    if limit is not None:
+        hands = [h for h in hands if int(h["game"].rsplit("-", 1)[1]) < limit]
+    todo = [h for h in hands if h["game"] not in done]
+    jobs = []
+    for b in cfg["bands"]:
+        want_games = {h["game"] for h in todo if h["band"] == b}
+        if not want_games:
+            continue
+        by_game: dict[str, list[dict[str, Any]]] = {}
+        for r in read_jsonl(src / f"decisions-{b}.jsonl"):
+            if r["game"] in want_games:
+                by_game.setdefault(r["game"], []).append(r)
+        jobs += [(h, by_game[h["game"]], cfg) for h in todo if h["band"] == b]
+    log(f"stable: {len(jobs)} hands to relabel ({threads} workers); reference {want['reference']}")
+    t0 = time.perf_counter()
+    with (
+        ProcessPoolExecutor(max(threads, 1)) as pool,
+        (out / "hands.jsonl").open("a", encoding="utf-8") as hf,
+    ):
+        # One worker runs in this process (the tests load the driver by path, so a pool
+        # process could not import it).
+        results = pool.map(_relabel_worker, jobs) if threads > 1 else map(_relabel_worker, jobs)
+        for n, (hand, recs) in enumerate(results, 1):
+            with (out / f"decisions-{hand['band']}.jsonl").open("a", encoding="utf-8") as f:
+                for r in recs:
+                    f.write(json.dumps(r) + "\n")
+            hf.write(json.dumps({"game": hand["game"], "band": hand["band"]}) + "\n")
+            hf.flush()
+            if n % 10 == 0 or n == len(jobs):
+                log(f"  {n}/{len(jobs)} hands, {time.perf_counter() - t0:.0f} s")
+    log(f"stable done in {time.perf_counter() - t0:.0f} s")
+
+
+def validate_stable(r: dict[str, Any]) -> list[str]:
+    """Problems with one relabelled decision line (empty when valid)."""
+    if not r.get("forced") and "stable_loss" in r:
+        errors = validate_decision({**r, "loss": r["stable_loss"]})
+    else:
+        errors = validate_decision(r)
+    if errors or r["forced"]:
+        return errors + ([] if "decider" in r else ["missing decider"])
+    for k in ("best", "stable_best", "stable_loss", "loss_se_exact", "decider"):
+        if k not in r:
+            errors.append(f"missing {k}")
+    if errors:
+        return errors
+    by = {m["action"]: m for m in r["moves"]}
+    if r["best"] not in by:
+        errors.append("the stronger bot's move must be among the scored moves")
+    elif abs(r["loss"] - (by[r["best"]]["ev"] - by[r["played"]]["ev"])) > 1e-3:
+        errors.append("loss must be the stable EV of the best move minus that of the played one")
+    if r["stable_best"] != r["moves"][0]["action"]:
+        errors.append("stable_best must be the stable EV's best move")
+    if r["loss_se"] < 0:
+        errors.append("negative loss_se")
+    return errors
+
+
+def summarize_stable(out: Path, bands: list[str]) -> dict[str, Any]:
+    """:func:`summarize`'s keys for the relabelled files (loss signed; quantiles and line
+    shares over graded decisions, a loss below 0 counted as 0 for the word), plus: share with
+    loss below 0, share where the stable EV's best differs from the stronger bot's move, the
+    median paired SE (and the share of exact SEs), and how often a new seed gives the same
+    stable best."""
+    res: dict[str, Any] = {}
+    for b in bands:
+        rows = read_jsonl(out / f"decisions-{b}.jsonl")
+        if not rows:
+            continue
+        scored = [r for r in rows if not r["forced"]]
+        graded = [r for r in scored if not r["flat"]]
+        ls = sorted(r["loss"] for r in graded)
+        ses = sorted(r["loss_se"] for r in graded if r["best"] != r["played"])
+
+        def q(p: float, xs: list[float] = ls) -> float | None:
+            return xs[min(len(xs) - 1, int(p * len(xs)))] if xs else None
+
+        rep = [r for r in scored if "repeat" in r]
+        uni = [r for r in scored if "uniform" in r]
+        n = max(len(scored), 1)
+        g = max(len(graded), 1)
+        secs = sum(r["seconds"] for r in scored)
+
+        def same_word(rs: list[dict[str, Any]], key: str) -> float | None:
+            if not rs:
+                return None
+            return sum(word(max(r[key]["loss"], 0)) == word(max(r["loss"], 0)) for r in rs) / len(
+                rs
+            )
+
+        res[b] = {
+            "hands": len({r["game"] for r in rows}),
+            "decisions": len(rows),
+            "decisions_per_hand": len(rows) / len({r["game"] for r in rows}),
+            "forced_share": 1 - len(scored) / len(rows),
+            "flat_share": sum(bool(r["flat"]) for r in scored) / n,
+            "label_seconds_per_decision": secs / n,
+            "label_thread_hours": secs / 3600,
+            "graded": len(ls),
+            "played_loss_mean": sum(ls) / len(ls) if ls else None,
+            "played_loss_quantiles": {str(p): q(p / 100) for p in QUANTILES},
+            "share_above_lines": [sum(1 for x in ls if x > line) / g for line in LINES],
+            "negative_loss_share": sum(1 for x in ls if x < 0) / g,
+            "played_is_best_share": sum(r["played"] == r["best"] for r in graded) / g,
+            "stable_best_differs_share": sum(r["stable_best"] != r["best"] for r in scored) / n,
+            "loss_se_median": q(0.5, ses),
+            "loss_se_p90": q(0.9, ses),
+            "loss_se_exact_share": (
+                sum(r["loss_se_exact"] for r in graded if r["best"] != r["played"]) / len(ses)
+                if ses
+                else None
+            ),
+            "rechecked": len(rep),
+            "same_best_share": (
+                sum(r["repeat"]["best"] == r["stable_best"] for r in rep) / len(rep)
+                if rep
+                else None
+            ),
+            "same_word_share": same_word(rep, "repeat"),
+            "uniform_checked": len(uni),
+            "uniform_same_best_share": (
+                sum(r["uniform"]["best"] == r["stable_best"] for r in uni) / len(uni)
+                if uni
+                else None
+            ),
+            "uniform_same_word_share": same_word(uni, "uniform"),
+        }
+    (out / "summary.json").write_text(json.dumps(res, indent=1), encoding="utf-8")
+    return res
+
+
+def stable_table(summary: dict[str, Any], bands: list[str]) -> str:
+    """The extra §1 table of the relabelling: noise and how the two references disagree."""
+    out = [
+        "| Band | Loss < 0 | Played = stronger's move | Stable best ≠ stronger's move | "
+        "Paired SE median (p90) | SE exact | New seed: same stable best (n) |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for b in bands:
+        if b not in summary:
+            continue
+        s = summary[b]
+        out.append(
+            f"| {b} | {_pct(s['negative_loss_share'])} | {_pct(s['played_is_best_share'])} | "
+            f"{_pct(s['stable_best_differs_share'])} | {_num(s['loss_se_median'])} "
+            f"({_num(s['loss_se_p90'])}) | {_pct(s['loss_se_exact_share'])} | "
+            f"{_pct(s['same_best_share'])} ({s['rechecked']}) |"
+        )
+    return "\n".join(out) + "\n"
+
+
+def stage_stable_report(out: Path, bands: list[str], cfg: dict[str, Any], img_dir: Path) -> str:
+    summary = summarize_stable(out, bands)
+    text = report_table(summary, bands, cfg) + "\n" + stable_table(summary, bands)
+    img_dir.mkdir(parents=True, exist_ok=True)
+    for b in bands:
+        rows = read_jsonl(out / f"decisions-{b}.jsonl")
+        ls = [r["loss"] for r in rows if not r["forced"] and not r["flat"]]
+        if not ls:
+            continue
+        path = img_dir / f"hist-{b}.svg"
+        path.write_text(
+            histogram_svg(ls, f"{b}: {len(ls):,} graded decisions (stable EV)", low=-4.0),
+            encoding="utf-8",
+        )
+        text += f"\n![{path.stem}]({path.as_posix()})"
+    (out / "report.md").write_text(text + "\n", encoding="utf-8")
+    return text
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
-    p.add_argument("stage", choices=["label", "summary", "puzzles", "all", "report", "estimate"])
+    p.add_argument(
+        "stage",
+        choices=[
+            "label",
+            "summary",
+            "puzzles",
+            "all",
+            "report",
+            "estimate",
+            "stable",
+            "stable-report",
+        ],
+    )
     p.add_argument("--out", default="runs/p13_mistakes_pilot")
     p.add_argument("--hands", type=int, default=50)
     p.add_argument("--count", type=int, default=40)
@@ -698,11 +1027,30 @@ def main() -> None:
     p.add_argument("--bands", help="pilot (default), all (every rung but random) or a,b,c")
     p.add_argument("--img-dir", help="where report puts the histograms (default <out>/img)")
     p.add_argument("--positions", type=int, default=40, help="estimate: positions to time")
+    p.add_argument("--src", default="runs/p13_mistakes", help="stable: the stronger labelling")
+    p.add_argument("--stable", default=STABLE, help="stable: the EV reference's setting name")
+    p.add_argument("--net", help="network path (default the hour-72 network)")
+    p.add_argument("--limit", type=int, help="stable: only hands numbered below this a band")
+    p.add_argument("--recheck-every", type=int, default=RECHECK_EVERY)
+    p.add_argument("--uniform-every", type=int, default=UNIFORM_EVERY)
     args = p.parse_args()
     out = ROOT / args.out
     threads = int(os.environ.get("HKQ_THREADS", "8"))
     cfg = config(args)
     bands = cfg["bands"]
+    if args.net:
+        cfg["net"] = args.net
+    if args.stage in ("stable", "stable-report"):
+        cfg["stable"] = parse_setting(args.stable)
+        cfg["recheck_every"], cfg["uniform_every"] = args.recheck_every, args.uniform_every
+    if args.stage == "stable":
+        src = ROOT / args.src
+        stage_stable(src if src.is_absolute() else ROOT / src, out, threads, cfg, args.limit)
+        return
+    if args.stage == "stable-report":
+        img = Path(args.img_dir) if args.img_dir else out / "img"
+        print(stage_stable_report(out, bands, cfg, img if img.is_absolute() else ROOT / img))
+        return
     if args.stage == "estimate":
         t = time_reference(cfg, args.positions, bands)
         pilot = json.loads(
