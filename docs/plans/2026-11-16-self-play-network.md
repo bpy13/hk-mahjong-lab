@@ -808,7 +808,7 @@ Rules for this phase:
   - Done when: the test passes; §0 has counts, decisions a hand, cost a decision and the forced and flat shares; at least 40 candidates, 8 a band.
   - Notes: about 5-15 CPU-h (measured here; big2's pilot came in at 5 × its estimate).
 
-- [ ] **Task 42: mistakes and their EV distributions per band** (opus) `[parallel-ok]` needs: Task 42a, Task 39
+- [ ] **Task 42: mistakes and their EV distributions per band** (opus) `[parallel-ok]` needs: Task 42a, Task 39 (waiting: Brian's answer to the Task 39 inbox question)
   - Why: Brian, 2026-11-27 (big2): "find out the mistakes and their EV distributions, to re-adjust what moves should qualify as good or inaccurate or bad or etc."
   - What: carries over: same-rung tables per band (every rung but `random`), every decision of every seat labelled against the reference, per band the loss distribution over non-trivial decisions (mean, median, 75/90/97/99th percentiles, share above each line), forced and flat shares; 5 % relabelled on a new seed (same-word share). Differs: the reference is Task 39's analysis setting (from the seat's own view: belief from the history, never the true hands), and 5 % are relabelled with uniform determinizations (no belief) to report how often the word changes (big2's `rules` check); decisions include claims (`pass`, `pung`, `kong`, `chow`, `win`) and self-draw or pass; hands at 200 a band unless the pilot's cost allows 300.
   - Files: `experiments/mine_mistakes.py`, `experiments/mine_mistakes_job.ps1`, `runs/p13_mistakes/decisions-<band>.jsonl`, `docs/study-results/mistakes.md` §1 (table and a histogram a band).
@@ -863,4 +863,3 @@ Tasks E2-E5, E13, E14): pin the lab commit of Task 46 and rebuild the wasm; `sha
 mahjong from Tasks 41 and 43; `shared/puzzle-lines.json` mahjong and `performance.json` from
 Task 43; import `drills/mahjong-puzzles-v2.json` (Task 44) with the old pool's re-answered rows
 updated and dropped rows retired; the hand puzzles (Task 45) through the deal-puzzle tables.
- (taken: slot 1, 2026-12-03 14:34)
