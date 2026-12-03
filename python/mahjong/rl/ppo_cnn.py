@@ -298,6 +298,11 @@ class PpoCnnConfig:
     #: Plan 2026-11-16 Task 29: subtract the oracle critic from the reward. None = as
     #: before (no critic in paired mode, the critic in unpaired mode).
     oracle_baseline: bool | None = None
+    #: Task 36d: keep the whole batch on the GPU during an update (``--gpu-resident``). Off:
+    #: the batch stays in host memory and each minibatch is copied over, because on Windows
+    #: a GPU allocation counts against the PC's commit limit as well (a 4,096-hand batch
+    #: held 6 GB of it, and a run died when the commit limit ran out).
+    gpu_resident: bool = False
     #: Task 29's third way: the critic's change between a decision and the learner's
     #: next one (needs the critic).
     per_decision: bool = False
@@ -347,6 +352,44 @@ def advantages(d: dict[str, np.ndarray], cfg: PpoCnnConfig) -> tuple[np.ndarray,
     if cfg.per_decision:
         return next_values(d["uid"], critic, reward) - critic, critic
     return reward - critic, critic
+
+
+def private_gb(peak: bool = False) -> float:
+    """This process's private (committed) memory in GiB (``peak``: the highest it has been):
+    what the Windows commit limit counts (Task 36d); 0.0 where it cannot be read."""
+    if sys.platform != "win32":
+        return 0.0
+    import ctypes
+    from ctypes import wintypes
+
+    class Counters(ctypes.Structure):
+        _fields_ = [
+            ("cb", wintypes.DWORD),
+            ("PageFaultCount", wintypes.DWORD),
+            ("PeakWorkingSetSize", ctypes.c_size_t),
+            ("WorkingSetSize", ctypes.c_size_t),
+            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+            ("PagefileUsage", ctypes.c_size_t),
+            ("PeakPagefileUsage", ctypes.c_size_t),
+            ("PrivateUsage", ctypes.c_size_t),
+        ]
+
+    c = Counters()
+    c.cb = ctypes.sizeof(c)
+    k32 = ctypes.WinDLL("kernel32")
+    k32.GetCurrentProcess.restype = wintypes.HANDLE
+    psapi = ctypes.WinDLL("psapi")
+    psapi.GetProcessMemoryInfo.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(Counters),
+        wintypes.DWORD,
+    ]
+    if not psapi.GetProcessMemoryInfo(k32.GetCurrentProcess(), ctypes.byref(c), c.cb):
+        return 0.0
+    return float((c.PeakPagefileUsage if peak else c.PrivateUsage) / 2**30)
 
 
 @dataclass
@@ -421,19 +464,34 @@ class Buffer:
         """All rows of finished hands with rewards attached; the rest stay."""
         if not self.chunks:
             return None
-        # One key at a time, freeing each key's chunks as it is split, so the batch is
-        # never held twice (a full second copy once killed a 48 h run out of memory).
+        # The two outputs are allocated whole and filled one chunk at a time, each chunk
+        # freed as it is copied, so the batch is never held twice (a full second copy once
+        # killed a 48 h run out of memory; Task 36d: joining pieces still peaked 3 GB high).
         chunks, self.chunks = self.chunks, []
-        done = np.array([u in self.outcomes for c in chunks for u in c["uid"].tolist()], dtype=bool)
+        masks = [
+            np.fromiter((u in self.outcomes for u in c["uid"].tolist()), bool, len(c["uid"]))
+            for c in chunks
+        ]
+        n_done = sum(int(m.sum()) for m in masks)
+        n_rest = sum(len(m) for m in masks) - n_done
         d: dict[str, np.ndarray] = {}
         rest: dict[str, np.ndarray] = {}
-        for k in list(chunks[0]):
-            full = np.concatenate([c.pop(k) for c in chunks])
-            d[k] = full[done]
-            rest[k] = full[~done]
-            del full
+        for k, col in chunks[0].items():
+            d[k] = np.empty((n_done, *col.shape[1:]), col.dtype)
+            rest[k] = np.empty((n_rest, *col.shape[1:]), col.dtype)
+        i = j = 0
+        for idx in range(len(chunks)):
+            c, m = chunks[idx], masks[idx]
+            chunks[idx] = {}
+            nd = int(m.sum())
+            for k, col in c.items():
+                d[k][i : i + nd] = col[m]
+                rest[k][j : j + len(m) - nd] = col[~m]
+            i += nd
+            j += len(m) - nd
+            del c
         del chunks
-        self.chunks = [rest] if len(rest["uid"]) else []
+        self.chunks = [rest] if n_rest else []
         if not len(d["uid"]):
             return None
         outs = [self.outcomes[u] for u in d["uid"].tolist()]
@@ -776,9 +834,7 @@ class Trainer:
                     self.net, f[lrn], o[lrn], m[lrn], greedy=False
                 )
             if base.any():
-                actions[base], _, _, _ = self._act(
-                    self.teacher, f[base], o[base], m[base], True
-                )
+                actions[base], _, _, _ = self._act(self.teacher, f[base], o[base], m[base], True)
             actions, forced = force_wins(actions, m)
             keep = (roles == ROLE_LEARNER) & ~forced & (m.sum(1) > 1)
             buf.add(
@@ -870,10 +926,16 @@ class Trainer:
             copy.deepcopy(self.opt.state_dict()),
             copy.deepcopy(self.rng.bit_generator.state),
         )
-        streaming = False
+        streaming = not self.cfg.gpu_resident
         for attempt in range(OOM_RETRIES + 1):
             try:
-                return self._update_once(d, streaming)
+                try:
+                    return self._update_once(d, streaming)
+                finally:
+                    # The caching allocator keeps its blocks, and each counts as committed
+                    # memory on Windows: give them back after every update (Task 36d).
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
             except (torch.cuda.OutOfMemoryError, RuntimeError) as err:
                 if not is_out_of_memory(err) or attempt == OOM_RETRIES:
                     raise
@@ -911,7 +973,9 @@ class Trainer:
             x = torch.from_numpy(np.ascontiguousarray(a)).to(store)
             return x if dtype is None else x.to(dtype)
 
-        feats, oracle = t(d["feats"], torch.float32), t(d["oracle"], torch.float32)
+        # Stored as float16 (as collected) and widened per minibatch: the same values, half
+        # the memory, and no float32 copy of the batch.
+        feats, oracle = t(d["feats"]), t(d["oracle"])
         masks, actions = t(d["masks"]), t(d["actions"], torch.int64)
         old_logp, adv_t = t(d["logp"]), t(adv)
         returns, target = t(d["returns"]), t(d["target"].astype(np.int64))
@@ -925,7 +989,8 @@ class Trainer:
             perm = torch.from_numpy(self.rng.permutation(n)).to(store)
             for i in range(0, n, cfg.batch):
                 idx = perm[i : i + cfg.batch]
-                x, orc, mask = feats[idx].to(dev), oracle[idx].to(dev), masks[idx].to(dev)
+                x, orc = feats[idx].to(dev).float(), oracle[idx].to(dev).float()
+                mask = masks[idx].to(dev)
                 pi, tg, v, vp = self.net.forward_all(x, orc)
                 logits = masked(pi, mask)
                 logp_all = F.log_softmax(logits, 1)
@@ -992,6 +1057,7 @@ class Trainer:
         out["advantage_std"] = float(reward.std())  # the reward's spread, as logged before
         out["reward_std"] = float(reward.std())
         out["adv_std"] = float(raw_adv.std())
+        del feats, oracle, masks, actions, old_logp, adv_t, returns, target, reward_t
         var = float(reward.var())
         out["critic_r2"] = 1.0 - float((reward - critic).var()) / var if var > 0 else 0.0
         return out
@@ -1188,8 +1254,12 @@ class Trainer:
             t0 = time.time()
             batch, info = self.collect()
             t1 = time.time()
+            mem_collect, mem_collect_peak = private_gb(), private_gb(True)
             losses = self.update(batch)
             t2 = time.time()
+            del batch
+            gc.collect()
+            mem_after = private_gb()
             if self.anchor > 0:
                 self.stats.update_anchor(min_faan)
             self.hour.add_update(losses["entropy"], losses["distance"])
@@ -1206,6 +1276,13 @@ class Trainer:
                 "min_faan": self.min_faan,
                 "collect_s": round(t1 - t0, 2),
                 "update_s": round(t2 - t1, 2),
+                # Private GiB: batch collected, peak by then, after the update, peak.
+                "private_gb": [
+                    round(mem_collect, 2),
+                    round(mem_collect_peak, 2),
+                    round(mem_after, 2),
+                    round(private_gb(True), 2),
+                ],
                 **{k: (round(v, 5) if isinstance(v, float) else v) for k, v in info.items()},
                 **{k: round(v, 5) for k, v in losses.items()},
                 "learner_shares": self.stats.shares(self.stats.student),
@@ -1356,6 +1433,12 @@ def main(argv: list[str] | None = None) -> None:
         help="advantage = critic at the next own decision (reward after the last) minus now",
     )
     ap.add_argument(
+        "--gpu-resident",
+        action="store_true",
+        help="keep the whole batch on the GPU during an update (default: minibatches are "
+        "copied from host memory; on Windows GPU memory also counts as committed memory)",
+    )
+    ap.add_argument(
         "--keep-hourly",
         action="store_true",
         help="save the network at every hourly row (hour-<n>.pt and .mjnn)",
@@ -1404,6 +1487,7 @@ def main(argv: list[str] | None = None) -> None:
         eval_minutes=args.eval_minutes,
         eval_walls=args.eval_walls,
         resume=args.resume,
+        gpu_resident=args.gpu_resident,
         max_iterations=args.max_iterations,
         torch_threads=args.torch_threads,
         opponents=args.opponents,

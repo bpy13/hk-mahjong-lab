@@ -240,6 +240,10 @@ $fresh = -not (Test-Path (Join-Path $out 'state.json'))
 if ($fresh -and -not (Test-Path $Init)) { Write-Output "missing $Init (Task 4b's imitation network)"; exit 1 }
 # -Init is ignored when resuming (the run continues from state.json); -Setting must be the same.
 
-& $python -u -m mahjong.rl.ppo_cnn --init $Init --out $out --resume @common @a 2>&1 |
-    ForEach-Object { "$_" } | Out-File -Append -Encoding utf8 $log
+# Task 36d: a step whose process dies before its hour target restarts itself from the newest
+# checkpoint (2 minutes later, up to 5 times, at most twice at the same checkpoint), each restart
+# a "retry_step:" line in the log. HKQ_RETRY_WAIT overrides the wait (seconds; tests).
+$wait = if ($env:HKQ_RETRY_WAIT) { [int]$env:HKQ_RETRY_WAIT } else { 120 }
+& (Join-Path $PSScriptRoot 'retry_step.ps1') -Exe $python -Log $log -State (Join-Path $out 'state.json') -Wait $wait `
+    -ArgList (@('-u', '-m', 'mahjong.rl.ppo_cnn', '--init', $Init, '--out', $out, '--resume') + $common + $a)
 exit $LASTEXITCODE
