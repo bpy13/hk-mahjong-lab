@@ -863,4 +863,4 @@ Tasks E2-E5, E13, E14): pin the lab commit of Task 46 and rebuild the wasm; `sha
 mahjong from Tasks 41 and 43; `shared/puzzle-lines.json` mahjong and `performance.json` from
 Task 43; import `drills/mahjong-puzzles-v2.json` (Task 44) with the old pool's re-answered rows
 updated and dropped rows retired; the hand puzzles (Task 45) through the deal-puzzle tables.
-
+ (taken: slot 1, 2026-12-03 14:34)
