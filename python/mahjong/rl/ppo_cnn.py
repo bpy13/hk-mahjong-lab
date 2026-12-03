@@ -107,6 +107,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import gc
 import json
 import math
 import os
@@ -209,6 +210,16 @@ def set_priority(name: str) -> bool:
     k32.GetCurrentProcess.restype = ctypes.c_void_p
     k32.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
     return bool(k32.SetPriorityClass(k32.GetCurrentProcess(), PRIORITY_CLASSES[name]))
+
+
+OOM_RETRIES = 4  # retries of an update after a CUDA out-of-memory error (Task 36c)
+OOM_WAIT = 30.0  # seconds before the first retry; the n-th waits n times as long
+
+
+def is_out_of_memory(err: BaseException) -> bool:
+    """Whether ``err`` is a CUDA out-of-memory error (newer torch raises a plain
+    ``AcceleratorError`` carrying the message, as in job 696)."""
+    return isinstance(err, torch.cuda.OutOfMemoryError) or "out of memory" in str(err).lower()
 
 
 def squash(x: npt.ArrayLike) -> npt.NDArray[np.float32]:
@@ -845,7 +856,49 @@ class Trainer:
     # --- Learning ---------------------------------------------------------------
 
     def update(self, d: dict[str, np.ndarray]) -> dict[str, float]:
+        """One PPO update that survives a transient CUDA out-of-memory (Task 36c).
+
+        The batch normally sits on the GPU whole (about 1.5 GB at 320,000 decisions). On
+        an out-of-memory error the network, optimiser and shuffling state are put back
+        to what they were, the cache is freed, the trainer waits, and the update runs
+        again with the batch kept in host memory and each minibatch copied over on
+        demand: the same minibatches in the same order, so the same gradients. Each
+        retry is printed. After ``OOM_RETRIES`` retries the error is raised.
+        """
+        snap = (
+            copy.deepcopy(self.net.state_dict()),
+            copy.deepcopy(self.opt.state_dict()),
+            copy.deepcopy(self.rng.bit_generator.state),
+        )
+        streaming = False
+        for attempt in range(OOM_RETRIES + 1):
+            try:
+                return self._update_once(d, streaming)
+            except (torch.cuda.OutOfMemoryError, RuntimeError) as err:
+                if not is_out_of_memory(err) or attempt == OOM_RETRIES:
+                    raise
+                peak = torch.cuda.max_memory_allocated() / 2**30 if torch.cuda.is_available() else 0
+                print(
+                    f"ppo_cnn: out of memory in update (decisions {len(d['actions'])}, "
+                    f"peak allocated {peak:.2f} GiB, retry {attempt + 1} of {OOM_RETRIES}, "
+                    f"minibatches streamed from host memory): "
+                    f"waiting {OOM_WAIT * (attempt + 1):.0f} s",
+                    flush=True,
+                )
+                self.net.load_state_dict(snap[0])
+                self.opt.load_state_dict(copy.deepcopy(snap[1]))
+                self.rng.bit_generator.state = copy.deepcopy(snap[2])
+                self.opt.zero_grad(set_to_none=True)
+                gc.collect()
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+                time.sleep(OOM_WAIT * (attempt + 1))
+                streaming = True
+        raise AssertionError("unreachable")
+
+    def _update_once(self, d: dict[str, np.ndarray], streaming: bool) -> dict[str, float]:
         cfg, dev = self.cfg, self.device
+        store = torch.device("cpu") if streaming else dev  # where the whole batch lives
         n = len(d["actions"])
         reward = d["reward"]
         raw_adv, critic = advantages(d, cfg)
@@ -855,7 +908,7 @@ class Trainer:
         fit_paired = cfg.paired and uses_critic(cfg)
 
         def t(a: np.ndarray, dtype: torch.dtype | None = None) -> torch.Tensor:
-            x = torch.from_numpy(np.ascontiguousarray(a)).to(dev)
+            x = torch.from_numpy(np.ascontiguousarray(a)).to(store)
             return x if dtype is None else x.to(dtype)
 
         feats, oracle = t(d["feats"], torch.float32), t(d["oracle"], torch.float32)
@@ -869,26 +922,26 @@ class Trainer:
         sums: dict[str, float] = {}
         steps = 0
         for _ in range(cfg.epochs):
-            perm = torch.from_numpy(self.rng.permutation(n)).to(dev)
+            perm = torch.from_numpy(self.rng.permutation(n)).to(store)
             for i in range(0, n, cfg.batch):
                 idx = perm[i : i + cfg.batch]
-                x, orc, mask = feats[idx], oracle[idx], masks[idx]
+                x, orc, mask = feats[idx].to(dev), oracle[idx].to(dev), masks[idx].to(dev)
                 pi, tg, v, vp = self.net.forward_all(x, orc)
                 logits = masked(pi, mask)
                 logp_all = F.log_softmax(logits, 1)
-                logp = logp_all.gather(1, actions[idx][:, None])[:, 0]
-                ratio = torch.exp(logp - old_logp[idx])
-                ad = adv_t[idx]
+                logp = logp_all.gather(1, actions[idx].to(dev)[:, None])[:, 0]
+                ratio = torch.exp(logp - old_logp[idx].to(dev))
+                ad = adv_t[idx].to(dev)
                 loss_pi = -torch.min(
                     ratio * ad, ratio.clamp(1 - cfg.clip, 1 + cfg.clip) * ad
                 ).mean()
-                loss_v = F.mse_loss(v, returns[idx])
+                loss_v = F.mse_loss(v, returns[idx].to(dev))
                 if fit_paired:
-                    loss_v = loss_v + F.mse_loss(vp, reward_t[idx])
+                    loss_v = loss_v + F.mse_loss(vp, reward_t[idx].to(dev))
                 probs = logp_all.exp()
                 ent = -(probs * logp_all.masked_fill(mask == 0, 0.0)).sum(1).mean()
                 loss = loss_pi + cfg.value_coef * loss_v - cfg.entropy * ent
-                lab = target[idx]
+                lab = target[idx].to(dev)
                 has = lab != NO_TARGET
                 loss_t = torch.zeros((), device=dev)
                 if cfg.target_head and bool(has.any()):

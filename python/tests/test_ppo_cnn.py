@@ -224,3 +224,66 @@ def test_buffer_take_splits_finished_rows_and_keeps_the_rest() -> None:
     (rest,) = buf.chunks
     assert np.array_equal(rest["uid"], uid[~done])
     assert np.array_equal(rest["x"], x[~done])
+
+
+def test_update_retries_after_out_of_memory_with_the_same_result(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Task 36c: one forced out-of-memory in the middle of an update; the retry (batch
+    streamed from host memory) gives the losses and weights of the unfailed update."""
+    import copy
+
+    from mahjong.rl import ppo_cnn
+    from mahjong.rl.ppo_cnn import PpoCnnConfig, Trainer
+
+    init = tmp_path / "init.pt"
+    torch.manual_seed(3)
+    SuitCNN().save(init)
+    cfg = PpoCnnConfig(
+        out=tmp_path / "run", init=init, envs=8, device="cpu", hands_per_iter=8, batch=64, epochs=2
+    )
+    tr = Trainer(cfg)
+    batch, _info = tr.collect()
+    monkeypatch.setattr(ppo_cnn, "OOM_WAIT", 0.0)
+    state = (
+        copy.deepcopy(tr.net.state_dict()),
+        copy.deepcopy(tr.opt.state_dict()),
+        copy.deepcopy(tr.rng.bit_generator.state),
+    )
+    stats = copy.deepcopy(tr.stats)
+
+    clean = tr.update(batch)
+    clean_w = copy.deepcopy(tr.net.state_dict())
+
+    tr.net.load_state_dict(state[0])
+    tr.opt.load_state_dict(state[1])
+    tr.rng.bit_generator.state = state[2]
+    tr.stats = stats
+    calls = {"n": 0}
+    real = tr.net.forward_all
+
+    def flaky(*a: Any, **k: Any) -> Any:
+        calls["n"] += 1
+        if calls["n"] == 3:  # the third minibatch of the first attempt
+            raise RuntimeError("CUDA error: out of memory")
+        return real(*a, **k)
+
+    monkeypatch.setattr(tr.net, "forward_all", flaky)
+    retried = tr.update(batch)
+    assert calls["n"] > 3  # it failed once, then ran again from the start
+    for k in ("policy_loss", "value_loss", "entropy", "distance"):
+        assert retried[k] == clean[k], k
+    for k, v in clean_w.items():
+        assert torch.equal(tr.net.state_dict()[k], v), k
+
+    # Other errors are not swallowed.
+    def broken(*a: Any, **k: Any) -> Any:
+        raise RuntimeError("something else")
+
+    monkeypatch.setattr(tr.net, "forward_all", broken)
+    try:
+        tr.update(batch)
+    except RuntimeError as err:
+        assert "something else" in str(err)
+    else:
+        raise AssertionError("the error was swallowed")
