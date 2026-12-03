@@ -1,6 +1,7 @@
 # Board
 
 ## Workers
+- Task 36d (slot 1, 2026-12-03, running): trainer memory + self-resume
 
 ## Results
 - Task 36c (slot 1, 2026-12-03, done, ticked): the hour 76-96 out-of-memory: the batch is a steady 316-321 k decisions (about 1.4 GB on the GPU) and never grew; job 696 failed copying 0.17 GB while another process held the card, so no leak. `Trainer.update` now restores its state, frees the cache, waits and retries with minibatches streamed from computer memory (same gradients; test with one forced out-of-memory equals the unfailed update bit for bit); the frozen package had the old `Buffer.take` and now has the current file. Chain re-queued as gpu jobs 717/719/721/723/725/727 and cpu checks 718-728 even. No paid calls.
