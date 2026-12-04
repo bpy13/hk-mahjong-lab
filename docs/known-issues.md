@@ -56,3 +56,42 @@ Limits and traps found so far, newest first within each section.
   A check on 3 seeded hands × 30 moves (`expert`, budget 0): the native and Node builds
   agreed on 90 of 90 moves; before the change they differed on 5 of 24.
   Consequence: a tournament seed deals other walls than it did before that date.
+
+## Worker sessions
+
+- **Health-check commits can drop "(waiting: ...)" marks from plan lines.** On 2026-12-02
+  two "Health check:" commits removed the marks on Tasks 39 and 40, so both read as startable
+  while their queue jobs still ran. Before claiming a task, compare its plan line with its
+  `docs/board.md` Results line and `jobq.ps1 status`; if a job for it runs, ask the
+  orchestrator. A queue job writes its results into the checkout of the slot that started it
+  (for example slot 2's `runs\...`), not the workers worktree; copy them over (`runs/` is
+  gitignored except listed files).
+- **Self-play networks live only in the workers worktree.** `runs/luckless48/final.mjnn`
+  (hour 72) and `runs/luckless/final.mjnn` (hour 24) are in
+  `repo\.worktrees\hk-mahjong-lab-workers\runs\`; other worker checkouts copy them in. Build
+  `_core` per checkout without touching the shared env: `cargo build --release -p
+  mahjong-pybind`, then `Copy-Item target\release\_core.dll python\mahjong\_core.pyd`, and run
+  Python with `PYTHONPATH=python`. The luckless48 `.mjnn` export drops the value head's oracle
+  input; the oracle critic is in `final.pt` (`python/mahjong/drawluck.py` `oracle_values`).
+- **Timing from a worker shell must be pinned to one performance core.** Unpinned, the raw
+  network read 23–78 ms against 2.6 ms pinned to CPU 4 (2026-12-02). Pin from the PowerShell
+  tool (`cmd /c start /b /wait /affinity 10 ...`, or `Start-Process -PassThru` with
+  `ProcessorAffinity = 0x10`, see `runs/p13_distill/time_node.ps1`); the same `cmd /c` line
+  hangs from the Bash tool because MSYS rewrites `/c`. Queue jobs are already pinned by
+  `run-job.ps1`.
+- **Judge parity by the paired difference, not by overlapping ranges.** At a per-wall SD of
+  15–20 points, two 10,000-hand rows' 95 % ranges overlap even when the paired difference on
+  the same walls is resolved (Task 39: `k3-n128` − `k3-n16` = +1.03 [+0.06, +1.97]).
+  `knee()` in `experiments/expert_search_budget.py` now tests parity this way.
+- **Call the env's Python by path.** The Bash tool has no `python` on PATH and `conda activate
+  mahjong` fails in the PowerShell tool ("Run 'conda init'"); use
+  `C:\Users\brian\miniconda3\envs\mahjong\python.exe`.
+- **Windows PowerShell `Get-Content`/`Set-Content` mangles non-ASCII text.** It reads a UTF-8
+  Rust file as ANSI and writes a BOM; edit with the Edit tool or Python
+  (`encoding="utf-8"`). PowerShell here-strings passed through the tool lose their double
+  quotes, and Bash heredocs above about 20 KB fail with ENAMETOOLONG: put scripts in a file.
+- **`cargo test` can fail with LNK1104** on `target\release\examples\budget_match.exe` while a
+  queue job runs it; test with `--lib --tests`.
+- **`drawluck.METHODS` has three entries when `runs/p13_distill/value-distilled.mjnn` exists**;
+  tests must iterate it, not hard-code head/oracle. The draw-luck page shows the third value
+  only if the file existed at server start-up.
