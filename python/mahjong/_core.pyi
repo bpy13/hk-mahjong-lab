@@ -20,6 +20,9 @@ NUM_ACTION_CODES: int
 def action_text(code: int) -> str:
     """Describe an action code in English (``"discard 5p"``)."""
 
+def deal_wall(seed: int) -> list[int]:
+    """The full shuffled wall ``HkState(seed)`` deals from (default rules), in draw order."""
+
 def pattern_names() -> list[tuple[int, str, str]]:
     """Faan-table rows as ``(number, chinese, english)``."""
 

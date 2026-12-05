@@ -132,3 +132,18 @@ ode_modules` is missing, npx asks whether to
   with random pinned (`seat_swapped_fits` in `experiments/grading_rating.py`). Task 40's
   `fit_strengths` is safe only because its default pin normalises both halves the same way
   (Task 43, 2026-12-06).
+
+## Task 44 (puzzles), 2026-12-06
+
+- **A running Python holds `python\mahjong\_core.pyd` open** ("Device or resource busy" on copy).
+  Rename the old file first (`mv _core.pyd _core.old.pyd.tmp`), copy the new build in, delete the
+  `.tmp` later. Build the extension and the app engine outside OneDrive:
+  `$env:CARGO_TARGET_DIR = <temp>`; `cargo build --release -p mahjong-pybind` and
+  `cargo build --release -p mahjong-app-api --features python`; copy `_core.dll` to
+  `python\mahjong\_core.pyd` and `mahjong_app_api.dll` to `python\mahjong_app_api.pyd` (both
+  gitignored; the puzzle job's `-Freeze` copies both).
+- **`HkState(seed)` and the app's `new_game(seed)` deal different walls** (SmallRng against
+  ChaCha8). `mahjong._core.deal_wall(seed)` gives the wall `HkState(seed)` deals from, so a bot
+  game can be handed to the app engine as a position (`from_wall`, then history codes).
+- **`runs/p13_mistakes_stable/hands.jsonl` keeps only game and band**; seeds and actions are in
+  `runs/p13_mistakes/hands.jsonl`.
