@@ -41,7 +41,125 @@ Reading: the lower bands are not simply worse. `easy` shows the smallest mean lo
 search judges its simple moves close to the best, and its hands run longer (106.6 decisions a hand
 against 75.0); losses are in the search's own currency, not independent truth. No paid calls.
 
-## 1. Every rung, the Task 39 reference (Task 42, 2026-12-03)
+## 1. Every rung: the stronger bot picks, the stable search scores (Task 42, 2026-12-05)
+
+Brian, 2026-12-03: "the decision should still use the stronger bot, but the EV calculation should
+use the more stable one". The same 11 bands × 150 hands as below (`runs/p13_mistakes/hands.jsonl`
+replayed, no new self-play). The best move is the stronger bot's (`k3-n128-fast-full`, the labels
+below). Every legal move is scored again by the stable reference `k3-n64-fast-d4`: 64
+determinizations from `belief-order.mjnn` with weights, `fast` play to depth 4, then the distilled
+value head of Task 40e (`runs/p13_distill/value-distilled.mjnn`; the orchestrator's call for
+grading only, it does not settle the Task 40e swap question). Loss = stable EV of the stronger
+bot's move minus stable EV of the played move, in points a hand; it can be below 0. Paired SE:
+exact when either move is the stable best, else the sum of the two SEs (an upper bound). Graded
+and lines as below. 1 in 20 decisions relabelled on a new seed, 1 in 20 with uniform
+determinizations (no belief). Run: queue job 743 (cpu, 8 threads, 2026-12-04 10:22-19:26),
+141,613 decisions, 65.1 thread-h. Every band file validates (`validate_stable`: 0 invalid lines,
+0 duplicate positions, 150 hands each). Files: `runs/p13_mistakes_stable/summary.json` and
+`report.md` here; the decision files stay in the workers checkout. Report:
+`python experiments/mine_mistakes.py stable-report --out runs/p13_mistakes_stable --bands all
+--img-dir docs/img/mistakes`.
+
+| Band | Elo | Hands | Decisions | Forced | Flat | Graded | Mean loss | p50 | p75 | p90 | p97 | p99 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| easy | -461 | 150 | 15,687 | 0.0 % | 21.2 % | 12367 | 0.09 | 0.00 | 0.24 | 0.71 | 2.07 | 4.41 |
+| net-t5.92 | -29 | 150 | 15,326 | 0.0 % | 28.5 % | 10958 | 0.38 | 0.00 | 0.23 | 1.13 | 4.79 | 12.89 |
+| net-t4.47 | 328 | 150 | 13,741 | 0.0 % | 26.2 % | 10138 | 0.23 | 0.00 | 0.20 | 1.26 | 5.16 | 12.37 |
+| net-t3.07 | 938 | 150 | 13,301 | 0.0 % | 24.1 % | 10099 | 0.15 | 0.00 | 0.12 | 1.05 | 4.60 | 11.61 |
+| medium | 957 | 150 | 13,013 | 0.0 % | 24.0 % | 9896 | -0.04 | 0.00 | 0.12 | 0.80 | 3.29 | 8.16 |
+| hard | 1135 | 150 | 11,971 | 0.0 % | 21.6 % | 9385 | -0.07 | 0.00 | 0.09 | 0.79 | 3.40 | 7.42 |
+| expert-old-belief | 1184 | 150 | 11,633 | 0.0 % | 20.5 % | 9254 | -0.12 | 0.00 | 0.07 | 0.71 | 2.93 | 7.39 |
+| expert-old | 1210 | 150 | 11,640 | 0.0 % | 20.6 % | 9237 | -0.01 | 0.00 | 0.08 | 0.74 | 3.57 | 9.15 |
+| stage | 1248 | 150 | 12,344 | 0.0 % | 19.8 % | 9900 | 0.00 | 0.00 | 0.06 | 0.78 | 3.64 | 9.34 |
+| net-h24 | 1355 | 150 | 11,452 | 0.0 % | 19.8 % | 9187 | -0.12 | 0.00 | 0.04 | 0.71 | 3.39 | 9.97 |
+| net | 1400 | 150 | 11,505 | 0.0 % | 18.6 % | 9363 | -0.04 | 0.00 | 0.03 | 0.76 | 3.44 | 10.63 |
+
+Share of graded decisions with loss above each line (0.3 / 1 / 3 / 8), and how often the grade
+word holds when the decision is labelled again:
+
+| Band | > 0.3 | > 1 | > 3 | > 8 | New seed: same word (n) | Uniform, no belief: same word (n) | s / decision |
+|---|---|---|---|---|---|---|---|
+| easy | 21.6 % | 7.0 % | 1.8 % | 0.3 % | 83.8 % (841) | 87.6 % (796) | 1.41 |
+| net-t5.92 | 22.5 % | 11.0 % | 4.8 % | 1.8 % | 80.2 % (842) | 79.4 % (758) | 1.68 |
+| net-t4.47 | 21.7 % | 11.5 % | 5.3 % | 1.8 % | 78.0 % (762) | 78.8 % (684) | 1.56 |
+| net-t3.07 | 19.1 % | 10.3 % | 4.5 % | 1.6 % | 79.1 % (731) | 80.3 % (659) | 1.52 |
+| medium | 18.3 % | 8.8 % | 3.3 % | 1.0 % | 79.1 % (729) | 81.0 % (647) | 1.56 |
+| hard | 17.4 % | 8.4 % | 3.4 % | 0.9 % | 81.1 % (672) | 83.4 % (591) | 1.48 |
+| expert-old-belief | 16.4 % | 7.6 % | 3.0 % | 0.9 % | 83.3 % (657) | 80.2 % (576) | 1.69 |
+| expert-old | 16.6 % | 8.1 % | 3.6 % | 1.2 % | 79.5 % (654) | 78.5 % (576) | 1.83 |
+| stage | 16.3 % | 8.7 % | 3.7 % | 1.2 % | 81.0 % (689) | 78.7 % (609) | 1.91 |
+| net-h24 | 15.5 % | 8.2 % | 3.5 % | 1.3 % | 81.8 % (638) | 79.3 % (571) | 1.91 |
+| net | 16.4 % | 8.4 % | 3.4 % | 1.4 % | 84.4 % (646) | 82.1 % (571) | 1.76 |
+
+How the two searches agree, and how steady the stable scores are:
+
+| Band | Loss < 0 | Played = stronger's move | Stable best ≠ stronger's move | Paired SE median (p90) | SE exact | New seed: same stable best (n) |
+|---|---|---|---|---|---|---|
+| easy | 35.5 % | 22.3 % | 67.8 % | 0.22 (0.87) | 39.1 % | 59.8 % (841) |
+| net-t5.92 | 38.0 % | 22.1 % | 67.1 % | 0.33 (2.35) | 40.5 % | 43.6 % (842) |
+| net-t4.47 | 37.9 % | 26.1 % | 64.9 % | 0.42 (2.87) | 45.0 % | 45.7 % (762) |
+| net-t3.07 | 38.9 % | 29.4 % | 62.7 % | 0.48 (3.19) | 47.4 % | 45.3 % (731) |
+| medium | 38.2 % | 30.0 % | 63.9 % | 0.49 (3.13) | 46.8 % | 46.0 % (729) |
+| hard | 38.9 % | 30.9 % | 63.1 % | 0.47 (2.97) | 48.1 % | 44.6 % (672) |
+| expert-old-belief | 38.6 % | 32.5 % | 63.0 % | 0.48 (3.09) | 47.3 % | 48.2 % (657) |
+| expert-old | 37.8 % | 32.4 % | 62.3 % | 0.47 (3.18) | 48.3 % | 46.2 % (654) |
+| stage | 39.8 % | 32.4 % | 63.0 % | 0.51 (3.16) | 49.2 % | 46.0 % (689) |
+| net-h24 | 40.0 % | 33.4 % | 62.1 % | 0.54 (3.51) | 50.5 % | 47.2 % (638) |
+| net | 40.0 % | 33.6 % | 62.0 % | 0.55 (3.65) | 49.8 % | 49.1 % (646) |
+
+For comparison only (computed from the same files, not by `stable-report`): the loss against the
+stable search's own best move (`stable_loss`, never below 0), graded decisions:
+
+| Band | Mean | p50 | p75 | p90 | p97 | p99 | > 0.3 | > 1 | > 3 | > 8 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| easy | 0.49 | 0.24 | 0.52 | 1.08 | 2.53 | 4.94 | 43.4 % | 11.0 % | 2.2 % | 0.3 % |
+| net-t5.92 | 0.97 | 0.20 | 0.61 | 1.90 | 6.08 | 14.08 | 41.0 % | 17.3 % | 6.6 % | 2.2 % |
+| net-t4.47 | 1.01 | 0.19 | 0.65 | 2.20 | 6.63 | 15.18 | 40.6 % | 18.4 % | 7.7 % | 2.3 % |
+| net-t3.07 | 0.93 | 0.14 | 0.59 | 2.04 | 6.26 | 14.14 | 37.6 % | 17.4 % | 7.0 % | 2.2 % |
+| medium | 0.76 | 0.15 | 0.59 | 1.77 | 4.78 | 9.51 | 38.1 % | 16.4 % | 5.6 % | 1.3 % |
+| hard | 0.70 | 0.12 | 0.53 | 1.63 | 4.84 | 8.95 | 35.3 % | 15.3 % | 5.4 % | 1.3 % |
+| expert-old-belief | 0.70 | 0.12 | 0.52 | 1.56 | 4.49 | 9.65 | 35.1 % | 14.7 % | 5.1 % | 1.3 % |
+| expert-old | 0.81 | 0.11 | 0.51 | 1.70 | 5.25 | 11.45 | 34.7 % | 15.2 % | 5.9 % | 1.8 % |
+| stage | 0.83 | 0.10 | 0.52 | 1.82 | 5.40 | 10.92 | 34.4 % | 15.9 % | 5.9 % | 1.5 % |
+| net-h24 | 0.85 | 0.09 | 0.53 | 1.77 | 5.49 | 12.11 | 34.7 % | 15.7 % | 6.0 % | 1.8 % |
+| net | 0.89 | 0.09 | 0.55 | 1.85 | 5.97 | 13.67 | 35.1 % | 16.2 % | 6.2 % | 2.1 % |
+
+Histograms (share of graded decisions by the played move's loss, log scale; dashed: today's
+lines; these replace the first labelling's):
+
+![easy](../img/mistakes/hist-easy.svg)
+![net-t5.92](../img/mistakes/hist-net-t5.92.svg)
+![net-t4.47](../img/mistakes/hist-net-t4.47.svg)
+![net-t3.07](../img/mistakes/hist-net-t3.07.svg)
+![medium](../img/mistakes/hist-medium.svg)
+![hard](../img/mistakes/hist-hard.svg)
+![expert-old-belief](../img/mistakes/hist-expert-old-belief.svg)
+![expert-old](../img/mistakes/hist-expert-old.svg)
+![stage](../img/mistakes/hist-stage.svg)
+![net-h24](../img/mistakes/hist-net-h24.svg)
+![net](../img/mistakes/hist-net.svg)
+
+**Reading.**
+- The stable scores are steady. The paired loss SE fell from 4.4 points to 0.2-0.55 (median),
+  and a new seed keeps the same grade word 78-84 % of the time (first labelling: 37-46 %).
+- The two searches disagree on the best move. The stable search's own best differs from the
+  stronger bot's move in 62-68 % of graded decisions. Its own best repeats on a new seed only
+  44-60 %, so many moves sit within a fraction of a point of each other.
+- So the loss is often below 0. In 36-40 % of graded decisions the stable search scores the
+  played move above the stronger bot's. Every band's mean loss sits between -0.12 and +0.38.
+- The bands do not order by loss. `easy` shows the smallest losses on both measures (mean 0.09;
+  against the stable best 0.49, under every other band). The three weak network rungs lose the
+  most; from `medium` up the bands are about level. Under this measure a grade would rate
+  `easy` play as the most accurate. Likely cause (not measured): `easy` hands rarely reach
+  close, high-stakes spots, so its decisions carry less at stake.
+- Belief against uniform: a uniform relabel keeps the word as often as a new seed (79-88 %), so
+  the belief's effect on the word stays within the repeat noise.
+- What this means for Task 43's grade lines: the lines can sit on a steady scale now. But a
+  grade built on "the stronger bot's move" punishes many moves the scoring search prefers. The
+  choice of loss (against the stronger bot's move, or against the stable search's own best)
+  is open for the orchestrator and Brian.
+
+### First labelling: the stronger bot's own EV (2026-12-03)
 
 Eleven bands (every rung of Task 40's ladder but `random`), 150 same-rung hands each, all four
 seats played by the band's rung. Every decision with more than one legal move is labelled by
@@ -70,7 +188,8 @@ invalid lines, 0 duplicates, 150 hands each). Files: `runs/p13_mistakes/summary.
 | net-h24 | 1355 | 150 | 11,452 | 0.0 % | 31.7 % | 7816 | 5.24 | 3.31 | 8.02 | 13.40 | 20.28 | 28.24 |
 | net | 1400 | 150 | 11,505 | 0.0 % | 31.7 % | 7854 | 5.25 | 3.14 | 8.06 | 13.08 | 21.14 | 31.75 |
 
-Share of graded decisions with loss above each line (0.3 / 1 / 3 / 8), and how often the grade word holds when the decision is labelled again:
+Share of graded decisions with loss above each line (0.3 / 1 / 3 / 8), and how often the grade
+word holds when the decision is labelled again (first labelling):
 
 | Band | > 0.3 | > 1 | > 3 | > 8 | New seed: same word (n) | Uniform, no belief: same word (n) | s / decision |
 |---|---|---|---|---|---|---|---|
@@ -86,21 +205,7 @@ Share of graded decisions with loss above each line (0.3 / 1 / 3 / 8), and how o
 | net-h24 | 65.2 % | 62.2 % | 51.9 % | 25.1 % | 39.7 % (638) | 41.0 % (571) | 0.94 |
 | net | 65.1 % | 61.9 % | 51.0 % | 25.3 % | 42.4 % (646) | 46.6 % (571) | 0.94 |
 
-
-Histograms (share of graded decisions by the played move's loss, log scale; dashed: today's
-lines):
-
-![easy](../img/mistakes/hist-easy.svg)
-![net-t5.92](../img/mistakes/hist-net-t5.92.svg)
-![net-t4.47](../img/mistakes/hist-net-t4.47.svg)
-![net-t3.07](../img/mistakes/hist-net-t3.07.svg)
-![medium](../img/mistakes/hist-medium.svg)
-![hard](../img/mistakes/hist-hard.svg)
-![expert-old-belief](../img/mistakes/hist-expert-old-belief.svg)
-![expert-old](../img/mistakes/hist-expert-old.svg)
-![stage](../img/mistakes/hist-stage.svg)
-![net-h24](../img/mistakes/hist-net-h24.svg)
-![net](../img/mistakes/hist-net.svg)
+The first labelling's histograms were replaced by §1's (same file names).
 
 **Reading: at this setting the labels are mostly noise.** One move's EV has a standard error of
 about 4.7 points (median over all scored moves), and the played move's paired loss has an SE of
