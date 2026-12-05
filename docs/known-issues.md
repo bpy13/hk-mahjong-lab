@@ -95,3 +95,4 @@ Limits and traps found so far, newest first within each section.
 - **`drawluck.METHODS` has three entries when `runs/p13_distill/value-distilled.mjnn` exists**;
   tests must iterate it, not hard-code head/oracle. The draw-luck page shows the third value
   only if the file existed at server start-up.
+- Workers set `PYTHONPATH` and check `mahjong.__file__` points at their own checkout; never repoint a shared conda env. (From the orchestrator's rules-for-me, framework Task R20, 2026-12-05)
