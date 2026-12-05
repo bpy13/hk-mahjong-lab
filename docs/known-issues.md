@@ -96,3 +96,12 @@ Limits and traps found so far, newest first within each section.
   tests must iterate it, not hard-code head/oracle. The draw-luck page shows the third value
   only if the file existed at server start-up.
 - Workers set `PYTHONPATH` and check `mahjong.__file__` points at their own checkout; never repoint a shared conda env. (From the orchestrator's rules-for-me, framework Task R20, 2026-12-05)
+- **`python -I` ignores `PYTHONPATH`.** The working agreement's `python -I <file>` is for
+  stand-alone scratch scripts only: `-I` implies `-E`, so a script that imports `mahjong`
+  from the checkout fails with "No module named 'mahjong'". Run repo code with `python -s`
+  (or no flag) and an absolute `PYTHONPATH` (Task 43, 2026-12-05).
+- **Unpinned luck terms and bot play run 3-5x slower than their pinned timings.** From a worker
+  shell with other jobs loading the PC, one hand's luck terms (about 60 draws × 30 alternatives
+  of the distilled head) took 6.5 s and `netsearch` `k3-n128` 0.9 s a decision; the queue's
+  pinned jobs are the timings to size by (Task 43's job 859 sizes the run from the unpinned
+  figures, so it is an upper bound).
