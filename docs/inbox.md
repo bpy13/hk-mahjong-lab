@@ -183,6 +183,7 @@ Example, Why it matters, Options with the Default marked. The orchestrator turns
   - **Default: (a)**: it is the only loss that ranks the levels in the measurements, at no extra cost.
   - Checked: the tables in `mistakes.md` §2.2-2.4. Inferred: that the 680 thread-hours in (b) would make the pick steady (from §1a's noise figures, not run).
   - Asked by the Task 42b worker (slot 1), 2026-12-05. Card sent 2026-12-05.
+  - Brian (2026-12-05): "wait for benchmark results, although it seems to me best bot will beat steady" (not an answer yet: he decides after Task 42c's result, job 863; orchestrator's note).
 
 ## Answered
 
