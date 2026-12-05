@@ -314,3 +314,53 @@ What it says:
 Files: `runs/p13_drawluck/summary.md`, `summary.json`, `draws.jsonl`, `draw_luck_study.log`
 (in the workers clone; produced by job 633 from the frozen copy `runs/p13_drawluck/pkg`).
 No GPU, no paid calls.
+
+## 7. The expert rung and the app's five levels (Task 41)
+
+Plan 2026-11-16 Task 41. Cpu job 893 (`hk-41-top`, slot 2, ended 2026-12-06 07:25, exit 0) rated
+Task 39's knee `k2-n64-fast-full` (rung `expert-knee`) against Task 43's eight bots, then played
+probe rungs `net-t<tau>` (the hour-72 network at a move temperature) to fill the open levels: 3,900
+walls, 15,600 hands, 19 rungs. The job ran on Task 43's first scale (443-wall sessions, luck weight 1).
+Brian chose luck weight 2.2 on 2026-12-06 and Task 43c refitted to 411-wall sessions
+(`grading-handover.md`), so the table below is the same recorded hands refitted on that scale
+(`elo_ladder.py top --refit`, luck weight 2.2, 411 walls, random pinned at -750, 200 bootstrap
+resamples). No new games were needed: the refit only reweights the luck terms and rescales the
+session. Equal steps are chosen on the refitted ratings, so the targets moved a little (the
+443-wall run picked the same four rungs).
+
+| level | rung | setting | rating | shown | 95 % range | target | phone ms a move |
+|---|---|---|---:|---:|---|---:|---|
+| random | `random` | random | -750 | 0 | pinned | -750 | not measured |
+| easy | `net-t6.91` | hour-72 network, temperature 6.91 | 315 | 315 | [78, 612] | 192 | not measured |
+| medium | `net-t4.94` | temperature 4.94 | 1,063 | 1,063 | [824, 1,324] | 1,135 | not measured |
+| hard | `net-t3.41` | temperature 3.41 | 2,264 | 2,264 | [1,976, 2,599] | 2,077 | not measured |
+| expert | `expert-knee` | `netsearch` k2, 64 samples, fast rollouts, belief net | 3,019 | 3,019 | [2,860, 3,237] | 3,019 | 326 (546 at the 95th percentile, Task 39) |
+
+Every rung on this scale (rating, 95 % range): `random` -750; `net-t7.38` -82 [-413, 259]; `easy`
+(`efficiency`) -54 [-227, 149]; `net-t6.91` 315 [78, 612]; `net-t7.09` 423 [139, 820]; `net-t4.72` 904
+[598, 1,207]; `net-t4.94` 1,063 [824, 1,324]; `net-t4.34` 1,383 [1,106, 1,734]; `net-t4.75` 1,436
+[1,181, 1,801]; `net-t3.44` 1,636 [1,372, 1,994]; `net-t3.53` 1,767 [1,528, 2,122]; `net-t3.41` 2,264
+[1,976, 2,599]; `hard` (`value`) 2,426 [2,250, 2,690]; `medium` (`defensive`) 2,442 [2,308, 2,697];
+`expert-old` 2,707 [2,527, 2,958]; `net-h24` 2,736 [2,479, 3,017]; `net` (hour 72) 2,941 [2,768, 3,168];
+`expert` (`k3-n128-fast-full`) 3,008 [2,745, 3,304]; `expert-knee` 3,019 [2,860, 3,237].
+
+What it says:
+
+* The knee (`k2-n64`) and the analysis bot (`k3-n128`) are level within their ranges (3,019 and
+  3,008); the knee is the app's `expert`.
+* `medium` (2,442) and `hard` (2,426) are level and `easy` (-54) is too close to random, so the three
+  middle levels are network temperatures. The steps are about 1,065, 750, 1,200 and 755 points against
+  a target of 942: each level is within 190 of its target, and no two neighbouring ranges overlap.
+* The probe ratings are noisy (a range of 250-300 points): `net-t4.34` (1,383) sits above
+  `net-t4.72` (904) as expected, but `net-t3.44` (1,636) and `net-t3.53` (1,767) sit well below
+  `net-t3.41` (2,264). Temperature is therefore not a smooth knob in the middle of the scale;
+  the three levels are chosen by measured rating, not by temperature.
+* Phone times for the temperature rungs were not measured; they cost one network pass a move like
+  the raw network (about 20 ms), well under the expert's 326 ms.
+
+Files: `runs/p13_ladder/top_result.json`, `top.md`, `ladder.json` key `top` (local: `runs/` is not in git),
+driver `experiments/elo_ladder.py top [--refit]`.
+
+Hand-over for hk-games (`shared/ratings.json`, `bots.mahjong`), five levels (rating shown to players):
+`random` 0 (-750), `easy` `net-t6.91` 315, `medium` `net-t4.94` 1,063, `hard` `net-t3.41` 2,264,
+`expert` `k2-n64-fast-full` 3,019; network `runs/luckless48/final.mjnn`; session length 411.

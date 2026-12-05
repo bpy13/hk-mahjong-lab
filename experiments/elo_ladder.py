@@ -756,8 +756,12 @@ KNEE_SPEC = (
     "belief=models/belief-order.mjnn,weights=1,threads=1"
 )
 """Task 39's expert, ``k2-n64-fast-full`` (phone 326 ms a move, 546 at p95)."""
-TOP_SESSION = 443
-"""Task 43's session length (walls): it puts the analysis bot ``k3-n128-fast-full`` at 3,000."""
+TOP_SESSION = 411
+"""Task 43c's session length (walls, Brian 2026-12-06): it puts the analysis bot at 3,000 at luck
+weight :data:`TOP_WEIGHT`. Job 893 played the probe rounds on the earlier 443-wall, weight 1 scale;
+``top --refit`` refits its recorded hands on this one."""
+TOP_WEIGHT = 2.2
+"""Mahjong's luck weight (Brian, 2026-12-06): score = points - weight x luck."""
 TOP_LEVELS = 5
 TOP_NEIGHBOURS = 3
 TOP_MAX_ROUNDS = 4
@@ -839,7 +843,7 @@ def top_pairs(
     return sorted(pairs, key=lambda ab: (pos[ab[0]], pos[ab[1]]))
 
 
-def stage_top(out: Path, grading: Path, walls: int, resamples: int) -> None:
+def stage_top(out: Path, grading: Path, walls: int, resamples: int, refit: bool = False) -> None:
     """Task 41: rate the expert knee on Task 43's scale, place probe rungs at equal steps and
     write the five levels. Resumable: hands and luck terms live in ``grading`` (``hands``,
     ``luck``), the rounds in ``<out>/top.json``; a rerun carries on from there."""
@@ -849,7 +853,7 @@ def stage_top(out: Path, grading: Path, walls: int, resamples: int) -> None:
     state: dict[str, Any] = {"extra": {KNEE: KNEE_SPEC}, "probes": {}, "ratings": {}}
     if state_path.exists():
         state = json.loads(state_path.read_text(encoding="utf-8"))
-    for _round in range(TOP_MAX_ROUNDS + 1):
+    for _round in range(0 if refit else TOP_MAX_ROUNDS + 1):
         # the workers (fresh processes) read the extra bots from this file when they import
         # grading_rating; this process takes them from the same dict
         write_json(out / "extra_bots.json", state["extra"])
@@ -861,7 +865,9 @@ def stage_top(out: Path, grading: Path, walls: int, resamples: int) -> None:
         gr.stage_luck(grading, order, old=False, pairs=pairs)
         games = gr.load(grading, order)["games"]
         last = _round == TOP_MAX_ROUNDS
-        f = gr.fit(gr.adjusted_games(games, "luck"), gr.zero_luck(games), TOP_SESSION, 0)
+        f = gr.fit(
+            gr.adjusted_games(games, "luck", TOP_WEIGHT), gr.zero_luck(games), TOP_SESSION, 0
+        )
         state["ratings"] = {n: float(r) for n, r in f["ratings"].items()}
         targets = top_targets(state["ratings"][ZERO], state["ratings"][KNEE])
         filled, open_ = top_fill(state["ratings"], targets, set(state["probes"]))
@@ -887,8 +893,14 @@ def stage_top(out: Path, grading: Path, walls: int, resamples: int) -> None:
         write_json(state_path, state)
         if not open_ or last:
             break
+    if refit:  # no new games: the recorded rounds' bots and hands, refitted
+        write_json(out / "extra_bots.json", state["extra"])
+        gr.BOTS.update(state["extra"])
+        order = list(gr.BOTS)
     games = gr.load(grading, order)["games"]
-    final = gr.fit(gr.adjusted_games(games, "luck"), gr.zero_luck(games), TOP_SESSION, resamples)
+    final = gr.fit(
+        gr.adjusted_games(games, "luck", TOP_WEIGHT), gr.zero_luck(games), TOP_SESSION, resamples
+    )
     top_report(out, order, state, final, games)
 
 
@@ -957,6 +969,7 @@ def main() -> None:
     )
     ap.add_argument("--walls", type=int, default=50, help="top: walls a pairing")
     ap.add_argument("--resamples", type=int, default=200, help="top: bootstrap resamples")
+    ap.add_argument("--refit", action="store_true", help="top: refit recorded hands, play none")
     ap.add_argument("--quick", action="store_true", help="1/25 of the walls, cheap searches")
     ap.add_argument("--session", type=int, default=chess.SESSION_DEALS)
     ap.add_argument("--zero-rating", type=float, default=chess.RANDOM_RATING)
@@ -975,7 +988,11 @@ def main() -> None:
         write_json(out / "extra_bots.json", {})  # replaced by stage_top before the first play
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         stage_top(
-            out, grading if grading.is_absolute() else ROOT / grading, args.walls, args.resamples
+            out,
+            grading if grading.is_absolute() else ROOT / grading,
+            args.walls,
+            args.resamples,
+            args.refit,
         )
         return
     default_out = ROOT / "runs" / ("p13_ladder_quick" if args.quick else "p13_ladder")
