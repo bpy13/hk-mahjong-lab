@@ -184,6 +184,7 @@ Example, Why it matters, Options with the Default marked. The orchestrator turns
   - Checked: the tables in `mistakes.md` §2.2-2.4. Inferred: that the 680 thread-hours in (b) would make the pick steady (from §1a's noise figures, not run).
   - Asked by the Task 42b worker (slot 1), 2026-12-05. Card sent 2026-12-05.
   - Brian (2026-12-05): "wait for benchmark results, although it seems to me best bot will beat steady" (not an answer yet: he decides after Task 42c's result, job 863; orchestrator's note).
+  - Brian (2026-12-05): "assuming best bot performs better than the steady bot (waiting for benchmark), let's use the best bot for hint as well as verdict in review and results in puzzles, and use steady bot only for calculating EV differences in puzzles and reviews" (conditional on Task 42c's result; the question stays open until then; orchestrator's note).
 
 ## Answered
 

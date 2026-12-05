@@ -1,1 +1,2 @@
 - 2026-12-05: the mahjong grade lines wait until a worker finds out why the stable score does not rank the bots by strength (Task 42b); no loss is chosen yet. (Brian, 2026-12-05: "Yes, diagnose first please")
+- 2026-12-05 (Brian), conditional on the Task 42c benchmark: "assuming best bot performs better than the steady bot (waiting for benchmark), let's use the best bot for hint as well as verdict in review and results in puzzles, and use steady bot only for calculating EV differences in puzzles and reviews".
