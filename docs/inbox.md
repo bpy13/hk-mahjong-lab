@@ -182,6 +182,7 @@ Example, Why it matters, Options with the Default marked. The orchestrator turns
   - Options: (a) as stated: 443 walls, weight 1; (b) 443 walls, luck weight 2.2 (more noise removed, mahjong's own weight); (c) the shared 265 walls (the expert at 2,150, `medium` 1,485).
   - **Default: (a)**.
   - Asked by the Task 43 worker (slot 1), 2026-12-06; figures from `runs/p13_grading/report.md` (tracked).
+  - Card sent 2026-12-06 (orchestrator chat).
 - **Move a player's rating hand by hand by wins and losses against each seat at k = 100 (about 5 points a hand), with k = 400 for the first 200 hands?**
   - What it is: Task 43, how a player's rating changes after each hand. The shared config counts, against each other seat, whether the player's luck-adjusted result was higher (1), equal (0.5) or lower (0), and moves the rating by `k / sqrt(443)` times the surprise. Measured on the bots' own hands (`docs/study-results/grading-template.md` §3.4): k = 20 moves about 1 point a hand and a new player does not get halfway to their level in 2,800 hands; k = 100 moves 4.75 a hand, halfway in 550-660 hands, and a steady player's rating wobbles by 50-120 points; k = 400 moves 19 a hand, halfway in 200-230 hands, wobble 120-280. Two things to know: (1) this form settles above the bots' fitted ratings at wide gaps, because a strong seat finishes ahead of `random` on 80 % of hands where the model expects 70 %: a player of the hour-72 network's strength playing only `random` bots would settle near 5,100, only `easy` near 4,900, and at the bots' mixed tables 70-670 above; (2) the alternative "margin" form (move by the adjusted points won minus what the gap predicts) settles 40-260 below the fit instead, wobbles less, but one big hand can move a rating 20-90 points.
   - Example: a player at 2,000 beats three `medium` bots (2,139) on luck-adjusted points in one hand. The model expected about 0.49 against each, so at k = 100 the rating rises 4.75 x (3 x 0.51) = about 7 points; losing to all three costs about 7. During the first 200 hands (k = 400) the same hand moves it about 29.
@@ -189,6 +190,7 @@ Example, Why it matters, Options with the Default marked. The orchestrator turns
   - Options: (a) wins and losses, k = 100, k = 400 for a player's first 200 hands (chess's provisional rule), drift accepted; (b) the same at k = 100 throughout; (c) the margin form at the matched step (1.9 points per standardised point of margin after a provisional 7.6), which needs a change in the shared chess module for all four games; (d) k = 20 as the shared config says.
   - **Default: (a)**.
   - Asked by the Task 43 worker (slot 1), 2026-12-06; figures from `runs/p13_grading/report.md` (tracked, section "A player's rating hand by hand").
+  - Card sent 2026-12-06 (orchestrator chat).
 ## Answered
 
 **Which loss should the mahjong grade lines use, when neither one ranks the bots by strength?** (plan 2026-11-16-self-play-network, Task 43, 2026-12-05)
