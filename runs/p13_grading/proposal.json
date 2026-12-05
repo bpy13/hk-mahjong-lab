@@ -1,7 +1,7 @@
 {
  "task": 43,
  "status": {
-  "rating": "proposed (this file); inbox questions of 2026-12-06 (scale and luck weight; hand-by-hand update form and step), Brian's answer pending",
+  "rating": "decided (Brian, 2026-12-06, Task 43 inbox): option b, the session that puts the best bot at 3,000 with mahjong's own luck weight (the rule shared by every game, its settings per game); option a, wins and losses on the luck-adjusted result against each seat, k 100, k 400 for the first 200 hands",
   "lines": "Task 43b (Brian's rule of 2026-12-05: the best bot picks, the stable search prices, loss never below 0)"
  },
  "trivial": null,
@@ -10,25 +10,26 @@
  "luck": {
   "value": "runs/p13_distill/value-distilled.mjnn (Task 40e), the drawer's view, all four seats",
   "events": "the deal (each seat at its first turn, 32 sampled hands) and every wall draw after it (count-weighted mean over the unseen pool); terms centred over the seats",
-  "weight": 1.0,
+  "weight": 2.2,
   "best_weight": 2.204805482492486,
   "checks": null
  },
  "rating": {
-  "model": "chess-style (mahjong.teach.grading.chess): adjusted result = points - luck; session win chance Phi(sqrt(N) mu / sigma); 400 points = 10:1",
+  "model": "chess-style (mahjong.teach.grading.chess): adjusted result = points - luck_weight x luck; session win chance Phi(sqrt(N) mu / sigma); 400 points = 10:1",
   "zero": "random",
   "zero_rating": -750.0,
-  "session_walls": 443,
-  "luck_weight": 1.0,
-  "update_form": "win_loss (chess.deal_update, the shared config); the margin form is measured beside it in report.json `update`",
+  "session_walls": 411,
+  "luck_weight": 2.2,
+  "update_form": "win_loss (chess.deal_update, the shared config): 1 / 0.5 / 0 against each other seat on the luck-adjusted result (points - luck_weight * luck)",
   "k": 100.0,
-  "step_per_hand": 4.751143381455799,
+  "step_per_hand": 4.9326362366699,
   "k_provisional": {
    "k": 400.0,
-   "hands": 200
+   "hands": 200,
+   "step_per_hand": 19.7305449466796
   },
-  "sigma_pooled": 78.29469805680955,
-  "hands_for_pm100": 15275,
+  "sigma_pooled": 75.37187675495443,
+  "hands_for_pm100": 14171,
   "display": "max(0, rating)"
  },
  "bots": {
@@ -40,52 +41,52 @@
    ]
   },
   "easy": {
-   "rating": -40,
+   "rating": -93,
    "range95": [
-    -306,
-    201
+    -334,
+    159
    ]
   },
   "medium": {
-   "rating": 2139,
+   "rating": 2206,
    "range95": [
-    1909,
-    2540
+    1972,
+    2607
    ]
   },
   "hard": {
-   "rating": 2394,
+   "rating": 2280,
    "range95": [
-    2167,
-    2740
+    2046,
+    2622
    ]
   },
   "expert-old": {
-   "rating": 2594,
+   "rating": 2569,
    "range95": [
-    2370,
-    2907
+    2321,
+    2894
    ]
   },
   "net-h24": {
-   "rating": 2700,
+   "rating": 2679,
    "range95": [
-    2440,
-    3003
+    2375,
+    2991
    ]
   },
   "net": {
-   "rating": 2834,
+   "rating": 2824,
    "range95": [
-    2560,
-    3115
+    2583,
+    3127
    ]
   },
   "expert": {
-   "rating": 3000,
+   "rating": 2999,
    "range95": [
-    2780,
-    3251
+    2796,
+    3249
    ]
   }
  }

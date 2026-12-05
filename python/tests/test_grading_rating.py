@@ -9,6 +9,7 @@ import math
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 from mahjong.teach.grading import chess
 
@@ -57,6 +58,10 @@ def test_adjusted_games_take_the_luck_off_and_keep_the_rest() -> None:
     adj = gr.adjusted_games([g], "luck")[0]
     assert adj["scores"] == [7.0, -3.0, -1.0, -3.0]
     assert gr.adjusted_games([g], None)[0]["scores"] == g["scores"]
+    # mahjong's luck weight (Brian, 2026-12-06): the luck times the weight comes off
+    assert gr.adjusted_games([g], "luck", 2.0)[0]["scores"] == [4.0, -2.0, 0.0, -2.0]
+    v = gr.seat_variance([g], "luck", weight=2.0)
+    assert v["margin_sd"] == pytest.approx(float(np.std([4.0, -2.0, 0.0, -2.0])))
     assert gr.zero_luck([g]) == {"1:0": [0.0, 0.0, 0.0, 0.0]}
     assert gr.pct(None) == "-" and gr.pct(0.1234) == "12 %"
 
@@ -91,8 +96,6 @@ def test_margin_update_rests_at_the_predicted_gap_and_moves_with_the_surprise() 
 def test_fit_on_synthetic_games_orders_the_bots_and_random_is_pinned() -> None:
     """Three bots of known strength on duplicate walls: the fit orders them, random sits at
     -750, and taking a luck term off that is a function of the wall changes nothing."""
-    import numpy as np
-
     rng = np.random.default_rng(0)
     strength = {"random": -6.0, "mid": 0.0, "top": 6.0}
     games = []
