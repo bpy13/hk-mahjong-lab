@@ -68,3 +68,9 @@ web/playwright-report/
 /runs/p13_drawluck/*
 !/runs/p13_drawluck/summary.md
 !/runs/p13_drawluck/summary.json
+# Task 43: the rating report and proposal (the hands and luck files stay in the workers checkout's runs/p13_grading).
+!/runs/p13_grading/
+/runs/p13_grading/*
+!/runs/p13_grading/report.md
+!/runs/p13_grading/report.json
+!/runs/p13_grading/proposal.json
