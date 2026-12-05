@@ -2,11 +2,31 @@
  "task": 43,
  "status": {
   "rating": "proposed (this file); inbox questions of 2026-12-06 (scale and luck weight; hand-by-hand update form and step), Brian's answer pending",
-  "lines": "Task 43b (Brian's rule of 2026-12-05: the best bot picks, the stable search prices, loss never below 0)"
+  "lines": "proposed (this file, Task 43b); inbox question of 2026-12-06 (the lines, the trivial rule, the accuracy scale), Brian's answer pending"
  },
- "trivial": null,
- "lines": null,
- "accuracy_s": null,
+ "trivial": {
+  "rule": "forced (one legal move) or flat (every scored move's loss under 0.2 points or its 95 % range covers 0); no grade word, counts in no score",
+  "share_by_band": {
+   "easy": 0.21164021164021163,
+   "net-t5.92": 0.285005872373744,
+   "net-t4.47": 0.2622079906848119,
+   "net-t3.07": 0.24073377941508156,
+   "medium": 0.2395297010681626,
+   "hard": 0.21602205329546403,
+   "expert-old-belief": 0.2045044270609473,
+   "expert-old": 0.20644329896907215,
+   "stage": 0.1979909267660402,
+   "net-h24": 0.1977820468040517,
+   "net": 0.1861799217731421
+  }
+ },
+ "lines": {
+  "great": 0.5,
+  "good": 1.0,
+  "inaccuracy": 3.5,
+  "mistake": 5.5
+ },
+ "accuracy_s": 5.0494326431113725,
  "luck": {
   "value": "runs/p13_distill/value-distilled.mjnn (Task 40e), the drawer's view, all four seats",
   "events": "the deal (each seat at its first turn, 32 sampled hands) and every wall draw after it (count-weighted mean over the unseen pool); terms centred over the seats",
@@ -88,5 +108,75 @@
     3251
    ]
   }
+ },
+ "loss": {
+  "rule": "Brian, 2026-12-05/06: the best move is the stronger bot's pick (k3-n128-fast-full); loss = stable EV of that pick minus stable EV of the move played, never below 0; every EV from the stable search (k3-n64-fast-d4 + the distilled value head)",
+  "best": "a played move at or above the pick is graded Best alongside the pick",
+  "display": "where the played move scores at or above the pick the app shows each move's stable EV as it is, not a 0 difference; the grade word is still Best (Brian, 2026-12-05)"
+ },
+ "lines_words": [
+  "great",
+  "good",
+  "inaccuracy",
+  "mistake",
+  "blunder"
+ ],
+ "lines_rule": {
+  "top_band": "net",
+  "medium_band": "medium",
+  "good_share": 0.1,
+  "inaccuracy_share": 0.03,
+  "mistake_share": 0.03,
+  "min_great": 0.2,
+  "ratio": 1.5,
+  "step": 0.5,
+  "noise_half_width": 0.594664,
+  "noise_paired_bound": 0.846916,
+  "raw": [
+   0.594664,
+   0.7594,
+   3.4336639999999954,
+   3.2863899999999977
+  ],
+  "alternatives": {
+   "step 0.1": [
+    0.6,
+    0.9,
+    3.4,
+    5.1
+   ],
+   "great from the paired bound": [
+    1.0,
+    1.5,
+    3.5,
+    5.5
+   ],
+   "today": [
+    0.3,
+    1.0,
+    3.0,
+    8.0
+   ]
+  }
+ },
+ "lines_stable_best": {
+  "great": 0.5,
+  "good": 2.0,
+  "inaccuracy": 6.0,
+  "mistake": 9.0
+ },
+ "today": {
+  "great": 0.3,
+  "good": 1.0,
+  "inaccuracy": 3.0,
+  "mistake": 8.0
+ },
+ "accuracy": "mean over non-trivial decisions of 100 * exp(-loss / accuracy_s)",
+ "apl": "mean points lost over non-trivial decisions",
+ "elo_from_apl": {
+  "a": 1015.3041404618726,
+  "b": 242.97652005642152,
+  "rms_residual": 586.6618992281293,
+  "scale": "Task 40 per-hand Elo of the rungs; own positions, so not for comparing players"
  }
 }

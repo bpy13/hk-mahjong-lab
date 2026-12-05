@@ -105,6 +105,12 @@ Limits and traps found so far, newest first within each section.
   of the distilled head) took 6.5 s and `netsearch` `k3-n128` 0.9 s a decision; the queue's
   pinned jobs are the timings to size by (Task 43's job 859 sizes the run from the unpinned
   figures, so it is an upper bound).
+- **The stable relabelling's `loss_se` against the pick is an upper bound.** In
+  `runs/p13_mistakes_stable/decisions-*.jsonl` (main checkout `repo\hk-mahjong-lab`, not the
+  worktrees: pass `--src`) `loss_se` is the sum of two moves' errors whenever neither the pick nor
+  the played move is the stable best (`mine_mistakes.stable_loss`), about half the decisions; its
+  median is 0.85 against 0.60 for the played move's own `moves[].loss_se`. Measure noise (the great
+  line) on the per-move errors, not on that field (Task 43b, 2026-12-06).
 - **A seats-swapped check must pin every half.** `split_by_rotation` tags all four seats of a
   game `/A` or `/B` by rotation parity, so the A games and the B games never meet. In
   `chess.fit_ratings` (one pin, `random/A`) the B half then floats free: the least-squares
