@@ -66,6 +66,11 @@ BOTS: dict[str, str] = {
         "belief=models/belief-order.mjnn,weights=1,threads=1"
     ),
 }
+#: More bots for Task 41's rungs (the expert knee, temperature probes): a JSON file of name -> spec
+#: named by this variable. An environment variable, not a call, so the worker processes see it.
+EXTRA_BOTS_ENV = "GRADING_EXTRA_BOTS"
+if os.environ.get(EXTRA_BOTS_ENV):
+    BOTS.update(json.loads(Path(os.environ[EXTRA_BOTS_ENV]).read_text(encoding="utf-8")))
 OLD_LUCK_SPEC = "net:path=runs/luckless48/final.mjnn,temperature=1"
 
 
@@ -155,9 +160,11 @@ def _play_block(job: tuple[str, str, list[tuple[int, int]]]) -> list[dict[str, A
     return [play_hand(a, b, w, r) for w, r in todo]
 
 
-def stage_play(out: Path, walls: int, bots: list[str]) -> None:
+def stage_play(
+    out: Path, walls: int, bots: list[str], pairs: list[tuple[str, str]] | None = None
+) -> None:
     jobs = []
-    for a, b in pairings(bots):
+    for a, b in pairs if pairs is not None else pairings(bots):
         done = {hand_key(h) for h in read_jsonl(out / "hands" / f"{a}__{b}.jsonl")}
         seed = pair_seed(a, b)
         todo = [
@@ -167,7 +174,7 @@ def stage_play(out: Path, walls: int, bots: list[str]) -> None:
         for lo in range(0, len(todo), 2 * ROTATIONS):
             jobs.append((a, b, todo[lo : lo + 2 * ROTATIONS]))
     # the costly bots first, so the tail of the run is short
-    cost = {"expert": 4, "expert-old": 2}
+    cost = {"expert": 4, "expert-old": 2, "expert-knee": 2}
     jobs.sort(key=lambda j: -(cost.get(j[0], 1) + cost.get(j[1], 1)))
     n_hands = sum(len(j[2]) for j in jobs)
     log(f"play: {n_hands} hands in {len(jobs)} blocks ({threads()} workers)")
@@ -233,10 +240,15 @@ def _old_luck(job: tuple[str, str, int]) -> tuple[str, str, dict[str, list[float
     return a, b, {k: [x / count[k] for x in acc] for k, acc in sums.items()}
 
 
-def stage_luck(out: Path, bots: list[str], old: bool = True) -> None:
+def stage_luck(
+    out: Path,
+    bots: list[str],
+    old: bool = True,
+    pairs: list[tuple[str, str]] | None = None,
+) -> None:
     jobs = []
     old_jobs = []
-    for a, b in pairings(bots):
+    for a, b in pairs if pairs is not None else pairings(bots):
         hands = read_jsonl(out / "hands" / f"{a}__{b}.jsonl")
         done = {hand_key(h) for h in read_jsonl(out / "luck" / f"{a}__{b}.jsonl")}
         todo = [h for h in hands if hand_key(h) not in done]

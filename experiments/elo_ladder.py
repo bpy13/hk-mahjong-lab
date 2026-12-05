@@ -50,6 +50,8 @@ import zlib
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "python"))
 
@@ -746,11 +748,215 @@ def markdown(res: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+# -- Task 41: the expert rung and the app's five levels (subcommand `top`) -------------------
+
+KNEE = "expert-knee"
+KNEE_SPEC = (
+    f"netsearch:path={NET},candidates=2,samples=64,rollout=fast,"
+    "belief=models/belief-order.mjnn,weights=1,threads=1"
+)
+"""Task 39's expert, ``k2-n64-fast-full`` (phone 326 ms a move, 546 at p95)."""
+TOP_SESSION = 443
+"""Task 43's session length (walls): it puts the analysis bot ``k3-n128-fast-full`` at 3,000."""
+TOP_LEVELS = 5
+TOP_NEIGHBOURS = 3
+TOP_MAX_ROUNDS = 4
+TOP_ACCEPT = 100.0
+"""A probe counts as on its target within this many points (a step is about 900)."""
+TOP_APP_LEVELS = ("easy", "medium", "hard")
+"""Rule-based rungs that may fill a level; the networks and old experts stay mining bands."""
+#: Network temperature against rating on Task 43's scale, a first guess to place the probes:
+#: Task 40's ladder (tau 1, 3.07, 4.47, 5.92, 9.46) stretched from its scale onto Task 43's
+#: (random -750, `net` 2,834). The rounds replace it with measured points.
+TAU_GUESS = [(1.0, 2834.0), (3.07, 2064.0), (4.47, 1047.0), (5.92, 452.0), (9.46, -340.0)]
+
+
+def top_tau_for(target: float, measured: list[tuple[float, float]]) -> float:
+    """Temperature whose rating should be ``target``: log-linear through the measured (tau,
+    rating) points, or through :data:`TAU_GUESS` where fewer than two are measured; the end
+    segment is extended past the ends. Clamped to :data:`TAU_RANGE`."""
+    pts = sorted(set(measured), key=lambda p: p[1])
+    if len({p[1] for p in pts}) < 2:  # fewer than two distinct ratings: no slope to read
+        pts = sorted(TAU_GUESS, key=lambda p: p[1])
+    xs = [p[1] for p in pts]
+    logs = [math.log(p[0]) for p in pts]
+    if xs[0] < target < xs[-1]:
+        lt = float(np.interp(target, xs, logs))
+    else:
+        i = 0 if target <= xs[0] else len(xs) - 2
+        lt = logs[i] + (logs[i + 1] - logs[i]) / (xs[i + 1] - xs[i]) * (target - xs[i])
+    return min(max(math.exp(lt), TAU_RANGE[0]), TAU_RANGE[1])
+
+
+def top_targets(random: float, knee: float, levels: int = TOP_LEVELS) -> list[float]:
+    """The ``levels`` ratings at equal steps from ``random`` up to the knee."""
+    return [random + i * (knee - random) / (levels - 1) for i in range(levels)]
+
+
+def top_fill(
+    ratings: dict[str, float], targets: list[float], probes: set[str], final: bool = False
+) -> tuple[dict[int, str], list[int]]:
+    """Level index -> rung for each interior target, and the targets still open. A rung fills a
+    target when it is the nearest unused one and within a quarter step (an app level) or
+    :data:`TOP_ACCEPT` points (a probe). With ``final`` the nearest rung fills it anyway."""
+    step = (targets[-1] - targets[0]) / (len(targets) - 1)
+    pool = [n for n in ratings if n in TOP_APP_LEVELS or n in probes]
+    filled: dict[int, str] = {}
+    for i in range(1, len(targets) - 1):
+        left = [n for n in pool if n not in filled.values()]
+        if not left:
+            continue
+        d, n = min((abs(ratings[n] - targets[i]), n) for n in left)
+        if final or d <= (TOP_ACCEPT if n in probes else step / 4):
+            filled[i] = n
+    return filled, [i for i in range(1, len(targets) - 1) if i not in filled]
+
+
+def top_pairs(
+    order: list[str], probes: dict[str, float], ratings: dict[str, float]
+) -> list[tuple[str, str]]:
+    """The knee plays every other bot; each probe plays the :data:`TOP_NEIGHBOURS` rungs nearest
+    its measured (or guessed) rating. Pairs follow ``order`` (the seed follows the name order)."""
+    pos = {n: i for i, n in enumerate(order)}
+    pairs: set[tuple[str, str]] = set()
+    for a in order:
+        if a != KNEE:
+            pairs.add((a, KNEE) if pos[a] < pos[KNEE] else (KNEE, a))
+    for p, tau in probes.items():
+        guess = ratings.get(
+            p,
+            float(
+                np.interp(
+                    math.log(tau), [math.log(t) for t, _ in TAU_GUESS], [r for _, r in TAU_GUESS]
+                )
+            ),
+        )
+        near = sorted(
+            (a for a in order if a not in probes and a != "expert"),
+            key=lambda a: abs(ratings.get(a, 0.0) - guess),
+        )[:TOP_NEIGHBOURS]
+        pairs.update((a, p) if pos[a] < pos[p] else (p, a) for a in near)
+    return sorted(pairs, key=lambda ab: (pos[ab[0]], pos[ab[1]]))
+
+
+def stage_top(out: Path, grading: Path, walls: int, resamples: int) -> None:
+    """Task 41: rate the expert knee on Task 43's scale, place probe rungs at equal steps and
+    write the five levels. Resumable: hands and luck terms live in ``grading`` (``hands``,
+    ``luck``), the rounds in ``<out>/top.json``; a rerun carries on from there."""
+    import grading_rating as gr  # noqa: PLC0415 (after the env var below is read at import)
+
+    state_path = out / "top.json"
+    state: dict[str, Any] = {"extra": {KNEE: KNEE_SPEC}, "probes": {}, "ratings": {}}
+    if state_path.exists():
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+    for _round in range(TOP_MAX_ROUNDS + 1):
+        # the workers (fresh processes) read the extra bots from this file when they import
+        # grading_rating; this process takes them from the same dict
+        write_json(out / "extra_bots.json", state["extra"])
+        gr.BOTS.update(state["extra"])
+        order = list(gr.BOTS)
+        pairs = top_pairs(order, state["probes"], state["ratings"])
+        log(f"round {_round}: {len(pairs)} pairings, bots {order}")
+        gr.stage_play(grading, walls, order, pairs)
+        gr.stage_luck(grading, order, old=False, pairs=pairs)
+        games = gr.load(grading, order)["games"]
+        last = _round == TOP_MAX_ROUNDS
+        f = gr.fit(gr.adjusted_games(games, "luck"), gr.zero_luck(games), TOP_SESSION, 0)
+        state["ratings"] = {n: float(r) for n, r in f["ratings"].items()}
+        targets = top_targets(state["ratings"][ZERO], state["ratings"][KNEE])
+        filled, open_ = top_fill(state["ratings"], targets, set(state["probes"]))
+        log(
+            "ratings "
+            + ", ".join(
+                f"{n} {r:.0f}" for n, r in sorted(state["ratings"].items(), key=lambda x: x[1])
+            )
+            + f"; targets {[round(t) for t in targets]}; open {open_}"
+        )
+        if open_ and not last:
+            measured = [(t, state["ratings"][n]) for n, t in state["probes"].items()]
+            for i in open_:
+                tau = round(top_tau_for(targets[i], measured), 2)
+                name = tau_name(tau)
+                while name in state["probes"]:  # the rule cannot reach this target: step aside
+                    tau = round(tau * 1.05, 2)
+                    name = tau_name(tau)
+                state["extra"][name] = net_spec(tau)
+                state["probes"][name] = tau
+                measured.append((tau, targets[i]))  # keeps two open targets apart
+                log(f"target {i} ({targets[i]:.0f}): new probe {name}")
+        write_json(state_path, state)
+        if not open_ or last:
+            break
+    games = gr.load(grading, order)["games"]
+    final = gr.fit(gr.adjusted_games(games, "luck"), gr.zero_luck(games), TOP_SESSION, resamples)
+    top_report(out, order, state, final, games)
+
+
+def top_report(
+    out: Path, order: list[str], state: dict[str, Any], final: dict[str, Any], games: list[Any]
+) -> None:
+    ratings = {n: float(r) for n, r in final["ratings"].items()}
+    ranges = {n: [round(x) for x in final["range95"].get(n, (r, r))] for n, r in ratings.items()}
+    targets = top_targets(ratings[ZERO], ratings[KNEE])
+    filled, _ = top_fill(ratings, targets, set(state["probes"]), final=True)
+    names = {0: ZERO, **filled, TOP_LEVELS - 1: KNEE}
+    names_app = ["random", "easy", "medium", "hard", "expert"]
+    specs = {n: state["extra"].get(n) for n in order}
+    levels = []
+    for i, app in enumerate(names_app):
+        n = names[i]
+        levels.append(
+            {
+                "app_level": app,
+                "rung": n,
+                "setting": specs[n] if n in state["extra"] else LEVELS.get(n, n),
+                "target": round(targets[i]),
+                "rating": round(ratings[n]),
+                "shown": max(0, round(ratings[n])),
+                "range95": ranges[n],
+                "phone_ms_move": {"expert-knee": "326 (546 at the 95th percentile, Task 39)"}.get(
+                    n, "not measured"
+                ),
+            }
+        )
+    res = {
+        "task": 41,
+        "session_walls": TOP_SESSION,
+        "walls": len({g["deal"] for g in games}),
+        "hands": len(games),
+        "ratings": {n: {"rating": round(r), "range95": ranges[n]} for n, r in ratings.items()},
+        "probes": state["probes"],
+        "levels": levels,
+    }
+    write_json(out / "top_result.json", res)
+    ladder = out / "ladder.json"
+    if ladder.exists():
+        d = json.loads(ladder.read_text(encoding="utf-8"))
+        d["top"] = res
+        write_json(ladder, d)
+    lines = [
+        "| level | rung | rating | shown | 95 % range | target | phone ms a move |",
+        "|---|---|---:|---:|---|---:|---|",
+    ]
+    for lv in levels:
+        lines.append(
+            f"| {lv['app_level']} | `{lv['rung']}` | {lv['rating']} | {lv['shown']} | "
+            f"[{lv['range95'][0]}, {lv['range95'][1]}] | {lv['target']} | {lv['phone_ms_move']} |"
+        )
+    (out / "top.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print("\n".join(lines))
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    ap.add_argument("stage", choices=["timing", "span", "rungs", "fit", "report", "all"])
+    ap.add_argument("stage", choices=["timing", "span", "rungs", "fit", "report", "all", "top"])
+    ap.add_argument(
+        "--grading", default="runs/p13_grading", help="top: Task 43's hands and luck terms"
+    )
+    ap.add_argument("--walls", type=int, default=50, help="top: walls a pairing")
+    ap.add_argument("--resamples", type=int, default=200, help="top: bootstrap resamples")
     ap.add_argument("--quick", action="store_true", help="1/25 of the walls, cheap searches")
     ap.add_argument("--session", type=int, default=chess.SESSION_DEALS)
     ap.add_argument("--zero-rating", type=float, default=chess.RANDOM_RATING)
@@ -761,6 +967,17 @@ def main() -> None:
 
     if not Path(mahjong.__file__).resolve().is_relative_to(ROOT):
         sys.exit(f"mahjong imports from {mahjong.__file__}, not from {ROOT}")
+    if args.stage == "top":
+        out = Path(args.out) if args.out else ROOT / "runs" / "p13_ladder"
+        out.mkdir(parents=True, exist_ok=True)
+        os.environ["GRADING_EXTRA_BOTS"] = str(out / "extra_bots.json")
+        grading = Path(args.grading)
+        write_json(out / "extra_bots.json", {})  # replaced by stage_top before the first play
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        stage_top(
+            out, grading if grading.is_absolute() else ROOT / grading, args.walls, args.resamples
+        )
+        return
     default_out = ROOT / "runs" / ("p13_ladder_quick" if args.quick else "p13_ladder")
     out = Path(args.out) if args.out else default_out
     lad = Ladder(out, args.quick, args.session, args.zero_rating)
