@@ -34,6 +34,7 @@ import os
 import sys
 import time
 import zlib
+from collections.abc import Callable, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -422,17 +423,47 @@ def pct(x: float | None, digits: int = 0) -> str:
     return "-" if x is None else f"{100 * x:.{digits}f} %"
 
 
+PDF0 = 1 / math.sqrt(2 * math.pi)
+"""Slope of the normal win chance at an even gap: the margin step that converges as fast as
+``deal_update`` with ``k`` is ``PDF0 * k / sqrt(session)``."""
+
+
+def margin_update(
+    rating: float,
+    results: Sequence[tuple[float, float, float]],
+    step: float,
+    session: int,
+    sigma: float,
+) -> float:
+    """Trial form of the hand-by-hand update (not in the shared :mod:`chess` config): the rating
+    moves by ``step`` times, summed over the other seats, the standardised adjusted difference
+    ``d / sigma`` minus the gap the two ratings predict for it. Its fixed point is the fitted
+    rating (the fit is defined by ``mu / sigma``), where :func:`chess.deal_update` settles where
+    the per-hand win share equals the session model's one-hand chance."""
+    scale = chess.POINTS_PER_Z * math.sqrt(session)
+    return rating + step * sum(d / sigma - (rating - o) / scale for o, _, d in results)
+
+
 def update_paths(
-    games: list[dict[str, Any]], ratings: dict[str, float], name: str, session: int, ks: list[float]
+    games: list[dict[str, Any]],
+    ratings: dict[str, float],
+    name: str,
+    session: int,
+    ks: list[float],
+    sigma: float,
 ) -> dict[str, Any]:
-    """How ``name``'s rating moves hand by hand under :func:`chess.deal_update` against the
-    fitted ratings of its opponents, from 1500 and from its own fitted rating: the rating after
-    10, 50, 100, 200, 500 and all hands, the standard deviation of the second half of the
-    path from the fitted start (the jitter a steady player sees), and the hands until the path
-    from 1500 first crosses halfway to the fitted rating."""
+    """How ``name``'s rating moves hand by hand against the fitted ratings of its opponents,
+    from 1500 and from its own fitted rating: the rating after 10, 50, 100, 200, 500 and all
+    hands, the standard deviation of the second half of the path from the fitted start (the
+    jitter a steady player sees), and the hands until the path from 1500 first crosses halfway
+    to the fitted rating. Two forms for each ``k``: :func:`chess.deal_update` (win / draw / loss
+    against each other seat) and :func:`margin_update` at the matched step. The hands come in
+    a seeded random order (as a player meets opponents), not grouped by pairing as the files
+    hold them."""
     seq = [g for g in games if name in g["players"]]
     seq.sort(key=lambda g: (g["deal"], g["rotation"]))
-    results = []
+    np.random.default_rng(SEED).shuffle(seq)
+    results: list[list[tuple[float, float, float]]] = []
     for g in seq:
         for i, n in enumerate(g["players"]):
             if n != name:
@@ -440,34 +471,65 @@ def update_paths(
             mine = g["scores"][i]
             results.append(
                 [
-                    (ratings[o], 1.0 if mine > sc else 0.5 if mine == sc else 0.0)
+                    (ratings[o], 1.0 if mine > sc else 0.5 if mine == sc else 0.0, mine - sc)
                     for j, (o, sc) in enumerate(zip(g["players"], g["scores"], strict=True))
                     if j != i and o != name
                 ]
             )
     target = ratings[name]
-    out: dict[str, Any] = {"hands": len(results), "fitted": target, "paths": {}}
+    out: dict[str, Any] = {"hands": len(results), "fitted": target, "sigma": sigma, "paths": {}}
     marks = [10, 50, 100, 200, 500, len(results)]
+    Results = list[tuple[float, float, float]]
     for k in ks:
-        path_1500 = [1500.0]
-        path_fit = [target]
-        for res in results:
-            path_1500.append(chess.deal_update(path_1500[-1], res, k=k, session=session))
-            path_fit.append(chess.deal_update(path_fit[-1], res, k=k, session=session))
-        half = next(
-            (i for i, r in enumerate(path_1500) if abs(r - target) <= abs(1500 - target) / 2),
-            None,
-        )
-        second = np.asarray(path_fit[len(path_fit) // 2 :])
-        out["paths"][str(k)] = {
-            "step": k / math.sqrt(session),
-            "from_1500": {str(m): round(path_1500[min(m, len(path_1500) - 1)]) for m in marks},
-            "from_fitted_sd": float(second.std()),
-            "from_fitted_end": round(path_fit[-1]),
-            "hands_to_halfway": half,
-            "largest_move": float(np.abs(np.diff(path_1500)).max()),
+        step = k / math.sqrt(session)
+
+        def win_loss(r: float, res: Results, k: float = k) -> float:
+            return chess.deal_update(r, [(o, s) for o, s, _ in res], k=k, session=session)
+
+        def margin(r: float, res: Results, step: float = step) -> float:
+            return margin_update(r, res, PDF0 * step, session, sigma)
+
+        forms: dict[str, Callable[[float, Results], float]] = {
+            "win_loss": win_loss,
+            "margin": margin,
         }
+        for form, upd in forms.items():
+            path_1500 = [1500.0]
+            path_fit = [target]
+            for res in results:
+                path_1500.append(upd(path_1500[-1], res))
+                path_fit.append(upd(path_fit[-1], res))
+            half = next(
+                (i for i, r in enumerate(path_1500) if abs(r - target) <= abs(1500 - target) / 2),
+                None,
+            )
+            second = np.asarray(path_fit[len(path_fit) // 2 :])
+            out["paths"][f"{k}/{form}"] = {
+                "k": k,
+                "form": form,
+                "step": step if form == "win_loss" else PDF0 * step,
+                "from_1500": {str(m): round(path_1500[min(m, len(path_1500) - 1)]) for m in marks},
+                "from_fitted_sd": float(second.std()),
+                "from_fitted_mean": float(second.mean()),
+                "from_fitted_end": round(path_fit[-1]),
+                "hands_to_halfway": half,
+                "largest_move": float(np.abs(np.diff(path_1500)).max()),
+            }
     return out
+
+
+def seat_swapped_fits(
+    games: list[dict[str, Any]], session: int, resamples: int
+) -> dict[str, dict[str, Any]]:
+    """The equal-players check: the hands of rotations 0 and 2 (``"A"``) and of 1 and 3
+    (``"B"``) fitted apart, random pinned in each (:func:`fit`). Between the halves every
+    pairing's two bots swap seat pairs, so the two fits should agree within their ranges."""
+    return {
+        tag: fit(
+            [g for g in games if g["rotation"] % 2 == parity], zero_luck(games), session, resamples
+        )
+        for tag, parity in (("A", 0), ("B", 1))
+    }
 
 
 def stage_report(out: Path, bots: list[str], resamples: int) -> str:
@@ -490,38 +552,31 @@ def stage_report(out: Path, bots: list[str], resamples: int) -> str:
     top = max(fits["new"]["ratings"], key=lambda n: fits["new"]["ratings"][n])
     order = sorted(bots, key=lambda n: fits["new"]["ratings"][n])
 
-    # seats swapped: each name split by the rotation's parity (A: rotations 0 and 2, where `a`
-    # sits in seats 0 and 2; B: 1 and 3)
-    from mahjong.teach.grading.rating import split_by_rotation
-
+    # seats swapped: the hands of rotations 0 and 2 (half A) and of 1 and 3 (half B) fitted
+    # apart, random pinned in each; between the halves every pairing's two bots swap seat pairs,
+    # so equal play must come out equal. (Tagging names `/A` and `/B` in one fit does not work:
+    # the A games and the B games never meet, and the unpinned half floats free of the pin.)
+    luck_games = adjusted_games(games, "luck")
     by_deal: dict[str, list[dict[str, Any]]] = {}
-    for g in adjusted_games(games, "luck"):
+    for g in luck_games:
         by_deal.setdefault(g["deal"], []).append(g)
-    ordered = [g for d in by_deal.values() for g in sorted(d, key=lambda g: g["rotation"])]
-    halves = split_by_rotation(ordered, lambda k: k % 2)
-    half_fit = chess.fit_ratings(
-        chess.pair_diffs(halves, zero_luck(halves), 1.0), "random/A", base, chess.RANDOM_RATING
-    )
-    half_ci = chess.bootstrap(
-        halves,
-        zero_luck(halves),
-        "random/A",
-        base,
-        1.0,
-        resamples=max(resamples // 2, 20),
-        seed=SEED,
-        zero_value=chess.RANDOM_RATING,
-    )
+    half_fits = seat_swapped_fits(luck_games, base, max(resamples // 2, 20))
 
-    # variance cut per pairing
+    # variance cut per pairing, and the per-hand check of the session model: the share of seat
+    # pairs where `a`'s adjusted result beat `b`'s (ties half) against `deal_expected` from the
+    # fitted gap (what the app's hand-by-hand update assumes; the same at any session length)
     raw_pairs = fits["raw"]["pairs"]
+    new_ratings = fits["new"]["ratings"]
     cuts = []
     for key, p in sorted(fits["new"]["pairs"].items()):
+        d = p.values()
         row = {
             "a": key[0],
             "b": key[1],
             "walls": len(p.by_deal),
             "hands": len(p.values()) // 2,
+            "win_share": float(np.mean((d > 0) + 0.5 * (d == 0))),
+            "model_share": chess.deal_expected(new_ratings[key[0]], new_ratings[key[1]], base),
             "sd_raw": float(np.std(raw_pairs[key].values(), ddof=1)),
             "sd_new": float(np.std(p.values(), ddof=1)),
             "cut_new": safe_cut(raw_pairs[key], p),
@@ -532,13 +587,16 @@ def stage_report(out: Path, bots: list[str], resamples: int) -> str:
         cuts.append(row)
 
     ks = [20.0, 100.0, 400.0]
+    # one SD for the app's margin form: the adjusted seat difference pooled over every pairing
+    sigma = float(np.concatenate([p.values() for p in fits["new"]["pairs"].values()]).std())
     paths = {
         n: update_paths(
-            adjusted_games(games, "luck"),
-            {m: rescale(r, base, session) for m, r in fits["new"]["ratings"].items()},
+            luck_games,
+            {m: rescale(r, base, session) for m, r in new_ratings.items()},
             n,
             session,
             ks,
+            sigma,
         )
         for n in ("net", "medium")
         if n in bots
@@ -561,15 +619,15 @@ def stage_report(out: Path, bots: list[str], resamples: int) -> str:
                 "old_265": round(fits["old"]["ratings"][n]) if "old" in fits else None,
                 "start_only_265": round(fits["start_only"]["ratings"][n]),
                 "draws_only_265": round(fits["draws_only"]["ratings"][n]),
-                "half_a": round(rescale(half_fit[f"{n}/A"], base, session)),
-                "half_b": round(rescale(half_fit[f"{n}/B"], base, session)),
+                "half_a": round(rescale(half_fits["A"]["ratings"][n], base, session)),
+                "half_b": round(rescale(half_fits["B"]["ratings"][n], base, session)),
                 "half_a_range95": [
                     round(rescale(x, base, session))
-                    for x in half_ci.get(f"{n}/A", (math.nan, math.nan))
+                    for x in half_fits["A"]["range95"].get(n, (math.nan, math.nan))
                 ],
                 "half_b_range95": [
                     round(rescale(x, base, session))
-                    for x in half_ci.get(f"{n}/B", (math.nan, math.nan))
+                    for x in half_fits["B"]["range95"].get(n, (math.nan, math.nan))
                 ],
                 "hands_for_100_from_range": int(
                     math.ceil(n_hands[n] * ((hi - lo) / 2 * math.sqrt(session / base) / 100) ** 2)
@@ -631,8 +689,10 @@ def stage_report(out: Path, bots: list[str], resamples: int) -> str:
     proposal = {
         "task": 43,
         "status": {
-            "rating": "proposed (this file); Brian's answer pending",
-            "lines": "waiting: inbox question of 2026-12-05 (which loss the grade lines use)",
+            "rating": "proposed (this file); inbox questions of 2026-12-06 (scale and luck "
+            "weight; hand-by-hand update form and step), Brian's answer pending",
+            "lines": "Task 43b (Brian's rule of 2026-12-05: the best bot picks, the stable "
+            "search prices, loss never below 0)",
         },
         "trivial": None,
         "lines": None,
@@ -645,8 +705,12 @@ def stage_report(out: Path, bots: list[str], resamples: int) -> str:
             "zero_rating": chess.RANDOM_RATING,
             "session_walls": session,
             "luck_weight": 1.0,
-            "k": 20.0,
-            "step_per_hand": 20.0 / math.sqrt(session),
+            "update_form": "win_loss (chess.deal_update, the shared config); the margin form "
+            "is measured beside it in report.json `update`",
+            "k": 100.0,
+            "step_per_hand": 100.0 / math.sqrt(session),
+            "k_provisional": {"k": 400.0, "hands": 200},
+            "sigma_pooled": sigma,
             "hands_for_pm100": hands_for_half_width(session),
             "display": "max(0, rating)",
         },
@@ -708,9 +772,10 @@ def markdown(res: dict[str, Any]) -> str:
         )
     lines += [
         "",
-        "Half A / half B: the same bot rated from the rotations where it sits in seats 0 and 2 "
-        "and from those where it sits in 1 and 3 (random/A pinned); equal play must come out "
-        "equal.",
+        "Half A / half B: the same bot rated from the hands of rotations 0 and 2 alone and from "
+        "those of rotations 1 and 3 alone (random pinned in each); between the halves every "
+        "pairing's two bots swap seat pairs, so equal play must come out equal within the "
+        "halves' ranges (about 1.4 x the full range).",
         "",
         "## Variance",
         "",
@@ -745,10 +810,14 @@ def markdown(res: dict[str, Any]) -> str:
         lines.append(row(n, f"{r['mean']:+.2f}", f"{r['se']:.2f}", r["n"]))
     lines += [
         "",
-        "## Pairings: variance cut of the seat difference",
+        "## Pairings: variance cut of the seat difference, and the per-hand win share",
         "",
-        row("a", "b", "walls", "SD raw", "SD new", "cut new", "cut old"),
-        "|---|---|---:|---:|---:|---:|---:|",
+        "`a` ahead: the share of seat pairs where `a`'s adjusted result beat `b`'s (ties half); "
+        "model: what the session model predicts for one hand from the fitted gap "
+        "(`deal_expected`), which the hand-by-hand update assumes.",
+        "",
+        row("a", "b", "walls", "SD raw", "SD new", "cut new", "cut old", "`a` ahead", "model"),
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for p in res["pairings"]:
         lines.append(
@@ -760,15 +829,29 @@ def markdown(res: dict[str, Any]) -> str:
                 f"{p['sd_new']:.1f}",
                 pct(p["cut_new"]),
                 pct(p["cut_old"]),
+                pct(p["win_share"]),
+                pct(p["model_share"]),
             )
         )
-    lines += ["", "## A player's rating hand by hand (`deal_update`, session as above)", ""]
+    lines += [
+        "",
+        "## A player's rating hand by hand (session as above)",
+        "",
+        "Two forms at each `k`: `win_loss` is the shared config's `deal_update` (1 / 0.5 / 0 "
+        "against each other seat, step `k / sqrt(N)`); `margin` moves by the standardised "
+        "adjusted difference minus the gap the ratings predict, at the step that converges as "
+        "fast (`PDF0 * k / sqrt(N)`, SD of the adjusted seat difference pooled over the "
+        "pairings). Hands in a seeded random order. `steady mean` is where a player of the "
+        "fitted strength settles (second half of the path from the fitted rating).",
+        "",
+    ]
     for n, u in res["update"].items():
         lines += [
-            f"**{n}** ({u['hands']} hands, fitted {u['fitted']:.0f}):",
+            f"**{n}** ({u['hands']} hands, fitted {u['fitted']:.0f}, sigma {u['sigma']:.1f}):",
             "",
             row(
                 "k",
+                "form",
                 "step a hand",
                 "after 10",
                 "50",
@@ -777,17 +860,19 @@ def markdown(res: dict[str, Any]) -> str:
                 "500",
                 "all",
                 "hands to halfway",
+                "steady mean",
                 "jitter SD (steady)",
                 "largest move",
             ),
-            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+            "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ]
-        for k, p in u["paths"].items():
+        for p in u["paths"].values():
             f = p["from_1500"]
             half = p["hands_to_halfway"]
             lines.append(
                 row(
-                    k,
+                    f"{p['k']:.0f}",
+                    p["form"],
                     f"{p['step']:.2f}",
                     f["10"],
                     f["50"],
@@ -796,6 +881,7 @@ def markdown(res: dict[str, Any]) -> str:
                     f["500"],
                     f[str(u["hands"])],
                     "not reached" if half is None else half,
+                    f"{p['from_fitted_mean']:.0f}",
                     f"{p['from_fitted_sd']:.0f}",
                     f"{p['largest_move']:.1f}",
                 )

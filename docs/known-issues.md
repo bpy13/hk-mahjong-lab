@@ -105,3 +105,11 @@ Limits and traps found so far, newest first within each section.
   of the distilled head) took 6.5 s and `netsearch` `k3-n128` 0.9 s a decision; the queue's
   pinned jobs are the timings to size by (Task 43's job 859 sizes the run from the unpinned
   figures, so it is an upper bound).
+- **A seats-swapped check must pin every half.** `split_by_rotation` tags all four seats of a
+  game `/A` or `/B` by rotation parity, so the A games and the B games never meet. In
+  `chess.fit_ratings` (one pin, `random/A`) the B half then floats free: the least-squares
+  solver returns the half whose ratings sum to zero, about 1,700 points below A in Task 43's
+  first report, which read like a seat effect (the seat means were flat). Fit each half apart
+  with random pinned (`seat_swapped_fits` in `experiments/grading_rating.py`). Task 40's
+  `fit_strengths` is safe only because its default pin normalises both halves the same way
+  (Task 43, 2026-12-06).

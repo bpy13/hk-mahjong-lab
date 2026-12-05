@@ -61,6 +61,33 @@ def test_adjusted_games_take_the_luck_off_and_keep_the_rest() -> None:
     assert gr.pct(None) == "-" and gr.pct(0.1234) == "12 %"
 
 
+def test_margin_update_rests_at_the_predicted_gap_and_moves_with_the_surprise() -> None:
+    session, sigma = 443, 78.0
+    scale = chess.POINTS_PER_Z * math.sqrt(session)
+    # the other seats' adjusted differences equal what the gaps predict: no move
+    res = [(o, 1.0, sigma * (2000.0 - o) / scale) for o in (1500.0, 1800.0, 2300.0)]
+    assert gr.margin_update(2000.0, res, 1.9, session, sigma) == pytest.approx(2000.0)
+    # one more point than predicted against each seat moves the rating up by 3 * step / sigma
+    up = [(o, 1.0, d + 1.0) for o, _, d in res]
+    assert gr.margin_update(2000.0, up, 1.9, session, sigma) == pytest.approx(
+        2000.0 + 3 * 1.9 / sigma
+    )
+    # the matched step converges like deal_update with the same k at an even gap
+    even = [(2000.0, 1.0, 0.0)]
+    k = 100.0
+    dwin = chess.deal_update(2000.0, [(2000.0, 1.0)], k=k, session=session) - 2000.0
+    dmar = gr.margin_update(
+        2000.0, [(2000.0, 1.0, 0.1)], gr.PDF0 * k / math.sqrt(session), session, sigma
+    )
+    # a small nudge of the rating changes both expected results at the same rate
+    slope_win = (chess.deal_update(2001.0, [(2000.0, 1.0)], k=k, session=session) - 2001.0) - dwin
+    slope_mar = (
+        gr.margin_update(2001.0, even, gr.PDF0 * k / math.sqrt(session), session, sigma) - 2001.0
+    ) - (gr.margin_update(2000.0, even, gr.PDF0 * k / math.sqrt(session), session, sigma) - 2000.0)
+    assert slope_win == pytest.approx(slope_mar, rel=1e-3)
+    assert dmar > 2000.0
+
+
 def test_fit_on_synthetic_games_orders_the_bots_and_random_is_pinned() -> None:
     """Three bots of known strength on duplicate walls: the fit orders them, random sits at
     -750, and taking a luck term off that is a function of the wall changes nothing."""
@@ -97,3 +124,14 @@ def test_fit_on_synthetic_games_orders_the_bots_and_random_is_pinned() -> None:
     n = gr.session_for_top(adj, 265, 3000.0)
     # the session is a whole number of walls, so the top lands within a few points of 3000
     assert gr.rescale(adj["top"], 265, n) == pytest.approx(3000, abs=10)
+    # seats swapped: each half (rotations 0 and 2; 1 and 3) is a pinned fit of its own, so the
+    # same bot comes out the same in both within the halves' noise
+    halves = gr.seat_swapped_fits(gr.adjusted_games(games, "luck"), 265, 0)
+    for tag in ("A", "B"):
+        r = halves[tag]["ratings"]
+        assert r["random"] == pytest.approx(-750, abs=1e-6)
+        assert r["random"] < r["mid"] < r["top"]
+    gap = adj["top"] - adj["random"]
+    for n in ("mid", "top"):
+        a, b = halves["A"]["ratings"][n], halves["B"]["ratings"][n]
+        assert a == pytest.approx(b, abs=gap / 4)
