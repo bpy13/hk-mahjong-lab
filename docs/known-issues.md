@@ -105,6 +105,11 @@ Limits and traps found so far, newest first within each section.
   of the distilled head) took 6.5 s and `netsearch` `k3-n128` 0.9 s a decision; the queue's
   pinned jobs are the timings to size by (Task 43's job 859 sizes the run from the unpinned
   figures, so it is an upper bound).
+- **A stray `.mjnn` in `models/` fails `cargo test`.** `crates/search/tests/model_files.rs` plays
+  every `models/*.mjnn` as a policy or a belief network; a file that is neither (Task 15's
+  `risk.mjnn`, left untracked in checkout `hk-mahjong-lab-3`) panics with "not a belief model".
+  Keep study models under `runs/` (the risk files now sit in `runs/risk/`); only the app's
+  networks go in `models/` (Task 43b, 2026-12-06).
 - **The stable relabelling's `loss_se` against the pick is an upper bound.** In
   `runs/p13_mistakes_stable/decisions-*.jsonl` (main checkout `repo\hk-mahjong-lab`, not the
   worktrees: pass `--src`) `loss_se` is the sum of two moves' errors whenever neither the pick nor
