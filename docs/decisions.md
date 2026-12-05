@@ -1,0 +1,1 @@
+- 2026-12-05: the mahjong grade lines wait until a worker finds out why the stable score does not rank the bots by strength (Task 42b); no loss is chosen yet. (Brian, 2026-12-05: "Yes, diagnose first please")
