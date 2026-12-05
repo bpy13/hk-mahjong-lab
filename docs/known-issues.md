@@ -105,6 +105,14 @@ Limits and traps found so far, newest first within each section.
   of the distilled head) took 6.5 s and `netsearch` `k3-n128` 0.9 s a decision; the queue's
   pinned jobs are the timings to size by (Task 43's job 859 sizes the run from the unpinned
   figures, so it is an upper bound).
+- **The test job hangs for hours in a checkout without `web
+ode_modules`.** The project's test
+  command ends with `npx vitest run`; where `web
+ode_modules` is missing, npx asks whether to
+  install vitest and waits on a console nobody answers (jobs 894 and 896, 2026-12-06: cargo and
+  pytest done in 20 minutes, then 2 hours idle at 2 s of CPU). Before `run-project-tests.ps1`,
+  run `npm install` inside `web\` once per checkout (the env's npm; `npm install --prefix web`
+  fails, see above). Cancel a hung job with `jobq.ps1 cancel <id>` (Task 43b, 2026-12-06).
 - **A stray `.mjnn` in `models/` fails `cargo test`.** `crates/search/tests/model_files.rs` plays
   every `models/*.mjnn` as a policy or a belief network; a file that is neither (Task 15's
   `risk.mjnn`, left untracked in checkout `hk-mahjong-lab-3`) panics with "not a belief model".
