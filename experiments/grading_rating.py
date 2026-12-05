@@ -14,9 +14,10 @@ defaults), every action recorded so the hand replays (``<out>/hands/<a>__<b>.jso
 every draw valued by the distilled head) into ``<out>/luck/<a>__<b>.jsonl``, and Task 40's old
 term (the mean points a seat over 4 self-play hands of the hour-72 network at temperature 1 on
 the same wall) into ``<out>/oldluck/<a>__<b>.json`` for the comparison. ``report``: the
-chess-style rating (:mod:`mahjong.teach.grading.chess`: random pinned at -750, luck weight 1)
-with raw points, the old term and the new term; the session length that puts the best bot near
-3,000 (Brian, 2026-12-02); 95 % ranges by a bootstrap over walls; the variance cut; the
+chess-style rating (:mod:`mahjong.teach.grading.chess`: random pinned at -750, the new term at
+``--luck-weight``, default :data:`LUCK_WEIGHT`) with raw points, the old term and the new term;
+the session length that puts the best bot near 3,000 (Brian, 2026-12-02); 95 % ranges by a
+bootstrap over walls; the variance cut; the
 seats-swapped check; hands for +-100; how a player's rating moves hand by hand under
 ``deal_update``. Writes ``report.md``, ``report.json`` and ``proposal.json`` (the rating part;
 the grade lines wait on Brian's loss question of 2026-12-05).
@@ -51,6 +52,15 @@ ROTATIONS = 4
 LUCK_SEATINGS = 4  # Task 40's old term: self-play hands a wall
 TOP_RATING = 3000.0
 RESAMPLES = 200
+LUCK_WEIGHT = 2.2
+"""Mahjong's luck weight (Brian, 2026-12-06, Task 43 inbox: "b, same rule but can have adjustable
+config based on nature of the game"): the least-squares weight of job 859's hands, because the
+distilled head reads about half of a draw's real swing. The shared config's weight is 1."""
+K = 100.0
+K_PROVISIONAL = 400.0
+PROVISIONAL_HANDS = 200
+"""The hand-by-hand update (Brian, 2026-12-06, Task 43 inbox, option a): wins and losses on the
+luck-adjusted result against each other seat, k = 100, k = 400 for a player's first 200 hands."""
 
 #: The app's bots (Task 43: "rate every app bot"); the new expert is Brian's Task 39 choice.
 BOTS: dict[str, str] = {
@@ -308,14 +318,17 @@ def load(out: Path, bots: list[str]) -> dict[str, Any]:
     return {"games": games, "old": old, "seconds": seconds}
 
 
-def adjusted_games(games: list[dict[str, Any]], key: str | None) -> list[dict[str, Any]]:
+def adjusted_games(
+    games: list[dict[str, Any]], key: str | None, weight: float = 1.0
+) -> list[dict[str, Any]]:
     """The games with each seat's luck (``key``: ``luck``, ``luck_start``, ``luck_draws``; None
-    = raw points) already taken off its score, so the chess fit sees a zero luck term. The new
-    term differs hand by hand (it follows the draws), where :mod:`chess` keys luck by deal."""
+    = raw points) times ``weight`` already taken off its score, so the chess fit sees a zero
+    luck term. The new term differs hand by hand (it follows the draws), where :mod:`chess`
+    keys luck by deal."""
     out = []
     for g in games:
         lk = g[key] if key else [0.0] * 4
-        out.append({**g, "scores": [s - x for s, x in zip(g["scores"], lk, strict=True)]})
+        out.append({**g, "scores": [s - weight * x for s, x in zip(g["scores"], lk, strict=True)]})
     return out
 
 
@@ -392,10 +405,13 @@ def luck_checks(games: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def seat_variance(
-    games: list[dict[str, Any]], key: str | None, old: dict[str, list[float]] | None = None
+    games: list[dict[str, Any]],
+    key: str | None,
+    old: dict[str, list[float]] | None = None,
+    weight: float = 1.0,
 ) -> dict[str, float]:
-    """SD of a seat's score with the given luck taken off, over every seat of every game, and
-    the cut against the raw score variance."""
+    """SD of a seat's score with the given luck (times ``weight``) taken off, over every seat of
+    every game, and the cut against the raw score variance."""
     raw, adj = [], []
     for g in games:
         if old is not None:
@@ -406,7 +422,7 @@ def seat_variance(
             lk = g[key] if key else [0.0] * 4
         for s, x in zip(g["scores"], lk, strict=True):
             raw.append(s)
-            adj.append(s - x)
+            adj.append(s - weight * x)
     r, a = np.asarray(raw), np.asarray(adj)
     return {
         "seats": len(r),
@@ -544,7 +560,7 @@ def seat_swapped_fits(
     }
 
 
-def stage_report(out: Path, bots: list[str], resamples: int) -> str:
+def stage_report(out: Path, bots: list[str], resamples: int, weight: float = LUCK_WEIGHT) -> str:
     data = load(out, bots)
     games, old = data["games"], data["old"]
     if not games:
@@ -553,9 +569,10 @@ def stage_report(out: Path, bots: list[str], resamples: int) -> str:
     base = chess.SESSION_DEALS
     fits = {
         "raw": fit(adjusted_games(games, None), zero_luck(games), base, resamples),
-        "new": fit(adjusted_games(games, "luck"), zero_luck(games), base, resamples),
-        "start_only": fit(adjusted_games(games, "luck_start"), zero_luck(games), base, 0),
-        "draws_only": fit(adjusted_games(games, "luck_draws"), zero_luck(games), base, 0),
+        "new": fit(adjusted_games(games, "luck", weight), zero_luck(games), base, resamples),
+        "new_w1": fit(adjusted_games(games, "luck"), zero_luck(games), base, 0),
+        "start_only": fit(adjusted_games(games, "luck_start", weight), zero_luck(games), base, 0),
+        "draws_only": fit(adjusted_games(games, "luck_draws", weight), zero_luck(games), base, 0),
     }
     with_old = [g for g in games if g["deal"] in old]
     if with_old:
@@ -568,7 +585,7 @@ def stage_report(out: Path, bots: list[str], resamples: int) -> str:
     # apart, random pinned in each; between the halves every pairing's two bots swap seat pairs,
     # so equal play must come out equal. (Tagging names `/A` and `/B` in one fit does not work:
     # the A games and the B games never meet, and the unpinned half floats free of the pin.)
-    luck_games = adjusted_games(games, "luck")
+    luck_games = adjusted_games(games, "luck", weight)
     by_deal: dict[str, list[dict[str, Any]]] = {}
     for g in luck_games:
         by_deal.setdefault(g["deal"], []).append(g)
@@ -627,6 +644,7 @@ def stage_report(out: Path, bots: list[str], resamples: int) -> str:
                 "rating": round(rescale(r, base, session)),
                 "range95": [round(rescale(lo, base, session)), round(rescale(hi, base, session))],
                 "rating_265": round(r),
+                "rating_w1_265": round(fits["new_w1"]["ratings"][n]),
                 "raw_265": round(fits["raw"]["ratings"][n]),
                 "old_265": round(fits["old"]["ratings"][n]) if "old" in fits else None,
                 "start_only_265": round(fits["start_only"]["ratings"][n]),
@@ -648,9 +666,10 @@ def stage_report(out: Path, bots: list[str], resamples: int) -> str:
         )
     var = {
         "raw": seat_variance(games, None),
-        "new": seat_variance(games, "luck"),
-        "start_only": seat_variance(games, "luck_start"),
-        "draws_only": seat_variance(games, "luck_draws"),
+        "new": seat_variance(games, "luck", weight=weight),
+        "new_w1": seat_variance(games, "luck"),
+        "start_only": seat_variance(games, "luck_start", weight=weight),
+        "draws_only": seat_variance(games, "luck_draws", weight=weight),
     }
     if with_old:
         var["old"] = seat_variance(with_old, None, old)
@@ -668,7 +687,7 @@ def stage_report(out: Path, bots: list[str], resamples: int) -> str:
             "events": "the deal (each seat at its first turn, 32 sampled hands) and every wall "
             "draw after it (count-weighted mean over the unseen pool); terms centred over the "
             "seats",
-            "weight": 1.0,
+            "weight": weight,
             "best_weight": best_weight(games),
             "checks": luck_checks(games),
         },
@@ -689,6 +708,7 @@ def stage_report(out: Path, bots: list[str], resamples: int) -> str:
             "session_walls_old": session_for_top(fits["old"]["ratings"], base, TOP_RATING)
             if "old" in fits
             else None,
+            "session_walls_w1": session_for_top(fits["new_w1"]["ratings"], base, TOP_RATING),
         },
         "bots": table,
         "variance": var,
@@ -701,8 +721,10 @@ def stage_report(out: Path, bots: list[str], resamples: int) -> str:
     proposal = {
         "task": 43,
         "status": {
-            "rating": "proposed (this file); inbox questions of 2026-12-06 (scale and luck "
-            "weight; hand-by-hand update form and step), Brian's answer pending",
+            "rating": "decided (Brian, 2026-12-06, Task 43 inbox): option b, the session that "
+            "puts the best bot at 3,000 with mahjong's own luck weight (the rule shared by every "
+            "game, its settings per game); option a, wins and losses on the luck-adjusted result "
+            "against each seat, k 100, k 400 for the first 200 hands",
             "lines": "Task 43b (Brian's rule of 2026-12-05: the best bot picks, the stable "
             "search prices, loss never below 0)",
         },
@@ -711,24 +733,37 @@ def stage_report(out: Path, bots: list[str], resamples: int) -> str:
         "accuracy_s": None,
         "luck": {**res["luck"], "checks": None},
         "rating": {
-            "model": "chess-style (mahjong.teach.grading.chess): adjusted result = points - luck;"
-            " session win chance Phi(sqrt(N) mu / sigma); 400 points = 10:1",
+            "model": "chess-style (mahjong.teach.grading.chess): adjusted result = points - "
+            "luck_weight x luck; session win chance Phi(sqrt(N) mu / sigma); 400 points = 10:1",
             "zero": "random",
             "zero_rating": chess.RANDOM_RATING,
             "session_walls": session,
-            "luck_weight": 1.0,
-            "update_form": "win_loss (chess.deal_update, the shared config); the margin form "
-            "is measured beside it in report.json `update`",
-            "k": 100.0,
-            "step_per_hand": 100.0 / math.sqrt(session),
-            "k_provisional": {"k": 400.0, "hands": 200},
+            "luck_weight": weight,
+            "update_form": "win_loss (chess.deal_update, the shared config): 1 / 0.5 / 0 against "
+            "each other seat on the luck-adjusted result (points - luck_weight * luck)",
+            "k": K,
+            "step_per_hand": K / math.sqrt(session),
+            "k_provisional": {
+                "k": K_PROVISIONAL,
+                "hands": PROVISIONAL_HANDS,
+                "step_per_hand": K_PROVISIONAL / math.sqrt(session),
+            },
             "sigma_pooled": sigma,
             "hands_for_pm100": hands_for_half_width(session),
             "display": "max(0, rating)",
         },
         "bots": {t["name"]: {"rating": t["rating"], "range95": t["range95"]} for t in table},
     }
-    (out / "proposal.json").write_text(json.dumps(proposal, indent=1), encoding="utf-8")
+    # Task 43b's keys (experiments/grading_lines.py) survive a rerun of the rating report
+    path = out / "proposal.json"
+    if path.exists():
+        old = json.loads(path.read_text(encoding="utf-8"))
+        if old.get("lines") is not None:
+            for k, v in old.items():
+                if k not in proposal or proposal[k] is None:
+                    proposal[k] = v
+            proposal["status"]["lines"] = old["status"]["lines"]
+    path.write_text(json.dumps(proposal, indent=1), encoding="utf-8")
     return md
 
 
@@ -746,8 +781,10 @@ def markdown(res: dict[str, Any]) -> str:
         f"{res['n_draws_mean']:.1f} draw terms a hand after the four start terms; "
         f"{th['play']} thread-h of play, {th['luck']} of luck terms.",
         "",
-        f"Session length for `{c['top']}` at {c['top_rating']:.0f}: **{c['session_walls']} "
-        f"walls** (265 is the shared config; raw points would need {c['session_walls_raw']}"
+        f"Luck weight {res['luck']['weight']:g} (least-squares best "
+        f"{res['luck']['best_weight']:.2f}). Session length for `{c['top']}` at "
+        f"{c['top_rating']:.0f}: **{c['session_walls']} walls** (265 is the shared config; at "
+        f"weight 1 {c['session_walls_w1']}; raw points would need {c['session_walls_raw']}"
         f"{old_note}). Hands for +-100: {c['hands_for_100']:,} (+-300: {c['hands_for_300']:,}); "
         f"on raw points {c['hands_for_100_raw_scale']:,}.",
         "",
@@ -759,12 +796,13 @@ def markdown(res: dict[str, Any]) -> str:
             "raw (265)",
             "old term (265)",
             "new term (265)",
+            "weight 1 (265)",
             "start only",
             "draws only",
             "half A",
             "half B",
         ),
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for t in res["bots"]:
         lines.append(
@@ -776,6 +814,7 @@ def markdown(res: dict[str, Any]) -> str:
                 t["raw_265"],
                 "-" if t["old_265"] is None else t["old_265"],
                 t["rating_265"],
+                t["rating_w1_265"],
                 t["start_only_265"],
                 t["draws_only_265"],
                 t["half_a"],
@@ -794,7 +833,7 @@ def markdown(res: dict[str, Any]) -> str:
         row("term", "seats", "score SD", "margin SD", "cut"),
         "|---|---:|---:|---:|---:|",
     ]
-    for k in ("raw", "old", "new", "start_only", "draws_only"):
+    for k in ("raw", "old", "new", "new_w1", "start_only", "draws_only"):
         if k in v:
             lines.append(
                 row(
@@ -965,6 +1004,7 @@ def main() -> None:
     p.add_argument("--bots", help="comma-separated subset of the bots (default all)")
     p.add_argument("--no-old-luck", action="store_true", help="luck: skip Task 40's term")
     p.add_argument("--resamples", type=int, default=RESAMPLES)
+    p.add_argument("--luck-weight", type=float, default=LUCK_WEIGHT, help="report: luck weight")
     args = p.parse_args()
     os.chdir(ROOT)  # agent specs name networks by paths relative to the repo
     out = Path(args.out)
@@ -982,7 +1022,7 @@ def main() -> None:
     if args.stage in ("luck", "all"):
         stage_luck(out, bots, old=not args.no_old_luck)
     if args.stage in ("report", "all"):
-        print(stage_report(out, bots, args.resamples))
+        print(stage_report(out, bots, args.resamples, args.luck_weight))
 
 
 if __name__ == "__main__":

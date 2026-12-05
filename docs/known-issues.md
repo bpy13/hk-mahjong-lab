@@ -105,6 +105,25 @@ Limits and traps found so far, newest first within each section.
   of the distilled head) took 6.5 s and `netsearch` `k3-n128` 0.9 s a decision; the queue's
   pinned jobs are the timings to size by (Task 43's job 859 sizes the run from the unpinned
   figures, so it is an upper bound).
+- **The test job hangs for hours in a checkout without `web
+ode_modules`.** The project's test
+  command ends with `npx vitest run`; where `web
+ode_modules` is missing, npx asks whether to
+  install vitest and waits on a console nobody answers (jobs 894 and 896, 2026-12-06: cargo and
+  pytest done in 20 minutes, then 2 hours idle at 2 s of CPU). Before `run-project-tests.ps1`,
+  run `npm install` inside `web\` once per checkout (the env's npm; `npm install --prefix web`
+  fails, see above). Cancel a hung job with `jobq.ps1 cancel <id>` (Task 43b, 2026-12-06).
+- **A stray `.mjnn` in `models/` fails `cargo test`.** `crates/search/tests/model_files.rs` plays
+  every `models/*.mjnn` as a policy or a belief network; a file that is neither (Task 15's
+  `risk.mjnn`, left untracked in checkout `hk-mahjong-lab-3`) panics with "not a belief model".
+  Keep study models under `runs/` (the risk files now sit in `runs/risk/`); only the app's
+  networks go in `models/` (Task 43b, 2026-12-06).
+- **The stable relabelling's `loss_se` against the pick is an upper bound.** In
+  `runs/p13_mistakes_stable/decisions-*.jsonl` (main checkout `repo\hk-mahjong-lab`, not the
+  worktrees: pass `--src`) `loss_se` is the sum of two moves' errors whenever neither the pick nor
+  the played move is the stable best (`mine_mistakes.stable_loss`), about half the decisions; its
+  median is 0.85 against 0.60 for the played move's own `moves[].loss_se`. Measure noise (the great
+  line) on the per-move errors, not on that field (Task 43b, 2026-12-06).
 - **A seats-swapped check must pin every half.** `split_by_rotation` tags all four seats of a
   game `/A` or `/B` by rotation parity, so the A games and the B games never meet. In
   `chess.fit_ratings` (one pin, `random/A`) the B half then floats free: the least-squares
@@ -113,3 +132,18 @@ Limits and traps found so far, newest first within each section.
   with random pinned (`seat_swapped_fits` in `experiments/grading_rating.py`). Task 40's
   `fit_strengths` is safe only because its default pin normalises both halves the same way
   (Task 43, 2026-12-06).
+
+## Task 44 (puzzles), 2026-12-06
+
+- **A running Python holds `python\mahjong\_core.pyd` open** ("Device or resource busy" on copy).
+  Rename the old file first (`mv _core.pyd _core.old.pyd.tmp`), copy the new build in, delete the
+  `.tmp` later. Build the extension and the app engine outside OneDrive:
+  `$env:CARGO_TARGET_DIR = <temp>`; `cargo build --release -p mahjong-pybind` and
+  `cargo build --release -p mahjong-app-api --features python`; copy `_core.dll` to
+  `python\mahjong\_core.pyd` and `mahjong_app_api.dll` to `python\mahjong_app_api.pyd` (both
+  gitignored; the puzzle job's `-Freeze` copies both).
+- **`HkState(seed)` and the app's `new_game(seed)` deal different walls** (SmallRng against
+  ChaCha8). `mahjong._core.deal_wall(seed)` gives the wall `HkState(seed)` deals from, so a bot
+  game can be handed to the app engine as a position (`from_wall`, then history codes).
+- **`runs/p13_mistakes_stable/hands.jsonl` keeps only game and band**; seeds and actions are in
+  `runs/p13_mistakes/hands.jsonl`.

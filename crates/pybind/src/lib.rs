@@ -434,6 +434,16 @@ pub(crate) fn check_seat(seat: usize) -> PyResult<()> {
     }
 }
 
+/// The full shuffled wall that `HkState(seed)` (default rules) deals from, in draw order, so a
+/// hand can be rebuilt with `HkState.from_wall` or handed to the app engine as a position.
+#[pyfunction]
+fn deal_wall(seed: u64) -> Vec<u32> {
+    use rand::seq::SliceRandom;
+    let mut wall = State::all_tiles(&mahjong_hk::RuleSet::default());
+    wall.shuffle(&mut rng_from(Some(seed)));
+    wall.iter().map(|t| t.index() as u32).collect()
+}
+
 /// Scores a complete hand (§7). `concealed` includes the winning tile; `melds`
 /// are `(kind, tile, concealed)` with kind `"chow"` (lowest tile), `"pung"` or
 /// `"kong"`; `bonus` lists bonus tiles (34–41). Returns `None` if incomplete.
@@ -515,6 +525,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(format_tiles, m)?)?;
     m.add_function(wrap_pyfunction!(action_text, m)?)?;
     m.add_function(wrap_pyfunction!(score_hand, m)?)?;
+    m.add_function(wrap_pyfunction!(deal_wall, m)?)?;
     m.add_function(wrap_pyfunction!(convert::pattern_names, m)?)?;
     m.add_function(wrap_pyfunction!(search::analyze, m)?)?;
     m.add_function(wrap_pyfunction!(search::agent_action, m)?)?;
