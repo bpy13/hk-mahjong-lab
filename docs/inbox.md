@@ -182,7 +182,7 @@ Example, Why it matters, Options with the Default marked. The orchestrator turns
   - Options: (a) grade each move by its loss against the stable search's own best move (never below 0); any comparison of players or levels uses the same positions, or divides the loss by what the position puts at stake. (b) Keep your 3 Dec rule (the stronger bot picks the best move, the stable search prices it) and pay about 680 thread-hours to make that pick steady. (c) (a) for the grade word each move shows, but keep the stronger bot's move as the hint shown to the player.
   - **Default: (a)**: it is the only loss that ranks the levels in the measurements, at no extra cost.
   - Checked: the tables in `mistakes.md` §2.2-2.4. Inferred: that the 680 thread-hours in (b) would make the pick steady (from §1a's noise figures, not run).
-  - Asked by the Task 42b worker (slot 1), 2026-12-05.
+  - Asked by the Task 42b worker (slot 1), 2026-12-05. Card sent 2026-12-05.
 
 ## Answered
 
