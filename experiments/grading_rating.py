@@ -742,7 +742,16 @@ def stage_report(out: Path, bots: list[str], resamples: int, weight: float = LUC
         },
         "bots": {t["name"]: {"rating": t["rating"], "range95": t["range95"]} for t in table},
     }
-    (out / "proposal.json").write_text(json.dumps(proposal, indent=1), encoding="utf-8")
+    # Task 43b's keys (experiments/grading_lines.py) survive a rerun of the rating report
+    path = out / "proposal.json"
+    if path.exists():
+        old = json.loads(path.read_text(encoding="utf-8"))
+        if old.get("lines") is not None:
+            for k, v in old.items():
+                if k not in proposal or proposal[k] is None:
+                    proposal[k] = v
+            proposal["status"]["lines"] = old["status"]["lines"]
+    path.write_text(json.dumps(proposal, indent=1), encoding="utf-8")
     return md
 
 
