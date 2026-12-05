@@ -175,6 +175,14 @@ Example, Why it matters, Options with the Default marked. The orchestrator turns
   - Default: (a); (b) can follow as a check without blocking it, since the cost is equal and the policy is unchanged.
   - Asked by the Task 40e worker (slot 1), 2026-12-02; figures from `runs/p13_distill/train.json` and `runs/p13_drawluck/summary.md` (both tracked).
   - Card sent 2026-12-02 (orchestrator chat).
+- **Should the mahjong grade lines score a move against the stable search's own best move, and compare players only on the same positions?** (plan 2026-11-16-self-play-network, Task 43, 2026-12-05)
+  - What it is: Task 42b found why the stable score did not rank the bot levels by strength (`docs/study-results/mistakes.md` §2). First, strong bots' games reach positions with about four times as much at stake per move, so the same skill shows a bigger loss. Second, the stronger bot's chosen move is mostly decided by its own random noise between close moves, so a good move often scores above it. The stable search itself agrees with the stronger one on average; no bug was found.
+  - Example: when all 11 levels choose a move on the same 4,400 positions, the stable search's loss falls with strength: `easy` (Elo -461) 1.09 points, `net-t3.07` (938) 0.88, `stage` (1248) 0.79, `net` (1400) 0.71; rank correlation with Elo -0.94. On their own games, `easy` showed only 0.49 and `net` 0.89, because `easy`'s positions put little at stake.
+  - Why it matters: Task 43 (grade lines, accuracy and the luck-removed rating) waits for this. A grade against the stronger bot's move would mostly reflect that bot's noise. A raw average loss would favour players who reach quiet positions.
+  - Options: (a) grade each move by its loss against the stable search's own best move (never below 0); any comparison of players or levels uses the same positions, or divides the loss by what the position puts at stake. (b) Keep your 3 Dec rule (the stronger bot picks the best move, the stable search prices it) and pay about 680 thread-hours to make that pick steady. (c) (a) for the grade word each move shows, but keep the stronger bot's move as the hint shown to the player.
+  - **Default: (a)**: it is the only loss that ranks the levels in the measurements, at no extra cost.
+  - Checked: the tables in `mistakes.md` §2.2-2.4. Inferred: that the 680 thread-hours in (b) would make the pick steady (from §1a's noise figures, not run).
+  - Asked by the Task 42b worker (slot 1), 2026-12-05.
 
 ## Answered
 

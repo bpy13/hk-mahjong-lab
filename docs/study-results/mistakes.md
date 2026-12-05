@@ -239,3 +239,138 @@ At this reference, an SE under 1 point takes about (4.4)^2 ≈ 19 times the samp
 about 680 thread-h for the same hands. A value-head leaf (the pilot's `d4`, or the distilled
 head of Task 40e) cuts the play-out's spread at the cost of changing the reference. That choice
 goes to the orchestrator.
+
+## 2. Why the stable score does not rank the bots, and a measure that does (Task 42b, 2026-12-05)
+
+Brian, 2026-12-05: "Yes, diagnose first please". Read-only on the files of §1 (the stronger
+labelling `runs/p13_mistakes`, the stable relabelling `runs/p13_mistakes_stable`), plus one
+cheap new run: every rung named its move on one common pool of positions (below). Nothing was
+scored again and no paid calls were made. Script: `experiments/diagnose_stable.py`
+(`cross`, then `report`); tests in `python/tests/test_diagnose_stable.py`. Graded decisions
+only (not forced, not flat), as in §1. 95 % ranges come from resampling whole hands (own
+positions) or positions (the common pool), 400 times.
+
+**Answer.** Two causes, both measured. (1) Each band's games reach different positions: in the
+strong bands' games a decision puts about four times as much at stake as in `easy`'s, so the
+same skill shows as a larger loss. (2) The stronger bot's move is a noisy target: its own
+sampling noise decides most of its picks between close moves, so a good played move often
+scores above it. The stable search itself is sound: it agrees with the stronger search on
+average, and no fault was found in the relabelling. On the same positions for every bot, the
+stable loss does rise as Elo falls: from 0.71 points (`net`) to 1.09 (`easy`), rank
+correlation with Elo -0.94.
+
+### 2.1 The four suspected causes
+
+| Suspected cause | Holds? | Evidence |
+|---|---|---|
+| Each band's positions differ | **Yes, the main cause** | A random legal move loses 0.97 points in `easy`'s positions and 3.84-3.98 in `net`'s and `net-h24`'s (table 2.2; rank correlation with Elo +0.98). In late discards it is 0.79 against 10.0. All-`easy` hands seldom reach close, high-stakes spots. |
+| The stronger bot's move is too noisy a target | **Yes** | On the network's two top moves, 40-81 % of the spread in the stronger search's difference is its own sampling noise; it agrees with the stable search on which of the two is better only 56-60 % of the time (table 2.3). So loss against its move sits near 0 for good players and falls below 0 in 36-40 % of decisions. |
+| The stable reference is too weak or too noisy | **No** | It repeats its scores (§1: grade word kept 78-84 % on a new seed). Its differences predict the stronger search's: slope 0.84-0.95 in every band (1 = full agreement on average). Its best move repeats only 44-60 % because many moves sit within a fraction of a point. |
+| A fault in the relabelling (seat, sign, value head input) | **No fault found** | Slope positive and near 1 in every band, claim and turn decisions alike. A legal win is the stable best in 98-100 % of win decisions. The leaf reads the searching seat's own value at that seat's own turn (`LeafValue::points`, `crates/search/src/pimc.rs`). The relabel checks every replayed move against the stored hand. |
+| Most of the skill gap sits in a few decision kinds | **No, it is spread out** | On the common pool, `easy`'s extra 0.38 points over `net` comes from early discards 0.14, middle discards 0.11, late discards 0.08, claims 0.04, kongs 0.01, wins 0 (every rung declares a legal win). Late discards cost the most per decision (2.52 against 1.65) but are only 10 % of decisions. |
+
+### 2.2 The band's own positions
+
+| Band | Elo | Graded | Loss vs stronger | Loss vs stable best | Random move's loss | Loss ÷ random move's loss (95 % range) | Same move as stable best (95 % range) | Same move as stronger bot |
+|---|---|---|---|---|---|---|---|---|
+| easy | -461 | 12,367 | 0.09 | 0.49 | 0.97 | 0.51 (0.47-0.56) | 24.8 % (23.5-25.9) | 22.3 % |
+| net-t5.92 | -29 | 10,958 | 0.38 | 0.97 | 1.81 | 0.53 (0.50-0.58) | 26.3 % (25.1-27.4) | 22.1 % |
+| net-t4.47 | 328 | 10,138 | 0.23 | 1.01 | 2.61 | 0.39 (0.36-0.42) | 31.4 % (30.1-32.7) | 26.1 % |
+| net-t3.07 | 938 | 10,099 | 0.15 | 0.93 | 3.06 | 0.30 (0.27-0.34) | 36.4 % (35.1-37.6) | 29.4 % |
+| medium | 957 | 9,896 | -0.04 | 0.76 | 2.85 | 0.27 (0.24-0.29) | 35.9 % (34.6-37.1) | 30.0 % |
+| hard | 1135 | 9,385 | -0.07 | 0.70 | 3.10 | 0.23 (0.21-0.25) | 38.8 % (37.5-40.0) | 30.9 % |
+| expert-old-belief | 1184 | 9,254 | -0.12 | 0.70 | 3.28 | 0.21 (0.19-0.24) | 39.1 % (37.8-40.4) | 32.5 % |
+| expert-old | 1210 | 9,237 | -0.01 | 0.81 | 3.45 | 0.23 (0.21-0.28) | 39.2 % (38.0-40.4) | 32.4 % |
+| stage | 1248 | 9,900 | 0.00 | 0.83 | 3.47 | 0.24 (0.21-0.28) | 40.9 % (39.6-42.0) | 32.4 % |
+| net-h24 | 1355 | 9,187 | -0.12 | 0.85 | 3.98 | 0.21 (0.19-0.25) | 42.1 % (40.6-43.4) | 33.4 % |
+| net | 1400 | 9,363 | -0.04 | 0.89 | 3.84 | 0.23 (0.20-0.26) | 42.1 % (40.9-43.3) | 33.6 % |
+
+Rank correlation with Elo (11 bands): loss vs stronger -0.68; loss vs stable best -0.02;
+random move's loss +0.98; loss ÷ random move's loss -0.82; same move as stable best +0.99;
+same move as stronger bot +0.95. "Random move's loss" is what the position puts at stake: the
+mean stable loss of a legal move picked at random.
+
+By decision kind (share of graded decisions / loss vs stable best / random move's loss):
+
+| Band | early discard (wall ≥ 60) | middle (30-59) | late (< 30) | claim | win | kong |
+|---|---|---|---|---|---|---|
+| easy | 36 % / 0.51 / 0.91 | 30 % / 0.56 / 0.92 | 16 % / 0.48 / 0.79 | 17 % / 0.34 / 0.73 | 0 % / 0.00 / 31.3 | 1 % / 0.58 / 0.95 |
+| net-t5.92 | 39 % / 0.52 / 1.03 | 33 % / 1.04 / 1.73 | 15 % / 2.24 / 3.43 | 11 % / 0.53 / 1.03 | 0 % / 0.01 / 36.8 | 2 % / 1.82 / 2.42 |
+| net-t3.07 | 43 % / 0.45 / 1.39 | 32 % / 1.11 / 3.29 | 11 % / 2.76 / 6.03 | 12 % / 0.47 / 1.73 | 1 % / 0.00 / 40.2 | 2 % / 1.84 / 5.52 |
+| stage | 43 % / 0.42 / 1.58 | 33 % / 0.96 / 3.83 | 8 % / 3.23 / 8.27 | 13 % / 0.36 / 1.94 | 1 % / 0.21 / 38.4 | 2 % / 1.59 / 5.37 |
+| net | 46 % / 0.42 / 1.82 | 32 % / 1.21 / 4.61 | 6 % / 3.73 / 10.0 | 13 % / 0.38 / 1.92 | 1 % / 0.00 / 40.0 | 2 % / 1.78 / 5.78 |
+
+(All 11 bands: `python experiments/diagnose_stable.py report`.) In every kind the stake grows
+with the band's strength, most of all in late discards.
+
+### 2.3 The two searches on the same pair of moves
+
+The pair is the network's two top-prior moves, so neither search's noise chooses it. Slope:
+the stronger search's difference regressed on the stable one (its noise does not bias the
+slope). Noise share: the part of the stronger search's spread of differences that its own
+per-move standard errors explain (an upper bound: its play-outs are paired).
+
+| Band | Pairs | Slope | Correlation | Same better move | Stable difference RMS | Noise share |
+|---|---|---|---|---|---|---|
+| easy | 12,367 | 0.94 | 0.44 | 56 % | 2.84 | 81 % |
+| net-t5.92 | 10,958 | 0.95 | 0.63 | 56 % | 6.88 | 69 % |
+| net-t4.47 | 10,138 | 0.85 | 0.61 | 58 % | 8.54 | 60 % |
+| net-t3.07 | 10,099 | 0.92 | 0.72 | 60 % | 10.50 | 47 % |
+| medium | 9,896 | 0.90 | 0.61 | 60 % | 7.10 | 68 % |
+| hard | 9,385 | 0.94 | 0.74 | 60 % | 10.09 | 47 % |
+| expert-old-belief | 9,254 | 0.86 | 0.72 | 59 % | 10.66 | 50 % |
+| expert-old | 9,237 | 0.92 | 0.72 | 60 % | 10.91 | 46 % |
+| stage | 9,900 | 0.92 | 0.75 | 59 % | 11.70 | 40 % |
+| net-h24 | 9,187 | 0.92 | 0.76 | 60 % | 12.78 | 40 % |
+| net | 9,363 | 0.84 | 0.67 | 59 % | 11.00 | 51 % |
+
+### 2.4 The measure on the same positions
+
+Pool: 400 graded positions from each band's hands (every k-th), 4,400 in all. Every rung named
+its move there (`agent_action`); the temperature rungs' expected loss is exact from the
+network's priors (a legal win is always declared, as the agent does). Each move is scored by
+the stable EVs already stored. A random move loses 2.81 on this pool. Run: 4 processes on CPUs
+4-19, about 25 minutes, frozen `_core` of `runs/p13_mistakes_stable/pkg`; output
+`runs/p13_mistakes_stable/cross.jsonl` (workers checkout, not tracked).
+
+| Rung | Elo | Mean loss vs stable best (95 % range) | Minus `net`, same positions (95 % range) | early | middle | late | claim | win | kong |
+|---|---|---|---|---|---|---|---|---|---|
+| easy | -461 | 1.09 (1.00-1.20) | +0.38 (+0.28 to +0.46) | 0.66 | 1.49 | 2.52 | 0.56 | 0.00 | 1.60 |
+| net-t5.92 | -29 | 1.08 (0.99-1.16) | +0.37 (+0.30 to +0.43) | 0.48 | 1.50 | 2.84 | 0.86 | 0.00 | 1.55 |
+| net-t4.47 | 328 | 0.99 (0.91-1.07) | +0.28 (+0.22 to +0.33) | 0.45 | 1.40 | 2.60 | 0.72 | 0.00 | 1.48 |
+| net-t3.07 | 938 | 0.88 (0.81-0.95) | +0.17 (+0.12 to +0.21) | 0.40 | 1.27 | 2.27 | 0.54 | 0.00 | 1.39 |
+| medium | 957 | 0.80 (0.73-0.87) | +0.08 (+0.03 to +0.14) | 0.43 | 1.22 | 1.77 | 0.29 | 0.00 | 1.34 |
+| hard | 1135 | 0.83 (0.75-0.91) | +0.11 (+0.06 to +0.16) | 0.42 | 1.23 | 2.11 | 0.29 | 0.00 | 1.36 |
+| expert-old-belief | 1184 | 0.77 (0.70-0.84) | +0.05 (-0.00 to +0.10) | 0.40 | 1.16 | 1.85 | 0.25 | 0.00 | 1.36 |
+| expert-old | 1210 | 0.81 (0.74-0.88) | +0.09 (+0.04 to +0.15) | 0.42 | 1.19 | 2.07 | 0.27 | 0.00 | 1.36 |
+| stage | 1248 | 0.79 (0.71-0.86) | +0.07 (+0.04 to +0.11) | 0.36 | 1.18 | 2.03 | 0.35 | 0.00 | 1.42 |
+| net-h24 | 1355 | 0.74 (0.66-0.82) | +0.02 (-0.02 to +0.07) | 0.35 | 1.15 | 1.77 | 0.31 | 0.00 | 1.21 |
+| net | 1400 | 0.71 (0.65-0.79) | 0 | 0.35 | 1.14 | 1.65 | 0.22 | 0.00 | 1.29 |
+
+Rank correlation with Elo: -0.94. Every rung but `expert-old-belief` and `net-h24` loses
+measurably more than `net` on the same positions; those two are the nearest to `net` by Elo
+too. The middle rungs (`medium` to `stage`, Elo 957-1248) sit within 0.06 of each other; Task
+40's per-hand Elo also has them nearly level (137-142). Two orders differ from the Elo: `easy`
+ties `net-t5.92` (1.09 against 1.08, Elo -461 against -29), and `medium` sits just below
+`hard`. A likely reason for `easy` (not measured): it loses its games through deal-ins at
+the end of hands it never folds, a cost that falls on few decisions and that the depth-4 leaf
+may not see.
+
+Replay check: asked again on their own band's positions, the fixed bots repeat their played
+move 100 % (`easy`, `medium`, `hard`), the searches 91-94 % (they sample). The greedy network
+repeats only 92 % (`net`) and 100 % (`net-h24`). Inferred, not checked: the hands were played
+with the first run's frozen `_core` (from a4cf212) and this pool used the stable run's (from
+c65840a); a small change in the network's inputs between the two would flip near-tied top
+moves. The pool asks every rung under one build, so the comparison holds.
+
+### 2.5 What follows for the grade lines (Task 43)
+
+- The loss against the stronger bot's move mostly measures that bot's noise. It is unfit for
+  grades at today's budget; making its pick steady takes about 19 times the samples (§1a,
+  about 680 thread-h for these hands).
+- The loss against the stable search's own best is a sound per-move score. But a band's or a
+  player's average depends on the positions they reach. Comparing players needs the same
+  positions (as in 2.4), or a loss divided by what the position puts at stake (2.2: rank
+  correlation -0.82, levels off above Elo 1100).
+- The choice of loss for the lines is Brian's: `docs/inbox.md`, "Should the grade lines
+  score a move against the stable search's own best move?". Task 43 was not started.
