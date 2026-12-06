@@ -407,7 +407,7 @@ Rules for this phase:
   - Checkpoint: set the re-derived lines in the settings and build with them; post one inbox question with the lines, the reseed agreement beside the steady search's, and the options (these lines / (e) / back to steady for grading only). Do not hold the build on it.
   - Done when: tests pass, CI green on main; the Result has the lines, the reseed agreement, the times and the commit hk-games should pin.
 
-- [ ] **Task 44c: rebuild the puzzle file under the app's search (`k2-n64-fast-full`) and its lines** (opus) needs: Task 46e, Task 44b <!-- task id=44c needs=46e,44b model=opus -->
+- [ ] **Task 44c: rebuild the puzzle file under the app's search (`k2-n64-fast-full`) and its lines** (opus) needs: Task 46e, Task 44b (waiting: Brian picks the grade lines, inbox card 2026-12-06) <!-- task id=44c needs=46e,44b model=opus wait=inbox -->
   - Orchestrator, 2026-12-06: Orchestrator's call (Brian asked whether all four games' puzzles can show an EV difference; not a request): The rebuilt file must carry, for every listed option of a puzzle, its EV (or loss against the best) and standard error, so the app can show the difference (hk-games requests R10).
   - Orchestrator, 2026-12-06: the picker is now `k2-n64-fast-full` (Task 46e, Brian's words there), not the steady search; read "steady" below as that search and the lines as Task 46e's.
   - ANSWERED (Brian, 2026-12-06): "option (e) then": lines 0.5 / 2 / 6 / 9.
