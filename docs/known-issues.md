@@ -164,6 +164,9 @@ ode_modules` is missing, npx asks whether to
   `cargo build --release -p mahjong-app-api --features python`; copy `_core.dll` to
   `python\mahjong\_core.pyd` and `mahjong_app_api.dll` to `python\mahjong_app_api.pyd` (both
   gitignored; the puzzle job's `-Freeze` copies both).
+- **The old hk-games pool sits beside the main clone, not beside a worktree.** From
+  `.worktrees\hk-mahjong-lab-N`, `..\hk-games` does not exist; `mistake_puzzles.py` looks one level
+  higher too (2026-12-07), but `test_theme_matches_the_pool_on_50_puzzles` still skips there.
 - **`HkState(seed)` and the app's `new_game(seed)` deal different walls** (SmallRng against
   ChaCha8). `mahjong._core.deal_wall(seed)` gives the wall `HkState(seed)` deals from, so a bot
   game can be handed to the app engine as a position (`from_wall`, then history codes).
