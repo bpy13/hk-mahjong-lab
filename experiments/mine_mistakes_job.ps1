@@ -17,6 +17,13 @@
 #   (add -Net runs\p13_distill\value-distilled.mjnn for the distilled value head), then
 #   python experiments\mine_mistakes.py stable-report --out runs\p13_mistakes_stable --bands all
 #       --img-dir docs\img\mistakes
+# Task 46e relabel with the app's one search `k2-n64-fast-full` (75 hands a band; the repeat
+# relabels keep every move's EV so the app's top-2 grade can be re-derived):
+#   experiments\mine_mistakes_job.ps1 -Out runs\p13_mistakes_k2 -Freeze
+#   jobq.ps1 add -Lane cpu -Threads 8 -Label hk-46e-k2-relabel `
+#       -Script <checkout>\experiments\mine_mistakes_job.ps1 -Dir <checkout> `
+#       -ScriptArgs "-Out runs\p13_mistakes_k2 -Bands all -Stage stable -Src runs\p13_mistakes -Stable k2-n64-fast-full -Limit 75"
+#   then python experiments\grading_lines_k2.py --src runs\p13_mistakes_k2 --out runs\p13_grading
 # Runs from the frozen copy in <out>\pkg (python\mahjong with its built _core.pyd, the driver,
 # the ladder file, belief-order and the hour-72 network). Resumable: a hand already in
 # hands.jsonl is not replayed, so the same command continues where it stopped.
@@ -30,6 +37,7 @@ param(
     [string]$Src = "",
     [string]$Stable = "",
     [string]$Net = "",
+    [int]$Limit = 0,
     [switch]$Freeze
 )
 
@@ -96,5 +104,6 @@ if ($Bands) { $extra += @("--bands", $Bands) }
 if ($Src) { $extra += @("--src", (Join-Path $repo $Src)) }
 if ($Stable) { $extra += @("--stable", $Stable) }
 if ($Net) { $extra += @("--net", $Net) }
+if ($Limit -gt 0) { $extra += @("--limit", "$Limit") }
 & $python -u (Join-Path $pkg "experiments\mine_mistakes.py") $Stage --out $outDir --hands $Hands --count $Count @extra 2>&1 | Tee-Object -FilePath $log -Append
 exit $LASTEXITCODE

@@ -176,3 +176,17 @@ ode_modules` is missing, npx asks whether to
   option's `prior` from the network in that spec. Task 44 priced the hour-72 temperature rungs
   from the stable reference's priors (`value-distilled.mjnn`), whose policy differs by up to 0.70;
   Task 44b reads the rungs' own network with `drawluck.policy_probs` (`mistake_puzzles.net_priors`).
+
+## Task 46e (one search for the app), 2026-12-06
+
+- **A queued cpu job can start within seconds.** `jobq status` showed 17 queued jobs ahead, but
+  job 948 started 20 s after `add` (the running 16-thread job had ended). Finish every edit of the
+  files a job reads (the frozen `pkg`, the driver) before `jobq.ps1 add`, never after.
+- **`-Freeze` on a running job's package destroys it.** `Remove-Item -Recurse` on `<out>\pkg` fails
+  at the worker processes' `_core.pyd` (access denied; renaming does not help) after deleting the
+  rest, so the running job keeps its loaded code but a restarted worker would crash. Cancel the job
+  first (`jobq.ps1 cancel <id>`), wait for its python processes to exit, then freeze and re-add.
+- **The `stable` relabel's `repeat` records now carry every move's new-seed EV** (`moves`:
+  action, ev, prior, loss_se) so a reader can grade the repeat under another candidate rule;
+  older files (`runs/p13_mistakes_stable`) have only `best` and `loss`, and
+  `experiments/grading_lines_k2.py` then reports 0 repeats checked.

@@ -80,15 +80,17 @@ With a network set (`set_net`), the engine plays and grades with the network sea
 
 | Search | Setting (Task 39's name) | Used for |
 |---|---|---|
-| `expert` | `k3-n128-fast-full` (Brian, 2026-12-03: "stronger") | the `expert` level's move |
-| `steady` | `k3-n64-fast-d4`: rollouts stop 4 own turns ahead and read the network's `value` head | the best move of `hint`, `review` and `grade` (its highest mean, listed first) and every expected-points number they show (`score`, `loss`, `loss_se`, the `numbers`) |
+| `expert` | `k2-n64-fast-full`: the network's top 2 moves, each played out 64 times to the end of the hand | the `expert` level's move; the best move of `hint`, `review` and `grade` (its highest mean, listed first) and every expected-points number they show (`score`, `loss`, `loss_se`, the `numbers`) |
 
-Brian, 2026-12-06, after Task 42c: "go for option (a) to swap and make steady picks and prices".
-So one search runs a decision of `hint`, `review` or `grade` (plan Task 46d); `expert` only
-plays the `expert` level. The best move is the one the grade lines were measured against
-(`docs/study-results/grading-template.md` §5.3). The app's network
-is `runs/p13_distill/value-distilled.mjnn` (the hour-72 policy with the distilled value head,
-Task 40e); a network without a `value` output plays the steady rollouts to the end instead.
+Brian, 2026-12-06: "honestly the gap is so small the smaller computational time is more
+valuable, maybe stick with k2-n64 search for all" (expert bot, hint, review, EV). So one search
+serves the whole app (plan Task 46e); it replaces the `k3-n128-fast-full` expert and the steady
+search `k3-n64-fast-d4` of Task 46d. A played move outside the two candidates is forced in, so
+`review` and `grade` still price it. The grade lines of `docs/study-results/grading-template.md`
+§5.3 were derived for the steady search; Task 46e re-derives them for this one (inbox question).
+The app's network is `runs/p13_distill/value-distilled.mjnn` (the hour-72 policy with the
+distilled value head, Task 40e); a full play-out search does not read the value head, so the
+hour-72 network itself (`runs/luckless48/final.mjnn`) plays the same.
 The responses gain `by: "netsearch"` (`"pimc"` without a network) and `complete` (the search
 played all its samples; `false` when the budget or `cancel` stopped it). Without a network
 every call answers as before, by PIMC.
@@ -336,7 +338,7 @@ and 8 shortlisted discards per decision, with the played move added to the candi
 is scored on the same samples as the best one; `loss` is the paired difference. A forced move
 gets `grade: "best"`, `loss: 0`, `loss_se: 0`, `trivial: "forced"`, `reasons: [reason.forced]`,
 empty `numbers` and no search. The budget is shared equally among the decisions still to review.
-With a network the steady search names `best` and scores both moves (above); `cancel`
+With a network the `expert` search names `best` and scores both moves (above); `cancel`
 ends the review after the item in hand.
 
 `trivial` (every review item and grade, Task 43b): `"forced"` when there is one legal move;
@@ -357,14 +359,16 @@ also given at the top level (as in `numbers`).
 
 `grade` runs the hint search (PIMC, up to 400 samples within the budget, the graded action
 added to the candidates) on the position and compares `action` with the solver's first
-choice; with a network, the steady search's best move and numbers (above). An illegal `action`
+choice; with a network, the `expert` search's best move and numbers (above). An illegal `action`
 is `error.illegal_action`. The position is not registered as a game.
 
 ## Grade thresholds
 
 The lines are `grade_lines` in `engine-settings.json`: 0.5 / 2 / 6 / 9 points (Brian,
-2026-12-06, option (e), with the steady search picking the move; derived on the loss against
-the steady search's own best in `docs/study-results/grading-template.md` §5.3).
+2026-12-06, option (e); derived on the loss against the steady search's own best in
+`docs/study-results/grading-template.md` §5.3). The app now grades with `k2-n64-fast-full`
+(Task 46e); its re-derived lines are an open inbox question, and the file changes if Brian
+picks them.
 
 `loss` is the best move's expected points minus the played move's, from the paired samples.
 Under the default rules the smallest win (3 faan, half-spicy) is worth 8 points per share.
@@ -373,7 +377,7 @@ noise (orchestrator's call, 2026-12-06). `loss_se` is reported beside it.
 
 | Grade | Condition |
 |---|---|
-| `best` | the solver's first choice (with a network, the steady search's highest mean) |
+| `best` | the solver's first choice (with a network, the `expert` search's highest mean) |
 | `great` | under 0.5 points (within the search's noise) |
 | `good` | under 2 points |
 | `inaccuracy` | under 6 points |
@@ -403,7 +407,7 @@ scale (random shown as 0; `docs/study-results/elo-ladder.md` §7).
 | `easy` | 315 | `set_net` network at temperature 6.91; else `efficiency` | with a network: its move sampled at that temperature; without: any complete hand as fast as possible, ignoring the faan minimum (the lab UI's 初級) |
 | `medium` | 1,063 | network at temperature 4.94; else `defensive` | with a network: sampled as above; without: hands that meet the minimum, folding to the safest tile when far from ready against a threat (the lab UI's 中級) |
 | `hard` | 2,264 | network at temperature 3.41; else `value` | with a network: sampled as above; without: hands that meet the minimum, never folding (the strongest rule-based bot in `docs/study-results/phase1-solver.md`) |
-| `expert` | 3,019 (rated as `k2-n64-fast-full`; `k3-n128` is not rated) | `netsearch` `k3-n128-fast-full` with `set_net`; else `pimc:samples=96,candidates=4` | with a network: the network's move unless another of its top 3 beats it by 2 standard errors over 128 play-outs; without: the PIMC solver as the lab UI's 高級 bot, which leaves the `value` baseline only when a candidate beats it by 2 standard errors. Both stop early at the budget |
+| `expert` | 3,019 (`k2-n64-fast-full` on the ladder) | `netsearch` `k2-n64-fast-full` with `set_net`; else `pimc:samples=96,candidates=4` | with a network: the network's move unless its second choice beats it by 2 standard errors over 64 play-outs; without: the PIMC solver as the lab UI's 高級 bot, which leaves the `value` baseline only when a candidate beats it by 2 standard errors. Both stop early at the budget |
 | `selfplay` | — | `net:` with the network given to `set_net` | the legal move the network scores highest (a legal win always); not graded against the others; `error.no_net` until `set_net` (hk-games D135 plays the Task 29 self-play network) |
 
 Each level's bot is read from `levels` in `engine-settings.json`: `random`, `bot` (a rule-based
