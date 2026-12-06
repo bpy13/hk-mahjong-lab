@@ -4,6 +4,11 @@ Limits and traps found so far, newest first within each section.
 
 ## Windows build and environment
 
+- **`test_ppo_cnn.py::test_smoke_run_checkpoints_and_resume` can fail under load.** It trains
+  for a fixed 0.67 minutes and needs two iterations; with several queue jobs running, one
+  iteration took 0.69 minutes (`assert (1 >= 2)`, 2026-12-06, job 949). Rerun the one test
+  inline before blaming a change: it passed alone in 4 minutes.
+
 - **PPO rollouts stall at normal priority when other jobs fill every core.** The rollout
   wakes its Rust threads for a short burst after each GPU call; at equal priority each
   wake-up waits for a time slice. On 2026-10-30 the same code gave 47 K learner hands per

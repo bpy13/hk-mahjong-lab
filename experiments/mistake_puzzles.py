@@ -770,6 +770,7 @@ def build(a: argparse.Namespace) -> None:
     topped = {r["id"]: r["good_probs"] for r in read(OUT / "rungs.jsonl")}
     seen: set[str] = set()
     out = []
+    no_wrong = 0
     for r in kept + new:  # the pool first, as big2
         if r["key"] in seen:
             continue
@@ -778,6 +779,9 @@ def build(a: argparse.Namespace) -> None:
         if missing := set(ratings) - set(gp):
             raise SystemExit(f"{r['id']} lacks rungs {sorted(missing)}: run the rungs stage")
         gp = {k: v for k, v in gp.items() if k in ratings}
+        if gp["random"] >= 1.0:  # every legal move is good: no wrong answer to rate (Task 44b)
+            no_wrong += 1
+            continue
         d = drill_of({**r, "good_probs": gp}, PE.crossing_rating(gp, ratings, gp["random"]), lines)
         if e := validate_drill(d):
             raise SystemExit(f"invalid drill {d['id']}: {e}")
@@ -826,7 +830,8 @@ def build(a: argparse.Namespace) -> None:
         "pool_drop_reasons": dict(drops),
         "pool_same_theme": sum(r.get("theme") == r.get("old_skill") for r in kept),
         "pool_kept": len(kept),
-        "deduped": len(kept) + len(new) - len(out),
+        "dropped_no_wrong_answer": no_wrong,
+        "deduped": len(kept) + len(new) - len(out) - no_wrong,
         "rating_min_max": [min(d["elo"] for d in out), max(d["elo"] for d in out)] if out else None,
     }
     (OUT / "counts.json").write_text(json.dumps(counts, indent=1), encoding="utf-8")

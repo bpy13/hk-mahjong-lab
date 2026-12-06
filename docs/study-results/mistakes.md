@@ -430,3 +430,45 @@ Puzzle rating range -761 to 1,700 (slope 0.00127 per rating point).
 - Themes under 30: `mj_defence` 27, `mj_reach_faan` 11, `mj_efficient_discards` 15. The rest are
   `mj_claim_or_not` 777, `mj_wait_shape` 159, `mj_mixed` 131, `mj_honours` 123.
 - Closing the gap needs more labelled hands per band (Task 42 ran 150 a band), about 100+ CPU-hours.
+
+### 4.1 Ratings that spread, on the agreed scale (Task 44b, 2026-12-06)
+
+The table above and its rating range describe Task 44's file. Task 44b rebuilt it: the counts below
+replace them. Grade lines 0.5 / 2 / 6 / 9 points (Brian's choice, Task 46d). Rungs: queue job 928
+(`hk-44b-rungs`, about 6 minutes on 8 threads). Source: `runs/p13_puzzles/counts.json`.
+
+**The rule.** A puzzle's rating is where the bots, ordered by strength on the `top` scale (411 walls,
+luck weight 2.2), first pick a good-or-better move often enough: halfway between a random mover's
+chance and certain.
+
+**Example.** `mahjong-p100160-5` offers two moves: pass (best) or chow 5s6s7s (inaccuracy). A random
+mover passes half the time, so the bar is 0.75. `easy` (-54) never passes; the temperature rungs
+from -82 up pass 95-100 % of the time. After the ordering fix that pools `easy` with its neighbour,
+the line crosses 0.75 between -54 and 315: rating 155.
+
+**What changed in the file:**
+- 148 puzzles are dropped: under the 2-point "good" line, every legal move in them is good, so they
+  have no wrong answer to rate. All 148 came from the old pool (`mj_claim_or_not`).
+- The file now holds **1,095 puzzles** (pool 735, bot mistakes 360), 7.0 MB; 564 have only two
+  legal moves.
+- Ratings run from -398 to 3,019. No puzzle sits on the floor.
+
+| Rating band (points) | Puzzles |
+|---|---|
+| -750 to -251 | 186 |
+| -250 to 249 | 499 |
+| 250 to 749 | 95 |
+| 750 to 1,249 | 10 |
+| 1,250 to 1,749 | 40 |
+| 1,750 to 2,249 | 3 |
+| 2,250 to 2,749 | 121 |
+| 2,750 to 3,019 | 141 (116 on the ceiling) |
+
+**Bar not met: 116 of 1,095 (10.6 %) sit on the ceiling, against under 10 %.** On these, even the
+strongest rung (`expert-knee`, 3,019) misses the bar. On 96 of the 123 such puzzles before the drop,
+it picks a good move less often than a random mover would, and most strong rungs score 0. So the
+stored answer likely contradicts every strong bot, rather than the puzzle being above 3,019. Task 44c
+rebuilds the file under the app's new search and re-runs this check (orchestrator's call).
+
+Themes under 30 after the drop: `mj_defence` 27, `mj_reach_faan` 11, `mj_efficient_discards` 15
+(`mj_claim_or_not` now 629).
