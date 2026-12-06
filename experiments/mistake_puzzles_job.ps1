@@ -1,11 +1,11 @@
-# Plan Task 44: the puzzle solves as one cpu-lane queue job.
+# Plan Tasks 44 and 44c: the puzzle solves as one cpu-lane queue job.
 #   experiments\mistake_puzzles_job.ps1 -Freeze                 # once: copy the package, drivers, networks
 #   jobq.ps1 add -Lane cpu -Threads 8 -Label hk-44-puzzles `
 #       -Script <checkout>\experiments\mistake_puzzles_job.ps1 -Dir <checkout> -ScriptArgs "-Stage both"
 # then, from the checkout (cheap): python experiments\mistake_puzzles.py build
-# Stages: deep (the bot-mistake candidates of runs\p13_puzzles\cands.jsonl), pool (the 2,063 old puzzles),
+# Stages: deep (the bot-mistake candidates of runs\p13_puzzles_steady\cands.jsonl), pool (the 2,063 old puzzles),
 # both, rungs (Task 44b: older rows onto the top-scale rungs, written to rungs.jsonl).
-# Runs from the frozen copy in runs\p13_puzzles\pkg (python\mahjong with its built _core.pyd and
+# Runs from the frozen copy in runs\p13_puzzles_steady\pkg (python\mahjong with its built _core.pyd and
 # mahjong_app_api.pyd); reads and writes the checkout's runs\ through PUZZLES_DATA. Resumable: a
 # candidate or puzzle already in deep.jsonl / pool.jsonl is not solved again.
 param(
@@ -16,7 +16,7 @@ param(
 $ErrorActionPreference = "Stop"
 $repo = Split-Path -Parent $PSScriptRoot
 $python = "C:\Users\brian\miniconda3\envs\mahjong\python.exe"
-$outDir = Join-Path $repo "runs\p13_puzzles"
+$outDir = Join-Path $repo "runs\p13_puzzles_steady"
 $pkg = Join-Path $outDir "pkg"
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 

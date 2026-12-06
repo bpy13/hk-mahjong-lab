@@ -1,5 +1,5 @@
 # ruff: noqa: E501
-"""Plan Task 44: spot puzzles from the bots' mistakes, and the old pool re-solved.
+"""Plan Tasks 44, 44b and 44c: spot puzzles from the bots' mistakes, and the old pool re-solved.
 
     python experiments/mistake_puzzles.py cands  [--cap 450]
     python experiments/mistake_puzzles.py deep   [--workers N]      # job: mistake_puzzles_job.ps1
@@ -7,15 +7,19 @@
     python experiments/mistake_puzzles.py rungs  [--workers N]      # job: mistake_puzzles_job.ps1
     python experiments/mistake_puzzles.py build  [--out drills/mahjong-puzzles-v2.json]
 
-Input: the stable relabelling of Task 42 (``runs/p13_mistakes_stable``: ``best`` is the stronger
-bot's pick ``k3-n128-fast-full``, every move's EV is the stable search's; Brian, 2026-12-05).
+Input: the stable relabelling of Task 42 (``runs/p13_mistakes_stable``). Task 44c: the answer is
+the steady search's best (``k3-n64-fast-d4``, distilled value head: ``stable_best``), every EV is
+its own (Brian, 2026-12-07: "any EV related task must use steady"); Task 44 took the stronger
+bot's pick (``k3-n128-fast-full``). Outputs go to ``runs/p13_puzzles_steady``.
 
 ``cands``: a decision is a candidate when it is not trivial (forced or flat), the band's bot lost
-at least the inaccuracy line against the pick, the best is clear (the second best loses at least
-the line and the 95 % range of that lead is above 0); deduped on the position key (own hand,
-every seat's melds and flowers, every river in order, wall left, seat, round wind), then at most
-``--cap`` a band (seeded shuffle).
-``deep``: per candidate, two new seeds at 4 times the samples must both pick the same best; the
+at least the ``good`` line (2 points) against the steady best, and the best is clear (the second
+best loses at least that line and the 95 % range of that lead is above 0); deduped on the position
+key (own hand, every seat's melds and flowers, every river in order, wall left, seat, round wind),
+then at most ``--cap`` a band (seeded shuffle). ``build`` ships only those that also pass the
+``inaccuracy`` line (6 points, both bars; orchestrator's call, 2026-12-07) and keeps the 2-to-6
+point ones in a side file, so a lower bar needs no new solve.
+``deep``: per candidate, the steady search on two new seeds at 4 times the samples must pick the same best; the
 theme (``mahjong.teach.themes``, from the app engine's hint reasons) and the good-or-better
 probability of every ladder rung (exact softmax for the temperature rungs, 16 samples for the
 others) are recorded, so the puzzle rating can be refitted on any rung table.
@@ -23,7 +27,8 @@ others) are recorded, so the puzzle rating can be refitted on any rung table.
 reference: keep (same best, still clear), re-answer (best changed, clear), drop.
 ``rungs``: brings older rows onto today's rung table (Task 44b; new rows have it already).
 ``build``: puzzle ratings (``puzzle_elo.crossing_rating`` on ``ladder.json``'s ``top`` scale), dedupe,
-``drills/mahjong-puzzles-v2.json``, counts.
+drop a puzzle the strongest rung (``expert-knee``) answers well less often than a random mover
+(Task 44c), ``drills/mahjong-puzzles-v2.json``, counts.
 """
 
 from __future__ import annotations
@@ -52,10 +57,15 @@ STABLE = DATA / "runs/p13_mistakes_stable"
 HANDS = (
     DATA / "runs/p13_mistakes/hands.jsonl"
 )  # seed and actions (the stable run keeps only the labels)
-OUT = DATA / "runs/p13_puzzles"
+OUT = DATA / "runs/p13_puzzles_steady"
 PROPOSAL = DATA / "runs/p13_grading/proposal.json"
 LADDER = DATA / "runs/p13_ladder/ladder.json"
-POOL_IN = DATA.parent / "hk-games/runs/mahjong-puzzles/puzzles-old-rules.json"
+#: hk-games beside the checkout, or beside the main clone for a worktree in ``.worktrees``.
+_POOL = "hk-games/runs/mahjong-puzzles/puzzles-old-rules.json"
+POOL_IN = next(
+    (d / _POOL for d in (DATA.parent, DATA.parent.parent) if (d / _POOL).exists()),
+    DATA.parent / _POOL,
+)
 #: Offsets of the two deeper solves' seeds (the stable relabel's own seed is ``deal_id * 1000 + turn``).
 SEED_OFFSETS = (101_003, 202_007)
 DEEP_FACTOR = 4
@@ -79,6 +89,8 @@ TILE_NAMES = [f"{n}{s}" for s in "mps" for n in range(1, 10)] + [
     "S4",
 ]
 GRADES = ("best", "good", "inaccuracy", "mistake", "blunder")
+#: The strongest rung of the top scale (``elo_ladder.KNEE``).
+KNEE = "expert-knee"
 
 
 def log(msg: str) -> None:
@@ -229,10 +241,23 @@ def is_clear(moves: list[dict[str, Any]], pick: int, line: float) -> bool:
 
 
 def candidate(r: dict[str, Any], line: float) -> bool:
-    """A graded stable decision the band's bot lost by ``line`` or more, with a clear best."""
-    if r["forced"] or r["flat"] or r["loss"] < line:
+    """A graded stable decision the band's bot lost by ``line`` or more against the steady best,
+    with a clear best."""
+    if r["forced"] or r["flat"] or r["stable_loss"] < line:
         return False
-    return is_clear(r["moves"], r["best"], line)
+    return is_clear(r["moves"], r["stable_best"], line)
+
+
+def ships(r: dict[str, Any], line: float) -> bool:
+    """A solved row goes into the puzzle file: a pool puzzle always (its own bar), a bot mistake
+    when the bot's loss and the lead of the best both reach ``line`` (the inaccuracy line)."""
+    return r["origin"] != "bot_mistake" or (r["bot_loss"] >= line and r["second"]["loss"] >= line)
+
+
+def knee_below_random(gp: dict[str, float]) -> bool:
+    """The strongest rung answers well less often than a random mover: the answer likely
+    contradicts every strong bot (Task 44b's note), so the puzzle is dropped."""
+    return gp.get(KNEE, 1.0) < gp["random"]
 
 
 # -- rungs -----------------------------------------------------------------------------------------
@@ -241,8 +266,9 @@ def candidate(r: dict[str, Any], line: float) -> bool:
 def rung_table() -> dict[str, dict[str, Any]]:
     """The rungs a puzzle is rated on (Task 44b): every bot of ``ladder.json``'s ``top`` scale
     (411-wall sessions, luck weight 2.2; Brian, 2026-12-06) with spec, temperature and rating.
-    ``expert`` (``k3-n128``, 3,008) is left out: it is the search that names the best move, so it
-    would answer its own question."""
+    ``expert`` (``k3-n128``, 3,008) is left out: Task 44 had it name the best move; since Task 44c
+    the steady search does, but 16 plays of ``k3-n128`` a puzzle would cost about as much as the
+    rest of the solve, and ``expert-knee`` (3,019) already tops the scale."""
     import elo_ladder as EL
     import grading_rating as GR
 
@@ -307,27 +333,27 @@ def rung_good_probs(
 # -- grading one position --------------------------------------------------------------------------
 
 
-def _specs() -> tuple[str, str, str]:
-    """``(stable, decider, deep decider)`` spec strings of the stable relabelling."""
+def _specs() -> tuple[str, str]:
+    """``(steady, deep steady)`` spec strings: the stable relabelling's reference search and the
+    same at ``DEEP_FACTOR`` times its samples."""
     ref = json.loads((STABLE / "reference.json").read_text(encoding="utf-8"))
-    decider = ref["decider"]
-    deep = re.sub(r"samples=(\d+)", lambda m: f"samples={int(m[1]) * DEEP_FACTOR}", decider)
-    return ref["reference"], decider, deep
+    steady = ref["reference"]
+    deep = re.sub(r"samples=(\d+)", lambda m: f"samples={int(m[1]) * DEEP_FACTOR}", steady)
+    return steady, deep
 
 
 def grade_position(state: Any, seed: int) -> dict[str, Any]:
-    """The stable relabelling of one position: ``best`` (the decider's top move), stable ``moves``
-    (EV, loss to the stable best) and the exact network priors."""
+    """The steady search on one position: ``best`` (its highest EV), ``moves`` (EV, loss to the
+    best) and the exact network priors."""
     import mine_mistakes as M
 
-    stable, decider, _ = _specs()
+    steady, _ = _specs()
     legal = state.legal_actions()
     if len(legal) == 1:
         return {"forced": True, "legal_count": 1}
-    a = M.searcher(decider).score_all(state, seed=seed)
-    best = M.moves_of(a, legal[0], None)[0]["action"]
-    b = M.searcher(stable).score_all(state, seed=seed)
+    b = M.searcher(steady).score_all(state, seed=seed)
     moves = M.moves_of(b, legal[0], None)
+    best = moves[0]["action"]
     return {
         "forced": False,
         "legal_count": len(legal),
@@ -339,10 +365,10 @@ def grade_position(state: Any, seed: int) -> dict[str, Any]:
 
 
 def deep_bests(state: Any, seed: int) -> list[int]:
-    """The best move of the decider at ``DEEP_FACTOR`` times its samples, on two new seeds."""
+    """The best move of the steady search at ``DEEP_FACTOR`` times its samples, on two new seeds."""
     import mine_mistakes as M
 
-    _, _, deep = _specs()
+    _, deep = _specs()
     legal = state.legal_actions()
     return [
         M.moves_of(M.searcher(deep).score_all(state, seed=seed + off), legal[0], None)[0]["action"]
@@ -423,7 +449,7 @@ def cands(a: argparse.Namespace) -> None:
     for band in M.ladder_bands():
         found = []
         for r in read(STABLE / f"decisions-{band}.jsonl"):
-            if not candidate(r, lines["inaccuracy"]):
+            if not candidate(r, lines["good"]):
                 continue
             h = hands[r["game"]]
             state, _ = replay(h["seed"], h["actions"], r["turn"])
@@ -442,8 +468,8 @@ def cands(a: argparse.Namespace) -> None:
                     "turn": r["turn"],
                     "seat": r["seat"],
                     "played": r["played"],
-                    "best": r["best"],
-                    "bot_loss": r["loss"],
+                    "best": r["stable_best"],
+                    "bot_loss": r["stable_loss"],
                     "rung_elo": r["rung_elo"],
                     "wall_left": r["wall_left"],
                     "key": key,
@@ -500,7 +526,7 @@ def _deep_worker(c: dict[str, Any]) -> str:
         lines,
         meta,
         deep=True,
-        clear_line=lines["inaccuracy"],
+        clear_line=lines["good"],
     )
     return json.dumps(row)
 
@@ -750,7 +776,7 @@ def drill_of(r: dict[str, Any], rating: float, lines: dict[str, float]) -> dict[
         "good_probs": {k: round(v, 4) for k, v in r["good_probs"].items()},
         "source": "solver",
         "solver": {
-            "reference": "k3-n128-fast-full pick, k3-n64-fast-d4 EVs",
+            "reference": "k3-n64-fast-d4 pick and EVs",
             "deep_seeds": 2 if r["origin"] == "bot_mistake" else 0,
             "gap": round(r["second"]["loss"], 2),
             "se": round(r["second"]["loss_se"], 2),
@@ -769,8 +795,8 @@ def build(a: argparse.Namespace) -> None:
     kept = [r for r in pool_rows if r.get("verdict") in ("keep", "reanswer")]
     topped = {r["id"]: r["good_probs"] for r in read(OUT / "rungs.jsonl")}
     seen: set[str] = set()
-    out = []
-    no_wrong = 0
+    out, side = [], []
+    no_wrong = knee_drops = 0
     for r in kept + new:  # the pool first, as big2
         if r["key"] in seen:
             continue
@@ -782,14 +808,21 @@ def build(a: argparse.Namespace) -> None:
         if gp["random"] >= 1.0:  # every legal move is good: no wrong answer to rate (Task 44b)
             no_wrong += 1
             continue
+        if knee_below_random(gp):
+            knee_drops += 1
+            continue
         d = drill_of({**r, "good_probs": gp}, PE.crossing_rating(gp, ratings, gp["random"]), lines)
         if e := validate_drill(d):
             raise SystemExit(f"invalid drill {d['id']}: {e}")
-        out.append(d)
+        (out if ships(r, lines["inaccuracy"]) else side).append(d)
     out.sort(key=lambda d: (d["rating"], d["id"]))
     path = DATA / a.out
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(out, separators=(",", ":")) + "\n", encoding="utf-8")
+    # the bot mistakes between the good and inaccuracy lines: solved, not shipped
+    (OUT / "side-good-to-inaccuracy.json").write_text(
+        json.dumps(side, separators=(",", ":")) + "\n", encoding="utf-8"
+    )
     # the mining bands: Task 42's rungs on the old scale
     bands = [
         r["name"]
@@ -826,12 +859,16 @@ def build(a: argparse.Namespace) -> None:
         "candidates": len(deep_rows),
         "candidates_agree": sum(bool(r.get("agree")) for r in deep_rows),
         "candidates_kept": len(new),
+        "candidates_shipped": sum(d["origin"] == "bot_mistake" for d in out),
         "pool": dict(verdicts),
         "pool_drop_reasons": dict(drops),
         "pool_same_theme": sum(r.get("theme") == r.get("old_skill") for r in kept),
         "pool_kept": len(kept),
         "dropped_no_wrong_answer": no_wrong,
-        "deduped": len(kept) + len(new) - len(out) - no_wrong,
+        "dropped_knee_below_random": knee_drops,
+        "side_file_good_to_inaccuracy": len(side),
+        "side_bands": dict(Counter(d["band"] for d in side)),
+        "deduped": len(kept) + len(new) - len(out) - len(side) - no_wrong - knee_drops,
         "rating_min_max": [min(d["elo"] for d in out), max(d["elo"] for d in out)] if out else None,
     }
     (OUT / "counts.json").write_text(json.dumps(counts, indent=1), encoding="utf-8")

@@ -169,6 +169,26 @@ def test_clear_rule_and_grade_words():
     assert not MP.is_clear(noisy, 1, 3.5)  # the 95 % range of the lead reaches 0
 
 
+def test_candidates_ship_and_drop_under_the_steady_best():
+    """Task 44c: the steady best is the answer; bot mistakes between the good and inaccuracy
+    lines stay out of the file; a puzzle the strongest rung fails more than random is dropped."""
+    import mistake_puzzles as MP
+
+    def m(a, ev, se=0.1):
+        return {"action": a, "ev": ev, "se": 0.1, "loss": 0.0, "loss_se": se}
+
+    moves = [m(1, 5.0, 0.0), m(2, 1.0), m(3, -4.0)]
+    r = {"forced": False, "flat": False, "best": 2, "stable_best": 1, "moves": moves}
+    assert MP.candidate({**r, "stable_loss": 4.0}, 2.0)  # the decider's pick 2 plays no part
+    assert not MP.candidate({**r, "stable_loss": 1.5}, 2.0)  # the bot lost under the line
+    bot = {"origin": "bot_mistake", "bot_loss": 7.0, "second": {"loss": 4.0}}
+    assert not MP.ships(bot, 6.0)  # the lead is under 6 points: side file
+    assert MP.ships({**bot, "second": {"loss": 6.5}}, 6.0)
+    assert MP.ships({"origin": "pool"}, 6.0)
+    assert MP.knee_below_random({"random": 0.5, "expert-knee": 0.25})
+    assert not MP.knee_below_random({"random": 0.5, "expert-knee": 0.5})
+
+
 def test_validate_drill_checks_the_answers():
     import mistake_puzzles as MP
 
