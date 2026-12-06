@@ -771,6 +771,11 @@ def stable_record(
         rec["repeat"] = {
             "best": again["moves"][0]["action"],
             "loss": stable_loss(again["moves"], best, played)[0],
+            # Every move's new-seed EV, so a reader can grade the repeat under another
+            # candidate rule (Task 46e: the app's top-2 search) and not only against `best`.
+            "moves": [
+                {k: m[k] for k in ("action", "ev", "prior", "loss_se")} for m in again["moves"]
+            ],
         }
     if turn % uniform_every == UNIFORM_OFFSET % uniform_every:
         flat = label(state, played, seed, uspec, temperature)

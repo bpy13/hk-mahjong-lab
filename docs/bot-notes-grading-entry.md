@@ -1,4 +1,37 @@
-## 2026-12-06 · bot stream · mahjong: the network expert, one reference for hint, review and grade, the trivial flag, the five levels and grade lines (plan 2026-11-16 Tasks 46, 46b and 46d)
+## 2026-12-06 (later) · bot stream · mahjong: one search for the whole app, `k2-n64-fast-full` (plan 2026-11-16 Task 46e)
+
+- **What changed:** Brian, 2026-12-06: "honestly the gap is so small the smaller computational
+  time is more valuable, maybe stick with k2-n64 search for all" (expert bot, hint, review, EV).
+  With `set_net`, `expert` now plays `k2-n64-fast-full` (the network's move unless its second
+  choice beats it by 2 standard errors over 64 play-outs to the end of the hand; the ladder rates it
+  **3,019**, level with the `k3-n128` expert's 3,008 and a third of its time), and `hint`,
+  `review` and `grade` run that same search instead of the steady `k3-n64-fast-d4`: its highest
+  mean is the best move and gives every expected-points number. A played move outside the two
+  candidates is forced in, so review and grade still price it. The steady search is out of the
+  app's path. No field changed shape; the entry below still describes the fields.
+- **Rating to show for `expert`:** 3,019 (`docs/study-results/elo-ladder.md` §7; it is now the
+  rated setting itself, not a stand-in).
+- **Grade lines: open question.** The lines in the engine stay (e) 0.5 / 2 / 6 / 9 for now, but
+  they were derived for the steady search. Re-derived for `k2-n64-fast-full` by the same rule they
+  come out near 11 / 16.5 / 27.5 / 41.5 (preview from the k3-n128 labels; the measured values
+  follow from queue job 951, `runs/p13_grading/lines-k2.md`), because a full play-out search prices
+  a move to about ±11 points and sees only the top two moves: it flags about 9 in 10 decisions
+  `trivial: "flat"`. Brian chooses (inbox, 2026-12-06): these lines, (e) on this search, or the
+  steady search back for hint, review and grade. Do not change `shared/puzzle-lines.json` until he
+  answers; a later entry here will carry his choice.
+- **Speed (Node WebAssembly, one pinned core, budget 0, beside other jobs; `expert_time.mjs`):**
+  the process's CPU time a call: `expert` 141 ms median over 300 positions, `hint` 157 ms (95th
+  percentile 250 ms) and `grade` 140 ms (234 ms) over 75 decisions, against 2.2 s a graded decision
+  with the steady search (Task 46d) and 401 ms for the `k3-n128` expert (Task 46). Wall-clock
+  medians 250 ms for all three (95th percentile 0.8-1.1 s, a 16-thread queue job sharing the
+  cores). At 3 x Node a phone takes an estimated 0.4-0.5 s a move or a graded decision (about
+  0.75 s at the 95th percentile) and, with 16.2 decisions with a choice per seat a hand, about 8 s
+  to review a hand (was 70-110 s). `budget_ms` still caps every call.
+- **Action for you:** pin the commit below; show 3,019 for `expert`; keep the puzzle lines until
+  the next entry; everything else in the entry below still holds.
+- **Commit to pin:** the commit that added this section (`git log -1 -- docs/bot-notes-grading-entry.md` in hk-mahjong-lab).
+
+## 2026-12-06 · bot stream · mahjong: the network expert, one reference for hint, review and grade, the trivial flag, the five levels and grade lines (plan 2026-11-16 Tasks 46, 46b and 46d; the search and the expert rating are superseded by the section above)
 
 - **What changed:** once the app calls `set_net`, the engine plays and grades with the network
   search instead of PIMC. `expert` is `k3-n128-fast-full` (Brian, 2026-12-03: "stronger"): the
@@ -28,7 +61,7 @@
 - **Levels (Task 46b; Brian, 2026-12-06, option (a)):** with `set_net`, `easy`, `medium` and
   `hard` play the network's move sampled at temperatures 6.91, 4.94 and 3.41; the ratings on the
   luck-removed scale are random 0, easy 315, medium 1,063, hard 2,264, expert 3,019 (rated as
-  `k2-n64-fast-full`; the shipped `k3-n128` expert is stronger and not rated). For
+  `k2-n64-fast-full`, which is the shipped expert since Task 46e above). For
   `shared/ratings.json`: `docs/study-results/elo-ladder.md` §7. Without `set_net` the three levels
   play their old rule-based bots (`efficiency`, `defensive`, `value`). The same position still
   gives the same move (the sample is seeded as before), so the server replays the phone's game.

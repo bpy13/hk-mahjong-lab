@@ -174,8 +174,9 @@ pub struct TrivialRule {
 #[derive(Clone, Debug, Deserialize)]
 pub struct EngineSettings {
     pub levels: HashMap<String, LevelKind>,
-    /// `expert` (the bot level) and `steady` (the best move of hint, review and
-    /// grade, and every expected-points number they show).
+    /// `expert`: the one search of the app (Brian, 2026-12-06: "stick with k2-n64
+    /// search for all"). It plays the `expert` level, names the best move of hint,
+    /// review and grade and gives every expected-points number they show.
     pub searches: HashMap<String, SearchSpec>,
     /// Grade words in expected points lost, mildest first: a move losing less
     /// than a line's value gets its word.
@@ -295,20 +296,20 @@ fn search(
     .expect("set_net accepts policy networks only")
 }
 
-/// What hint, review and grade read with the network: the `steady` search's
-/// scored moves, highest mean first. The steady search both names the best move
-/// and gives every number (Brian, 2026-12-06: "go for option (a) to swap and make
-/// steady picks and prices"), so the best move is the one the grade lines were
-/// measured against (`docs/study-results/grading-template.md` §5.3).
-/// `extra` moves are always scored.
+/// What hint, review and grade read with the network: the `expert` search's
+/// scored moves, highest mean first. The same search plays the expert level,
+/// names the best move and gives every number (Brian, 2026-12-06: "stick with
+/// k2-n64 search for all"; plan Task 46e re-derives the grade lines for it).
+/// `extra` moves are always scored: a played move outside the search's
+/// candidates is forced in, so it still gets a price.
 pub struct Ranked {
     pub analysis: Analysis,
     /// The search played all its samples (not stopped by time or `cancel`).
     pub complete: bool,
 }
 
-/// Ranks the moves of the player to act (see [`Ranked`]). A network without a
-/// value head runs the steady search to the end of the hand instead.
+/// Ranks the moves of the player to act (see [`Ranked`]). A search with a
+/// `leaf_depth` needs a value head; without one it plays to the end of the hand.
 pub fn ranked(
     net: &Arc<Mlp>,
     belief: Option<&Arc<BeliefModel>>,
@@ -318,15 +319,15 @@ pub fn ranked(
     extra: &[Action],
     stop: &Arc<AtomicBool>,
 ) -> Ranked {
-    let spec = search_spec("steady");
-    let steady =
+    let spec = search_spec("expert");
+    let scored =
         search(net, spec, belief, seed ^ 0x5EED, time_limit, Some(stop)).analyse(state, extra);
-    let mut analysis = steady.to_analysis();
+    let mut analysis = scored.to_analysis();
     // A stable sort: equal means keep the network's order, as the lines' labels did.
     analysis.moves.sort_by(|a, b| b.mean.total_cmp(&a.mean));
     Ranked {
         analysis,
-        complete: steady.samples >= spec.samples,
+        complete: scored.samples >= spec.samples,
     }
 }
 
@@ -385,12 +386,17 @@ mod tests {
             }
         }
         assert_eq!(s.levels.len(), crate::BOT_LEVELS.len() - 1);
-        assert_eq!(s.searches.len(), 2, "only expert and steady run");
-        for name in ["expert", "steady"] {
-            let spec = search_spec(name);
-            assert!(spec.candidates >= 1 && spec.samples >= 1);
-            assert!(matches!(spec.rollout.as_str(), "fast" | "net"));
-        }
+        assert_eq!(
+            s.searches.len(),
+            1,
+            "one search for the whole app (Task 46e)"
+        );
+        let spec = search_spec("expert");
+        assert!(spec.candidates >= 1 && spec.samples >= 1);
+        assert!(matches!(spec.rollout.as_str(), "fast" | "net"));
+        // Brian, 2026-12-06: `k2-n64-fast-full` plays expert and prices hint, review and grade.
+        assert_eq!((spec.candidates, spec.samples), (2, 64));
+        assert_eq!((spec.rollout.as_str(), spec.leaf_depth), ("fast", None));
         let lines: Vec<f64> = s.grade_lines.iter().map(|l| l.1).collect();
         assert!(lines.windows(2).all(|w| w[0] < w[1]) && lines[0] > 0.0);
     }
