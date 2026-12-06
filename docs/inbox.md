@@ -5,13 +5,6 @@ Example, Why it matters, Options with the Default marked. The orchestrator turns
 
 ## Open
 
-- **Mahjong expert bot: keep `k3-n128-fast-full` (your 2026-12-03 "stronger") or switch to `k2-n64-fast-full`, which the ladder rates level and is three times faster?**
-  - What it is: the engine's expert level plays `k3-n128-fast-full` (settings since Task 46, from your 2026-12-03 answer). The ladder (Task 41) rated `k2-n64-fast-full` at 3,019 and `k3-n128-fast-full` at 3,008: level within the ranges. The five-level card of 2026-12-06 named the expert as `k2-n64-fast-full` at 3,019, and the orchestrator told you in chat that the app's expert was k2-n64; the settings say otherwise (found by the Task 46d worker).
-  - Example: on a phone k2-n64 takes about 0.33 s a move (0.55 s at the 95th percentile), k3-n128 about 0.8 s (1.3 s).
-  - Why it matters: it is what players face at the top level and the rating shown beside it (3,019 or 3,008).
-  - Options: (a) switch the expert bot to `k2-n64-fast-full`, shown 3,019 (orchestrator's verdict: same strength, faster); (b) keep `k3-n128-fast-full`, shown 3,008.
-  - Asked by the orchestrator, 2026-12-06 (Task 46d worker's note). Card sent 2026-12-06 (orchestrator chat).
-
 - **Expert = `k2-n64-fast-full` (+0.82 points a hand over the raw network, phone about 330 ms a move, 550 ms at the 95th percentile); analysis = `k3-n128-fast-full` (+1.34, about 0.8 s a decision on a phone). OK?**
   - What it is: Task 39, the search budget study (queue jobs 626-631 and 680, 185 thread-hours). Thirteen `netsearch` settings around `k 3, n 64, fast rollouts, full play-out` were each played in one seat against three copies of the hour-72 network's top move (the raw network) on the same walls, seats rotated; gain = points a hand over the raw network with a 95 % range. Confirmed at 10,000 hands: `k3-n16` +0.31 [-0.28, +0.89] (native 38 ms a decision, phone est. 133/249 ms median/p95), `k3-n32` +0.48 [-0.19, +1.15] (69 ms; 241/453), **`k2-n64` +0.82 [+0.20, +1.45]** (84 ms; Node 109/182; phone 326/546), **`k3-n128` +1.34 [+0.59, +2.16]** (246 ms; Node 253/432; phone 758/1,297), `k3-n64` with the value head at depth 4 +0.88 [+0.03, +1.77] (458 ms; phone 4.2 s). Screened at 1,000-2,000 hands and dropped: more candidates (`k5` +0.70, `k8` -0.55), `n256` +0.02, the value leaf at depth 8 and 16 (about +1.1-1.3, 4 x the time, 13 x on a phone), the network rollout at depth 4 (+1.36 [-0.84, +3.68], 3.7 s native, 34 s on a phone). Against the app's levels (2,000 hands each): `k2-n64` beats three `hard` by +5.5 and the old expert (`pimc:samples=96,candidates=4`) by +4.5 [+1.0, +7.8] at a quarter of its time; `k3-n128` by +7.3 and +4.6. Report and curve: `docs/study-results/expert-search-budget.md` §2-§4, `docs/img/expert-search-budget/curve.png`.
   - Example: a bot move with `k2-n64` means the network names its two best moves, each is played out 64 times to the end of the hand against a belief-sampled deal of the hidden tiles with fast bots in the other seats, and the network's move stands unless the other beats it by two standard errors. On a phone that is about a third of a second; the raw network alone is 20 ms.
@@ -183,6 +176,14 @@ Example, Why it matters, Options with the Default marked. The orchestrator turns
   - Asked by the Task 40e worker (slot 1), 2026-12-02; figures from `runs/p13_distill/train.json` and `runs/p13_drawluck/summary.md` (both tracked).
   - Card sent 2026-12-02 (orchestrator chat).
 ## Answered
+
+- **Mahjong expert bot: keep `k3-n128-fast-full` (your 2026-12-03 "stronger") or switch to `k2-n64-fast-full`, which the ladder rates level and is three times faster?**
+  - What it is: the engine's expert level plays `k3-n128-fast-full` (settings since Task 46, from your 2026-12-03 answer). The ladder (Task 41) rated `k2-n64-fast-full` at 3,019 and `k3-n128-fast-full` at 3,008: level within the ranges. The five-level card of 2026-12-06 named the expert as `k2-n64-fast-full` at 3,019, and the orchestrator told you in chat that the app's expert was k2-n64; the settings say otherwise (found by the Task 46d worker).
+  - Example: on a phone k2-n64 takes about 0.33 s a move (0.55 s at the 95th percentile), k3-n128 about 0.8 s (1.3 s).
+  - Why it matters: it is what players face at the top level and the rating shown beside it (3,019 or 3,008).
+  - Options: (a) switch the expert bot to `k2-n64-fast-full`, shown 3,019 (orchestrator's verdict: same strength, faster); (b) keep `k3-n128-fast-full`, shown 3,008.
+  - Asked by the orchestrator, 2026-12-06 (Task 46d worker's note). Card sent 2026-12-06 (orchestrator chat).
+  - Brian (2026-12-06): "honestly the gap is so small the smaller computational time is more valuable, maybe stick with k2-n64 search for all"; asked what "all" covers: "expert bot, hint, review, EV". So `k2-n64-fast-full` is the expert bot and the search behind hint, review, grade and every EV; the steady search is no longer used in the app (Task 46e).
 
 - **With steady now picking the move, which grade lines: the 0.5 / 1 / 3.5 / 5.5 you chose, or 0.5 / 2 / 6 / 9?**
   - What it is: you chose lines (a) 0.5 / 1 / 3.5 / 5.5 when the best bot still picked the move; they were worked out for that picker. Task 43b worked out a second set, option (e) 0.5 / 2 / 6 / 9, for a loss measured against the steady search's own best move, which is what the swap gives.
