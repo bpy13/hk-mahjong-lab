@@ -144,6 +144,12 @@ ode_modules` is missing, npx asks whether to
 - **The app's levels, searches and grade lines live in `crates/app-api/engine-settings.json`**,
   compiled in with `include_str!`; a test checks every `BOT_LEVELS` entry has settings.
 
+- **Wall-clock timings of a pinned Node run swing 2-3x while a 16-thread queue job shares the
+  cores** (Task 46d: hint medians 6.7-9.4 s for the same build). Compare builds on the process's
+  CPU time instead (`expert_time.mjs` prints `cpu_ms`; 2.2-2.6 s, in line with Task 46's 2.9 s
+  wall-clock), alternate old and new runs, and build the old one in its own `CARGO_TARGET_DIR`:
+  wasm-pack from a second worktree into the same target dir reused the new `.wasm` unchanged.
+
 ## Task 44 (puzzles), 2026-12-06
 
 - **A running Python holds `python\mahjong\_core.pyd` open** ("Device or resource busy" on copy).
