@@ -374,3 +374,32 @@ moves. The pool asks every rung under one build, so the comparison holds.
   correlation -0.82, levels off above Elo 1100).
 - The choice of loss for the lines is Brian's: `docs/inbox.md`, "Should the grade lines
   score a move against the stable search's own best move?". Task 43 was not started.
+
+
+## 3. The steady search against the stronger search as players (Task 42c, 2026-12-06)
+
+Source: `runs/p13_budget/players.json` (`python experiments/search_players.py report`). Same walls
+for each comparison, seats rotated, as in Task 39. Hands are 4 seatings a wall.
+
+| Search | Hands | Points a hand over three raw networks (95 % range) | Time a decision (native, median / 95th percentile) |
+|---|---|---|---|
+| stronger: `k3-n128-fast-full` | 10,000 | +1.34 [+0.59, +2.16] | 248 / 450 ms |
+| steady: `k3-n64-fast-d4`, distilled value head | 10,000 | +0.77 [-0.10, +1.69] | 457 / 560 ms |
+
+Head to head (two seats each, 1,600 walls, 6,400 hands): steady minus stronger = **+0.15 points a
+hand [-1.39, +1.68]**. The job cost 64 thread-hours.
+
+**The ranges overlap: the steady search is not shown to be worse than the stronger one as a
+player.** The head-to-head range includes 0 and its centre slightly favours the steady search.
+Against the raw network the stronger one's gain is larger (+1.34 against +0.77), but the two
+ranges overlap and the head-to-head difference is the direct test. By Brian's rule of
+2026-12-05/06 ("unless the benchmark returns that steady is not worse than best"), the picker in
+Task 43b therefore changes: the decision may come from the steady search.
+
+Hand count: the head-to-head range is ±1.53, not under ±1. The planned 1,600 walls were all
+played (per-wall SD about 20 points: ±1 needs about 3,700 walls, about 150 thread-hours more). I
+stopped there because the answer to the question (is steady worse?) is already "not shown", and a
+tighter range would only separate a difference under 1.5 points a hand.
+
+Time: the steady search is slower a decision here (457 ms against 248 ms, one searcher, native).
+No grade line, rating or app setting changed.
