@@ -4,7 +4,7 @@
 //! JSON strings; see `README.md` for the shapes. Errors come back as
 //! `{"api": 0, "error": {"code": "error.*", "detail": "..."}}`.
 
-use crate::reasons::{pair_se, position_reasons, solver_reasons, Study, SIGNIFICANCE};
+use crate::reasons::{pair_se, position_reasons, solver_reasons, Study};
 use crate::shapes::{
     action_to_json, bonus_to_json, event_to_json, faan_meta, hand_to_json, is_declaration,
     legal_action, meld_to_json, result_to_json, round2, round3, rules_from_json, rules_to_json,
@@ -466,7 +466,10 @@ impl Api {
             )
         };
         let kind = if level == NET_LEVEL {
-            &LevelKind::Net { temperature: 0.0 }
+            &LevelKind::Net {
+                temperature: 0.0,
+                without_net: None,
+            }
         } else {
             engine_settings()
                 .levels
@@ -488,16 +491,31 @@ impl Api {
                 LevelKind::Bot { bot } => Bot::by_name(bot)
                     .expect("a known engine bot (tested)")
                     .choose(&g.state, &legal, &mut g.rng(level_index)),
-                LevelKind::Net { temperature } => {
-                    let net = self.net.as_ref().ok_or_else(no_net)?;
-                    if *temperature > 0.0 {
-                        Agent::NetSampled {
-                            net: net.clone(),
-                            temperature: *temperature,
+                LevelKind::Net {
+                    temperature,
+                    without_net,
+                } => {
+                    if let Some(net) = self.net.as_ref() {
+                        if *temperature > 0.0 {
+                            Agent::NetSampled {
+                                net: net.clone(),
+                                temperature: *temperature,
+                            }
+                            .choose(
+                                &g.state,
+                                &legal,
+                                &mut g.rng(level_index),
+                            )
+                        } else {
+                            net.choose(&g.state, &legal, &mut g.rng(level_index))
                         }
-                        .choose(&g.state, &legal, &mut g.rng(level_index))
                     } else {
-                        net.choose(&g.state, &legal, &mut g.rng(level_index))
+                        // No network yet: the level's old rule-based bot, like the
+                        // expert's PIMC fallback below.
+                        let bot = without_net.as_deref().ok_or_else(no_net)?;
+                        Bot::by_name(bot)
+                            .expect("a known engine bot (tested)")
+                            .choose(&g.state, &legal, &mut g.rng(level_index))
                     }
                 }
                 LevelKind::Search { search } => match &self.net {
@@ -880,21 +898,16 @@ fn compare(
         .find(|m| m.action == played)
         .expect("the played move is a candidate");
     // Both moves were played on the same samples, so the paired difference is
-    // the precise measure of the loss. The grade uses the part of the loss that
-    // is more than sampling noise, so a short search cannot call a move a
-    // blunder; `loss_se` is reported with it.
+    // the precise measure of the loss. The grade reads the loss itself: the
+    // lines were derived on it, the `great` line being the search's own noise
+    // (orchestrator's call, 2026-12-06); `loss_se` is reported with it.
     let raw_loss = best.diff - mine.diff;
     let loss = raw_loss.max(0.0);
     let loss_se = pair_se(mine, best);
     // A played move the search scores at or above the best move is `best` too
     // (Brian, 2026-12-05); its numbers still show both scores as they are.
     let is_best = best.action == played || (at_or_above_is_best && raw_loss <= 0.0);
-    let graded_loss = (loss - SIGNIFICANCE * loss_se).max(0.0);
-    let grade = if !is_best && graded_loss <= 0.0 {
-        "good"
-    } else {
-        grade_for(is_best, graded_loss)
-    };
+    let grade = grade_for(is_best, loss);
     let losses: Vec<(f64, f64)> = a
         .moves
         .iter()

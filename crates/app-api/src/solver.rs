@@ -137,8 +137,13 @@ pub enum LevelKind {
     Random,
     /// A rule-based engine bot by name (`Bot::by_name`).
     Bot { bot: String },
-    /// The `set_net` network's move, sampled at `temperature` (0: its top move).
-    Net { temperature: f64 },
+    /// The `set_net` network's move, sampled at `temperature` (0: its top move);
+    /// without `set_net`, the rule-based bot `without_net` if named (else `error.no_net`).
+    Net {
+        temperature: f64,
+        #[serde(default)]
+        without_net: Option<String>,
+    },
     /// A network search from `searches`; without `set_net`, the old PIMC expert.
     Search { search: String },
 }
@@ -199,8 +204,9 @@ pub fn search_spec(name: &str) -> &'static SearchSpec {
 }
 
 /// The grade of a move that loses `loss` expected points against the best move.
+/// Only the best move is `best`; another move at no loss gets the mildest word.
 pub fn grade_for(is_best: bool, loss: f64) -> &'static str {
-    if is_best || loss <= 0.0 {
+    if is_best {
         return "best";
     }
     let s = engine_settings();
@@ -358,11 +364,18 @@ mod tests {
     #[test]
     fn grades_follow_the_thresholds() {
         assert_eq!(grade_for(true, 5.0), "best");
-        assert_eq!(grade_for(false, 0.0), "best");
+        assert_eq!(grade_for(false, 0.0), "great");
+        // Brian, 2026-12-06, option (a): 0.5 / 1 / 3.5 / 5.5. The card's examples:
+        // a 0.3-point loss great, 0.85 good, 6 blunder.
+        assert_eq!(grade_for(false, 0.3), "great");
         assert_eq!(grade_for(false, 0.5), "good");
+        assert_eq!(grade_for(false, 0.85), "good");
         assert_eq!(grade_for(false, 2.0), "inaccuracy");
-        assert_eq!(grade_for(false, 5.0), "mistake");
-        assert_eq!(grade_for(false, 8.0), "blunder");
+        assert_eq!(grade_for(false, 3.4), "inaccuracy");
+        // The card called a 4-point throw an inaccuracy; under its own lines it is a mistake.
+        assert_eq!(grade_for(false, 4.0), "mistake");
+        assert_eq!(grade_for(false, 5.5), "blunder");
+        assert_eq!(grade_for(false, 6.0), "blunder");
     }
 
     #[test]
@@ -384,7 +397,15 @@ mod tests {
                 LevelKind::Search { search } => {
                     search_spec(search);
                 }
-                LevelKind::Net { temperature } => assert!(*temperature >= 0.0),
+                LevelKind::Net {
+                    temperature,
+                    without_net,
+                } => {
+                    assert!(*temperature >= 0.0);
+                    if let Some(bot) = without_net {
+                        assert!(mahjong_search::Bot::by_name(bot).is_some());
+                    }
+                }
                 LevelKind::Random => {}
             }
         }

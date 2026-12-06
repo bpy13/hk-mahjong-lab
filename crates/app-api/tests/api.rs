@@ -16,7 +16,7 @@ fn exclusive() -> (RwLockWriteGuard<'static, ()>, Api) {
     (CPU.write().unwrap_or_else(|e| e.into_inner()), Api::new())
 }
 
-const GRADES: [&str; 5] = ["best", "good", "inaccuracy", "mistake", "blunder"];
+const GRADES: [&str; 6] = ["best", "great", "good", "inaccuracy", "mistake", "blunder"];
 
 fn parse(s: &str) -> Value {
     serde_json::from_str(s).unwrap_or_else(|e| panic!("bad JSON {e}: {s}"))
@@ -1017,6 +1017,24 @@ fn the_selfplay_level_plays_a_hand_with_the_network_set() {
     let b = ok(&api.bot_action(&id, "selfplay", 0));
     assert_eq!(a["code"], b["code"]);
     let (n, events) = play_out(&mut api, &id, "selfplay");
+    assert!(n > 0);
+    hand_over(&events);
+}
+
+#[test]
+fn easy_medium_and_hard_play_the_network_at_their_temperatures() {
+    // Brian, 2026-12-06, option (a): the network at temperatures 6.91, 4.94 and 3.41
+    // with `set_net`; without it, the old rule-based bots (the other tests).
+    let (_cpu, mut api) = shared();
+    ok(&api.set_net(&test_net_bytes()));
+    let id = new_game(&mut api, 5);
+    for level in ["easy", "medium", "hard"] {
+        // Sampled, yet the same position gives the same move (replay, hk-games D28).
+        let a = ok(&api.bot_action(&id, level, 0));
+        let b = ok(&api.bot_action(&id, level, 0));
+        assert_eq!(a["code"], b["code"], "{level}");
+    }
+    let (n, events) = play_out(&mut api, &id, "medium");
     assert!(n > 0);
     hand_over(&events);
 }

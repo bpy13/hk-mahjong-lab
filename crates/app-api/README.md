@@ -340,8 +340,8 @@ ends the review after the item in hand.
 
 `trivial` (every review item and grade, Task 43b): `"forced"` when there is one legal move;
 `"flat"` when every other scored move loses under 0.2 points or within 1.96 standard errors of 0
-(no move choice matters); else `null`. Brian's proposal (2026-12-06, pending): a trivial
-decision gets no grade word and counts in no score; the app decides how to show it. `loss_se` is
+(no move choice matters); else `null`. Brian, 2026-12-06: a trivial decision gets no grade
+word and counts in no score; the app decides how to show it. `loss_se` is
 also given at the top level (as in `numbers`).
 
 ### Grade
@@ -361,21 +361,27 @@ is `error.illegal_action`. The position is not registered as a game.
 
 ## Grade thresholds
 
-The lines are `grade_lines` in `engine-settings.json` (today's values below; Brian's answer on
-the proposed 0.5 / 1 / 3.5 / 5.5 lines, with a new `great` word, is pending).
+The lines are `grade_lines` in `engine-settings.json`: 0.5 / 1 / 3.5 / 5.5 points (Brian,
+2026-12-06, option (a); derived in `docs/study-results/grading-template.md` §5).
 
 `loss` is the best move's expected points minus the played move's, from the paired samples.
 Under the default rules the smallest win (3 faan, half-spicy) is worth 8 points per share.
-The grade is read from the part of the loss that is more than sampling noise:
-`max(0, loss − 1.96 × loss_se)`, so a short search cannot call a move a blunder.
+The grade reads `loss` itself, as the lines were derived; the `great` line is the search's own
+noise (orchestrator's call, 2026-12-06). `loss_se` is reported beside it.
 
 | Grade | Condition |
 |---|---|
 | `best` | the solver's first choice; with a network also any move the steady search scores at or above the picker's (Brian, 2026-12-05: the app then shows both scores as they are) |
-| `good` | the loss is within noise, or under 1 point |
-| `inaccuracy` | under 3 points |
-| `mistake` | under 8 points (one share of a minimum win) |
-| `blunder` | 8 points or more |
+| `great` | under 0.5 points (within the search's noise) |
+| `good` | under 1 point |
+| `inaccuracy` | under 3.5 points |
+| `mistake` | under 5.5 points |
+| `blunder` | 5.5 points or more |
+
+A trivial decision (`trivial` not null) still carries its word; by Brian's answer it shows no
+word and counts in no score. Accuracy over a hand (computed by the app, not the engine) is the
+mean of `100 × exp(−loss / 5.05)` over its graded moves, so a loss on the inaccuracy line
+scores 50.
 
 `loss_se` is the standard error of the difference between the two moves (their paired
 differences from the baseline added in quadrature: exact when one of them is the baseline,
@@ -384,19 +390,24 @@ otherwise an upper bound). The numbers are estimates under the rollout bot's pla
 
 ## Bot levels
 
-| Level | Engine bot | What it plays |
-|---|---|---|
-| `random` | `random` | a uniformly random legal move, except that it always declares a legal win |
-| `easy` | `efficiency` | any complete hand as fast as possible, ignoring the faan minimum (the lab UI's 初級) |
-| `medium` | `defensive` | hands that meet the minimum; folds to the safest tile when far from ready against a threat (the lab UI's 中級) |
-| `hard` | `value` | hands that meet the minimum, never folds (the strongest rule-based bot in `docs/study-results/phase1-solver.md`) |
-| `expert` | `netsearch` `k3-n128-fast-full` with `set_net`; else `pimc:samples=96,candidates=4` | with a network: the network's move unless another of its top 3 beats it by 2 standard errors over 128 play-outs; without: the PIMC solver as the lab UI's 高級 bot, which leaves the `value` baseline only when a candidate beats it by 2 standard errors. Both stop early at the budget |
-| `selfplay` | `net:` with the network given to `set_net` | the legal move the network scores highest (a legal win always); not graded against the others; `error.no_net` until `set_net` (hk-games D135 plays the Task 29 self-play network) |
+Brian, 2026-12-06, option (a): five levels about equally far apart on the luck-removed rating
+scale (random shown as 0; `docs/study-results/elo-ladder.md` §7).
+
+| Level | Rating | Engine bot | What it plays |
+|---|---|---|---|
+| `random` | 0 | `random` | a uniformly random legal move, except that it always declares a legal win |
+| `easy` | 315 | `set_net` network at temperature 6.91; else `efficiency` | with a network: its move sampled at that temperature; without: any complete hand as fast as possible, ignoring the faan minimum (the lab UI's 初級) |
+| `medium` | 1,063 | network at temperature 4.94; else `defensive` | with a network: sampled as above; without: hands that meet the minimum, folding to the safest tile when far from ready against a threat (the lab UI's 中級) |
+| `hard` | 2,264 | network at temperature 3.41; else `value` | with a network: sampled as above; without: hands that meet the minimum, never folding (the strongest rule-based bot in `docs/study-results/phase1-solver.md`) |
+| `expert` | 3,019 (rated as `k2-n64-fast-full`; `k3-n128` is not rated) | `netsearch` `k3-n128-fast-full` with `set_net`; else `pimc:samples=96,candidates=4` | with a network: the network's move unless another of its top 3 beats it by 2 standard errors over 128 play-outs; without: the PIMC solver as the lab UI's 高級 bot, which leaves the `value` baseline only when a candidate beats it by 2 standard errors. Both stop early at the budget |
+| `selfplay` | — | `net:` with the network given to `set_net` | the legal move the network scores highest (a legal win always); not graded against the others; `error.no_net` until `set_net` (hk-games D135 plays the Task 29 self-play network) |
 
 Each level's bot is read from `levels` in `engine-settings.json`: `random`, `bot` (a rule-based
-engine bot), `net` (the `set_net` network sampled at a `temperature`; 0 is its top move) or
-`search` (a network search; without a network, the PIMC expert). Brian's answer on the Task 41
-levels (network rungs at temperatures 6.91, 4.94 and 3.41) is pending; it changes only that file.
+engine bot), `net` (the `set_net` network sampled at a `temperature`, 0 being its top move; the
+rule-based bot `without_net` until `set_net`, or `error.no_net` if none is named) or `search` (a
+network search; without a network, the PIMC expert). The ratings hold for the hour-72 network
+(`runs/p13_ladder`); another network moves them. Phone times for the temperature levels were not
+measured (one network pass a move).
 
 The rule-based bots take well under a millisecond per decision. Levels are ordered by points
 per hand against the `value` field (`docs/study-results/phase1-solver.md`): random −13.1,

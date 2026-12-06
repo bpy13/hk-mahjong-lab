@@ -1,4 +1,4 @@
-## 2026-12-06 · bot stream · mahjong: the network expert, one reference for hint, review and grade, the trivial flag (plan 2026-11-16 Task 46)
+## 2026-12-06 · bot stream · mahjong: the network expert, one reference for hint, review and grade, the trivial flag, the five levels and grade lines (plan 2026-11-16 Tasks 46 and 46b)
 
 - **What changed:** once the app calls `set_net`, the engine plays and grades with the network
   search instead of PIMC. `expert` is `k3-n128-fast-full` (Brian, 2026-12-03: "stronger"): the
@@ -25,11 +25,22 @@
 - **Grade word change:** with a network, a played move the steady search scores at or above the
   picker's move is graded `best` too (Brian, 2026-12-05). Show both moves' steady scores as they
   are there, not a 0 difference (Brian, 2026-12-05: "show the EV as it is").
-- **Not yet in (waiting on Brian's inbox answers, plan Task 46b):** the five levels' new bots
-  (network rungs at temperatures 6.91, 4.94 and 3.41) and the new grade lines (0.5 / 1 / 3.5 /
-  5.5 with a `great` word). Today's levels and the 1 / 3 / 8 lines stay until then; the change
-  will only edit `crates/app-api/engine-settings.json`. The trivial rule above is part of the
-  same pending question.
+- **Levels (Task 46b; Brian, 2026-12-06, option (a)):** with `set_net`, `easy`, `medium` and
+  `hard` play the network's move sampled at temperatures 6.91, 4.94 and 3.41; the ratings on the
+  luck-removed scale are random 0, easy 315, medium 1,063, hard 2,264, expert 3,019 (rated as
+  `k2-n64-fast-full`; the shipped `k3-n128` expert is stronger and not rated). For
+  `shared/ratings.json`: `docs/study-results/elo-ladder.md` §7. Without `set_net` the three levels
+  play their old rule-based bots (`efficiency`, `defensive`, `value`). The same position still
+  gives the same move (the sample is seeded as before), so the server replays the phone's game.
+- **Grade lines (Task 46b; Brian, 2026-12-06, option (a)):** `great` under 0.5 points lost,
+  `good` under 1, `inaccuracy` under 3.5, `mistake` under 5.5, `blunder` from 5.5. The new word
+  `great` needs a dictionary key beside the others. The grade now reads the loss itself, no longer
+  the loss minus 1.96 standard errors: the lines were derived that way (orchestrator's call,
+  2026-12-06). For `shared/puzzle-lines.json`: the same four lines. Trivial decisions (above) get
+  no word and count in no score (Brian, 2026-12-06). Accuracy over a hand = the mean of
+  `100 × exp(−loss / 5.05)` over its graded moves (a loss on the inaccuracy line scores 50); the
+  app computes it. **Coming next:** Brian has since chosen the steady search to pick the move too,
+  with lines 0.5 / 2 / 6 / 9 (2026-12-06); plan Task 46d builds both together. Pin after 46d.
 - **Speed (Node WebAssembly, one thread, budget 0; measured beside other jobs, queue job 921):**
   `expert` median 401 ms, 95th percentile 727 ms over 300 positions (Task 39 measured the same
   search pinned at 253 / 432 ms). At 3 x Node that is about 0.8-1.2 s a phone move at the median
@@ -41,6 +52,6 @@
   (D163). All phone figures are estimates (3 x Node, assumed; no mahjong phone timing yet).
 - **Action for you:** pin the commit below; load `value-distilled.mjnn` through `set_net`; run
   hint and review in the background worker with a budget; show `trivial` decisions without a
-  grade word and leave them out of scores (Brian's pending answer may change this); the
-  dictionary needs no new keys.
+  grade word and leave them out of scores; add the `great` grade word to the dictionary; update
+  the level ratings and puzzle lines from the two items above.
 - **Commit to pin:** the commit that added this file (`git log -1 -- docs/bot-notes-grading-entry.md` in hk-mahjong-lab).
