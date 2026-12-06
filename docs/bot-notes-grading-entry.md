@@ -1,4 +1,29 @@
-## 2026-12-06 (later) · bot stream · mahjong: one search for the whole app, `k2-n64-fast-full` (plan 2026-11-16 Task 46e)
+## 2026-12-07 · bot stream · mahjong: the steady search prices hint, review and grade again; `expert` stays `k2-n64-fast-full` (plan 2026-11-16 Task 46f)
+
+- **What changed:** Brian, 2026-12-07: "any EV related task must use steady" (his answer to the
+  grade-lines question of the section below). With `set_net`, `hint`, `review` and `grade` run
+  the steady search `k3-n64-fast-d4` again (the network's top 3 moves, rollouts that stop 4 own
+  turns ahead and read the distilled value head), exactly as Task 46d built it: its highest mean
+  is the best move and gives every expected-points number (`score`, `loss`, `loss_se`,
+  `numbers`). A played move outside the three candidates is forced in. `expert` still plays
+  `k2-n64-fast-full` (rating **3,019**). No field changed shape.
+- **Grade lines:** (e) **0.5 / 2 / 6 / 9** points lost, accuracy `100 × exp(−loss / 8.66)`, the
+  trivial rule of Task 46d: unchanged, and now measured on the search that grades
+  (`grading-template.md` §5.3). The re-derived 15 / 22.5 / 40 / 60 of the section below are not
+  used. `shared/puzzle-lines.json` keeps 0.5 / 2 / 6 / 9.
+- **Speed (Node WebAssembly, one pinned core, budget 0, `expert_time.mjs`, 2026-12-07):** the
+  process's CPU time a graded decision on the steady search is 1.4 s median (`hint` 1,437 ms,
+  `grade` 1,391 ms over 30 decisions; 95th percentile 2.3 s); Task 46d measured 2.2 s under heavier
+  load. `expert` stays fast: 94 ms CPU median over 120 positions. At 3 x Node a phone takes an
+  estimated 4-7 s a graded decision, and with about 16-18 decisions with a choice per seat a hand,
+  about 70-110 s to review a hand. So the app must run hint, review and grade in the background
+  (a Web Worker) and never hold play for them; `budget_ms` caps a call and `cancel` stops a review.
+- **Action for you:** run `hint`, `review` and `grade` in a Web Worker so play never waits on
+  them, and show progress or a partial review (`complete`, `cancel`); pin the commit below;
+  show 3,019 for `expert`.
+- **Commit to pin:** the commit that added this section (`git log -1 -- docs/bot-notes-grading-entry.md` in hk-mahjong-lab).
+
+## 2026-12-06 (later) · bot stream · mahjong: one search for the whole app, `k2-n64-fast-full` (plan 2026-11-16 Task 46e; hint, review and grade superseded by the section above, `expert` still holds)
 
 - **What changed:** Brian, 2026-12-06: "honestly the gap is so small the smaller computational
   time is more valuable, maybe stick with k2-n64 search for all" (expert bot, hint, review, EV).

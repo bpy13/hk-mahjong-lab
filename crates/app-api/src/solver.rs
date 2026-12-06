@@ -174,9 +174,9 @@ pub struct TrivialRule {
 #[derive(Clone, Debug, Deserialize)]
 pub struct EngineSettings {
     pub levels: HashMap<String, LevelKind>,
-    /// `expert`: the one search of the app (Brian, 2026-12-06: "stick with k2-n64
-    /// search for all"). It plays the `expert` level, names the best move of hint,
-    /// review and grade and gives every expected-points number they show.
+    /// `expert` plays the `expert` level only (Task 46e). `steady` names the best
+    /// move of hint, review and grade and gives every expected-points number the
+    /// app shows (Brian, 2026-12-07: "any EV related task must use steady").
     pub searches: HashMap<String, SearchSpec>,
     /// Grade words in expected points lost, mildest first: a move losing less
     /// than a line's value gets its word.
@@ -296,12 +296,13 @@ fn search(
     .expect("set_net accepts policy networks only")
 }
 
-/// What hint, review and grade read with the network: the `expert` search's
-/// scored moves, highest mean first. The same search plays the expert level,
-/// names the best move and gives every number (Brian, 2026-12-06: "stick with
-/// k2-n64 search for all"; plan Task 46e re-derives the grade lines for it).
-/// `extra` moves are always scored: a played move outside the search's
-/// candidates is forced in, so it still gets a price.
+/// What hint, review and grade read with the network: the `steady` search's
+/// scored moves, highest mean first. The steady search both names the best move
+/// and gives every number (Brian, 2026-12-07: "any EV related task must use
+/// steady"), so the best move is the one the grade lines were measured against
+/// (`docs/study-results/grading-template.md` §5.3). The `expert` search plays
+/// the expert level only. `extra` moves are always scored: a played move
+/// outside the search's candidates is forced in, so it still gets a price.
 pub struct Ranked {
     pub analysis: Analysis,
     /// The search played all its samples (not stopped by time or `cancel`).
@@ -319,7 +320,7 @@ pub fn ranked(
     extra: &[Action],
     stop: &Arc<AtomicBool>,
 ) -> Ranked {
-    let spec = search_spec("expert");
+    let spec = search_spec("steady");
     let scored =
         search(net, spec, belief, seed ^ 0x5EED, time_limit, Some(stop)).analyse(state, extra);
     let mut analysis = scored.to_analysis();
@@ -386,17 +387,23 @@ mod tests {
             }
         }
         assert_eq!(s.levels.len(), crate::BOT_LEVELS.len() - 1);
+        assert_eq!(s.searches.len(), 2, "only expert and steady run");
+        for name in ["expert", "steady"] {
+            let spec = search_spec(name);
+            assert!(spec.candidates >= 1 && spec.samples >= 1);
+            assert!(matches!(spec.rollout.as_str(), "fast" | "net"));
+        }
+        // Task 46e: `k2-n64-fast-full` plays the expert level.
+        let expert = search_spec("expert");
+        assert_eq!((expert.candidates, expert.samples), (2, 64));
+        assert_eq!((expert.rollout.as_str(), expert.leaf_depth), ("fast", None));
+        // Brian, 2026-12-07: "any EV related task must use steady": `k3-n64-fast-d4`.
+        let steady = search_spec("steady");
+        assert_eq!((steady.candidates, steady.samples), (3, 64));
         assert_eq!(
-            s.searches.len(),
-            1,
-            "one search for the whole app (Task 46e)"
+            (steady.rollout.as_str(), steady.leaf_depth),
+            ("fast", Some(4))
         );
-        let spec = search_spec("expert");
-        assert!(spec.candidates >= 1 && spec.samples >= 1);
-        assert!(matches!(spec.rollout.as_str(), "fast" | "net"));
-        // Brian, 2026-12-06: `k2-n64-fast-full` plays expert and prices hint, review and grade.
-        assert_eq!((spec.candidates, spec.samples), (2, 64));
-        assert_eq!((spec.rollout.as_str(), spec.leaf_depth), ("fast", None));
         let lines: Vec<f64> = s.grade_lines.iter().map(|l| l.1).collect();
         assert!(lines.windows(2).all(|w| w[0] < w[1]) && lines[0] > 0.0);
     }

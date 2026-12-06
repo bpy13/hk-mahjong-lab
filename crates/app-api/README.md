@@ -80,17 +80,25 @@ With a network set (`set_net`), the engine plays and grades with the network sea
 
 | Search | Setting (Task 39's name) | Used for |
 |---|---|---|
-| `expert` | `k2-n64-fast-full`: the network's top 2 moves, each played out 64 times to the end of the hand | the `expert` level's move; the best move of `hint`, `review` and `grade` (its highest mean, listed first) and every expected-points number they show (`score`, `loss`, `loss_se`, the `numbers`) |
+| `expert` | `k2-n64-fast-full`: the network's top 2 moves, each played out 64 times to the end of the hand | the `expert` level's move only |
+| `steady` | `k3-n64-fast-d4`: the network's top 3 moves, 64 rollouts each that stop 4 own turns ahead and read the network's `value` head | the best move of `hint`, `review` and `grade` (its highest mean, listed first) and every expected-points number they show (`score`, `loss`, `loss_se`, the `numbers`) |
 
-Brian, 2026-12-06: "honestly the gap is so small the smaller computational time is more
-valuable, maybe stick with k2-n64 search for all" (expert bot, hint, review, EV). So one search
-serves the whole app (plan Task 46e); it replaces the `k3-n128-fast-full` expert and the steady
-search `k3-n64-fast-d4` of Task 46d. A played move outside the two candidates is forced in, so
-`review` and `grade` still price it. The grade lines of `docs/study-results/grading-template.md`
-§5.3 were derived for the steady search; Task 46e re-derives them for this one (inbox question).
-The app's network is `runs/p13_distill/value-distilled.mjnn` (the hour-72 policy with the
-distilled value head, Task 40e); a full play-out search does not read the value head, so the
-hour-72 network itself (`runs/luckless48/final.mjnn`) plays the same.
+Brian, 2026-12-06: "stick with k2-n64 search for all" chose the expert bot (plan Task 46e:
+`k2-n64-fast-full`, rated 3,019, level with the old `k3-n128` expert at a third of its time).
+Brian, 2026-12-07: "any EV related task must use steady" (plan Task 46f). So the steady search
+names the best move and gives every number of `hint`, `review` and `grade`, as Task 46d built it,
+and `expert` only plays the `expert` level. The best move is the one the grade lines were
+measured against (`docs/study-results/grading-template.md` §5.3). A played move outside the
+three candidates is forced in, so `review` and `grade` still price it. The app's network is
+`runs/p13_distill/value-distilled.mjnn` (the hour-72 policy with the distilled value head, Task
+40e); a network without a `value` output plays the steady rollouts to the end instead.
+
+A graded decision (`hint` or `grade`) costs about 1.4 s of CPU in Node WebAssembly on this PC
+(median, 2.3 s at the 95th percentile; 2.2 s in Task 46d under heavier load); a phone takes an
+estimated 4-7 s, and reviewing a hand about 70-110 s (Tasks 46d and 46f). So
+the app should run `hint`, `review` and `grade` in the background (a Web Worker) and never hold
+play for them; `budget_ms` caps a call and `cancel` stops it. An `expert` move costs about
+94-141 ms of CPU in Node (Tasks 46e and 46f).
 The responses gain `by: "netsearch"` (`"pimc"` without a network) and `complete` (the search
 played all its samples; `false` when the budget or `cancel` stopped it). Without a network
 every call answers as before, by PIMC.
@@ -338,7 +346,7 @@ and 8 shortlisted discards per decision, with the played move added to the candi
 is scored on the same samples as the best one; `loss` is the paired difference. A forced move
 gets `grade: "best"`, `loss: 0`, `loss_se: 0`, `trivial: "forced"`, `reasons: [reason.forced]`,
 empty `numbers` and no search. The budget is shared equally among the decisions still to review.
-With a network the `expert` search names `best` and scores both moves (above); `cancel`
+With a network the steady search names `best` and scores both moves (above); `cancel`
 ends the review after the item in hand.
 
 `trivial` (every review item and grade, Task 43b): `"forced"` when there is one legal move;
@@ -359,16 +367,16 @@ also given at the top level (as in `numbers`).
 
 `grade` runs the hint search (PIMC, up to 400 samples within the budget, the graded action
 added to the candidates) on the position and compares `action` with the solver's first
-choice; with a network, the `expert` search's best move and numbers (above). An illegal `action`
+choice; with a network, the steady search's best move and numbers (above). An illegal `action`
 is `error.illegal_action`. The position is not registered as a game.
 
 ## Grade thresholds
 
 The lines are `grade_lines` in `engine-settings.json`: 0.5 / 2 / 6 / 9 points (Brian,
 2026-12-06, option (e); derived on the loss against the steady search's own best in
-`docs/study-results/grading-template.md` §5.3). The app now grades with `k2-n64-fast-full`
-(Task 46e); its re-derived lines are an open inbox question, and the file changes if Brian
-picks them.
+`docs/study-results/grading-template.md` §5.3). The app grades with the steady search, which
+these lines fit (Brian, 2026-12-07, Task 46f; the lines re-derived for `k2-n64-fast-full` in
+Task 46e, 15 / 22.5 / 40 / 60, are not used).
 
 `loss` is the best move's expected points minus the played move's, from the paired samples.
 Under the default rules the smallest win (3 faan, half-spicy) is worth 8 points per share.
@@ -377,7 +385,7 @@ noise (orchestrator's call, 2026-12-06). `loss_se` is reported beside it.
 
 | Grade | Condition |
 |---|---|
-| `best` | the solver's first choice (with a network, the `expert` search's highest mean) |
+| `best` | the solver's first choice (with a network, the steady search's highest mean) |
 | `great` | under 0.5 points (within the search's noise) |
 | `good` | under 2 points |
 | `inaccuracy` | under 6 points |

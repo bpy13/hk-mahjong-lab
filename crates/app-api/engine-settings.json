@@ -1,5 +1,5 @@
 {
-  "_about": "The app engine's levels, searches, grade lines and trivial rule (plan 2026-11-16 Tasks 46, 46b, 46d and 46e). Compiled into the engine (solver.rs reads it with include_str!). Levels: Brian, 2026-12-06, option (a): random 0, easy 315, medium 1,063, hard 2,264, expert 3,019 on the luck-removed rating scale (docs/study-results/elo-ladder.md section 7); easy, medium and hard are the set_net network at a move temperature, and their old rule-based bot without a network. Searches (Task 46e): Brian, 2026-12-06: 'stick with k2-n64 search for all' (expert bot, hint, review, EV), so the one search `expert` = k2-n64-fast-full plays the expert level and names the best move of hint, review and grade and gives every number; a played move outside its two candidates is forced in. Grade lines: Brian, 2026-12-06, option (e): 0.5 / 2 / 6 / 9 points lost against the search's own best (docs/study-results/grading-template.md section 5.3, derived for the steady search; Task 46e re-derives them for this search, inbox question pending); accuracy 100 * exp(-loss / 8.66), so a loss on the inaccuracy line scores 50.",
+  "_about": "The app engine's levels, searches, grade lines and trivial rule (plan 2026-11-16 Tasks 46, 46b, 46d, 46e and 46f). Compiled into the engine (solver.rs reads it with include_str!). Levels: Brian, 2026-12-06, option (a): random 0, easy 315, medium 1,063, hard 2,264, expert 3,019 on the luck-removed rating scale (docs/study-results/elo-ladder.md section 7); easy, medium and hard are the set_net network at a move temperature, and their old rule-based bot without a network. Searches (Task 46f): `expert` = k2-n64-fast-full plays the expert level only (Brian, 2026-12-06, Task 46e); `steady` = k3-n64-fast-d4 (distilled value head) names the best move of hint, review and grade and gives every expected-points number the app shows (Brian, 2026-12-07: 'any EV related task must use steady'). Grade lines: Brian, 2026-12-06, option (e): 0.5 / 2 / 6 / 9 points lost against the steady search's own best (docs/study-results/grading-template.md section 5.3); accuracy 100 * exp(-loss / 8.66), so a loss on the inaccuracy line scores 50.",
   "levels": {
     "random": { "kind": "random" },
     "easy": { "kind": "net", "temperature": 6.91, "without_net": "efficiency" },
@@ -8,7 +8,8 @@
     "expert": { "kind": "search", "search": "expert" }
   },
   "searches": {
-    "expert": { "candidates": 2, "samples": 64, "rollout": "fast", "leaf_depth": null, "z": 2.0 }
+    "expert": { "candidates": 2, "samples": 64, "rollout": "fast", "leaf_depth": null, "z": 2.0 },
+    "steady": { "candidates": 3, "samples": 64, "rollout": "fast", "leaf_depth": 4, "z": 2.0 }
   },
   "grade_lines": [["great", 0.5], ["good", 2.0], ["inaccuracy", 6.0], ["mistake", 9.0]],
   "worst_grade": "blunder",

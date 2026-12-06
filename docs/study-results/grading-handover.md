@@ -66,19 +66,20 @@ app ships as `mahjong-selfplay.mjnn` (hour 24: 2,679; hour 72: 2,824); hk-games 
 5. Mahjong's bot ratings and session length (411) in `shared/ratings.json`, and a level key for
    `expert` if the app offers it.
 
-## Grade lines, the best move and accuracy (plan Tasks 46d and 46e)
+## Grade lines, the best move and accuracy (plan Tasks 46d, 46e and 46f)
 
 Brian, 2026-12-06, after Task 42c: "go for option (a) to swap and make steady picks and prices",
 then "option (e) then" for the lines; later the same day, on the expert bot: "honestly the gap is
 so small the smaller computational time is more valuable, maybe stick with k2-n64 search for
-all" (expert bot, hint, review, EV). For `shared/puzzle-lines.json` (mahjong) and the review:
+all" (expert bot, hint, review, EV); and on 2026-12-07, answering Task 46e's lines question:
+"any EV related task must use steady". For `shared/puzzle-lines.json` (mahjong) and the review:
 
 | setting | mahjong's value |
 |---|---|
-| the search | one search for the whole app (Task 46e): `k2-n64-fast-full`, the network's top 2 moves each played out 64 times to the end of the hand with the belief net dealing. It plays the `expert` level (rating **3,019**, `elo-ladder.md` §7) and runs `hint`, `review` and `grade`, one search a decision; a played move outside the two candidates is forced in |
-| best move | that search's highest mean |
+| the search | the steady search (Task 46f, as Task 46d built it): `k3-n64-fast-d4`, the network's top 3 moves, 64 rollouts each that stop 4 own turns ahead and read the distilled value head, the belief net dealing. It runs `hint`, `review` and `grade`, one search a decision, and gives every EV the app shows; a played move outside the three candidates is forced in. The `expert` level plays `k2-n64-fast-full` (rating **3,019**, `elo-ladder.md` §7; Task 46e) and prices nothing |
+| best move | the steady search's highest mean |
 | loss | the best move's EV minus the played move's, so never below 0 |
-| lines (great / good / inaccuracy / mistake) | **0.5 / 2 / 6 / 9** points lost; a blunder from 9. These were derived for the steady search (`k3-n64-fast-d4`); re-derived for `k2-n64-fast-full` they are 15 / 22.5 / 40 / 60 (Task 46e), and Brian chooses (inbox, 2026-12-06): the lines may change, or grading may go back to the steady search |
+| lines (great / good / inaccuracy / mistake) | **0.5 / 2 / 6 / 9** points lost; a blunder from 9, derived for the steady search (§5.3). The 15 / 22.5 / 40 / 60 re-derived for `k2-n64-fast-full` (Task 46e) are not used |
 | trivial | forced (one legal move) or flat (every scored move loses under 0.2 points or within 1.96 standard errors); no word, in no score |
 | accuracy | `100 × exp(−loss / 8.66)` over a hand's graded moves (8.66 = 6 / ln 2, so the inaccuracy line scores 50) |
 
@@ -90,5 +91,9 @@ are "good"; the same word on a new seed 76 %). Figures on the app's `k2-n64-fast
 `experiments/grading_lines_k2.py`): the full play-out search flags 90-94 % of decisions flat, its
 noise is about 15 points, and the §5.3 rule gives 15 / 22.5 / 40 / 60; under (e) a quarter of
 graded decisions read "blunder" and the same word on a new seed drops to 67 % (75 % under the
-re-derived lines), so (e) does not fit this search (inbox, Task 46e). Until Brian answers, do not
-pin a new commit for the lines or rebuild the puzzle file (Task 44c).
+re-derived lines), so (e) does not fit this search. Brian, 2026-12-07, chose the steady search
+for every EV (Task 46f); the puzzle file follows it (Task 44c).
+
+Time: a graded decision on the steady search costs about 1.4 s of CPU in Node WebAssembly (median; 2.3 s at the 95th percentile;
+2026-12-07), an estimated 4-7 s on a phone, about 70-110 s to review a hand. The app should run `hint`, `review`
+and `grade` in the background so play is not held.
