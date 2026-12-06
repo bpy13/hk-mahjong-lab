@@ -97,15 +97,16 @@ def lines_of(which: str = "proposal") -> dict[str, float]:
 
 
 def grade_word(loss: float, lines: dict[str, float]) -> str:
-    """Best at 0 or below; then good at or under the ``great`` line... as the app's words:
-    ``best`` (no loss), ``good``, ``inaccuracy``, ``mistake``, ``blunder`` by the lines."""
+    """Best at 0 or below; then each word while the loss is under its line, as the app's
+    ``grade_for`` (solver.rs): ``best`` (no loss), ``good``, ``inaccuracy``, ``mistake``,
+    ``blunder``. A loss exactly on a line takes the harsher word, as in the app."""
     if loss <= 0:
         return "best"
-    if loss <= lines["good"]:
+    if loss < lines["good"]:
         return "good"
-    if loss <= lines["inaccuracy"]:
+    if loss < lines["inaccuracy"]:
         return "inaccuracy"
-    if loss <= lines["mistake"]:
+    if loss < lines["mistake"]:
         return "mistake"
     return "blunder"
 

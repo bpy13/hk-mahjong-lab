@@ -392,7 +392,7 @@ Rules for this phase:
   - What: fill `crates/app-api/engine-settings.json` from Brian's answers: `levels` (`net` kinds with temperatures for the network rungs; `expert` stays the `expert` search unless he says otherwise), `grade_lines` (a `great` word goes first if taken), `trivial`; update the README's level and grade tables and `docs/bot-notes-grading-entry.md`.
   - Done when: `cargo test -p mahjong-app-api --release` passes; the README tables match the file. Hand-over (hk-games): the commit to pin.
 
-- [ ] **Task 47: end-of-phase review** (opus) needs: Task 44, Task 46 <!-- task id=47 needs=44,46 model=opus -->
+- [x] **Task 47: end-of-phase review** (opus) needs: Task 44, Task 46 (done: slot 1, 2026-12-06: review of 639e589..83677f3; fixed the puzzle grade boundary, `set_net` value-width check, old ruff errors; four judgment calls in `docs/open-items.md` "Task 47") <!-- task id=47 needs=44,46 model=opus -->
   - Why: write-plan: the pre-release-reviewer at the end of every run.
   - What: the pre-release-reviewer on this phase's commits and paths; fix plain bugs; judgment calls to `docs/open-items.md`.
   - Done when: findings fixed or recorded; `cargo test --workspace`, clippy, fmt, pytest, ruff, mypy pass.

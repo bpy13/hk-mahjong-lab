@@ -136,6 +136,12 @@ def test_clear_rule_and_grade_words():
         "mistake",
         "blunder",
     ]
+    # On a line: the harsher word, as the app's grade_for (loss < limit).
+    assert [MP.grade_word(x, lines) for x in (1.0, 3.5, 5.5)] == [
+        "inaccuracy",
+        "mistake",
+        "blunder",
+    ]
 
     def m(a, ev, se=0.0):
         return {"action": a, "ev": ev, "se": 0.1, "loss": 0.0, "loss_se": se}

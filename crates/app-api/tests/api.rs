@@ -975,6 +975,32 @@ fn the_selfplay_level_needs_a_policy_network() {
     );
 }
 
+/// A one-layer MJNN v2 network of zeros with a full `policy` output and a `value`
+/// output `value_len` wide (the leaf value needs 4).
+fn tiny_net(value_len: u32) -> Vec<u8> {
+    const POLICY: u32 = 134;
+    let out = POLICY + value_len;
+    let mut b = b"MJNN".to_vec();
+    let u32s = |b: &mut Vec<u8>, xs: &[u32]| xs.iter().for_each(|x| b.extend(x.to_le_bytes()));
+    u32s(&mut b, &[2, 0, 2]); // version 2, no input slices, two output slices
+    b.extend(6u32.to_le_bytes());
+    b.extend(b"policy");
+    u32s(&mut b, &[0, POLICY]);
+    b.extend(5u32.to_le_bytes());
+    b.extend(b"value");
+    u32s(&mut b, &[POLICY, value_len]);
+    u32s(&mut b, &[1, out, 1]); // one layer, `out` outputs from 1 input
+    b.extend(vec![0u8; 4 * 2 * out as usize]); // weights and biases
+    b
+}
+
+#[test]
+fn set_net_refuses_a_value_output_that_is_not_four_wide() {
+    let (_cpu, mut api) = shared();
+    assert_eq!(error_code(&api.set_net(&tiny_net(1))), "error.bad_net");
+    assert_eq!(ok(&api.set_net(&tiny_net(4)))["net"], true);
+}
+
 #[test]
 fn the_selfplay_level_plays_a_hand_with_the_network_set() {
     // Any policy network will do; the lab's test network is not in git either.

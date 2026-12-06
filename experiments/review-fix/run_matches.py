@@ -63,12 +63,21 @@ def no_power_throttling() -> None:
     from ctypes import wintypes
 
     class State(ctypes.Structure):
-        _fields_ = [("Version", wintypes.ULONG), ("ControlMask", wintypes.ULONG), ("StateMask", wintypes.ULONG)]
+        _fields_ = [
+            ("Version", wintypes.ULONG),
+            ("ControlMask", wintypes.ULONG),
+            ("StateMask", wintypes.ULONG),
+        ]
 
     st = State(1, 1, 0)
     k32 = ctypes.WinDLL("kernel32")
     k32.GetCurrentProcess.restype = wintypes.HANDLE
-    k32.SetProcessInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    k32.SetProcessInformation.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+    ]
     k32.SetProcessInformation(k32.GetCurrentProcess(), 4, ctypes.byref(st), ctypes.sizeof(st))
 
 
@@ -90,13 +99,26 @@ def play(variant: str) -> int:
         path = CHUNKS / f"{variant}-{i:02d}.json"
         if not path.exists():
             t = time.time()
-            res = tournament([TEACHER, "value", "value", "value"], DEALS_PER_CHUNK, SEED_BASE + i, SEATINGS, BOOTSTRAP)
+            res = tournament(
+                [TEACHER, "value", "value", "value"],
+                DEALS_PER_CHUNK,
+                SEED_BASE + i,
+                SEATINGS,
+                BOOTSTRAP,
+            )
             write_atomic(path, json.dumps(res))
-            log(f"{variant} chunk {i + 1}/{N_CHUNKS} in {time.time() - t:.0f} s: teacher {res['agents'][0]['mean']:+.2f}")
+            log(
+                f"{variant} chunk {i + 1}/{N_CHUNKS} in {time.time() - t:.0f} s: "
+                f"teacher {res['agents'][0]['mean']:+.2f}"
+            )
         done.append(json.loads(path.read_text(encoding="utf-8")))
         hands = sum(c["hands"] for c in done)
         mean = sum(c["hands"] * c["agents"][0]["mean"] for c in done) / hands
-        write_atomic(progress, f"{len(done)}/{N_CHUNKS} chunks, {hands} hands, teacher {mean:+.2f} per hand ({datetime.now():%Y-%m-%d %H:%M})\n")
+        write_atomic(
+            progress,
+            f"{len(done)}/{N_CHUNKS} chunks, {hands} hands, teacher {mean:+.2f} per hand "
+            f"({datetime.now():%Y-%m-%d %H:%M})\n",
+        )
     log(f"{variant}: done")
     return 0
 
@@ -105,8 +127,11 @@ def summary(chunks: list[dict]) -> dict:
     """Hands-weighted totals over the chunks; the interval combines the chunks' own."""
     hands = sum(c["hands"] for c in chunks)
     a = [c["agents"][0] for c in chunks]
-    mean = sum(c["hands"] * x["mean"] for c, x in zip(chunks, a)) / hands
-    se = math.sqrt(sum((c["hands"] * x["ci95"] / 1.96) ** 2 for c, x in zip(chunks, a))) / hands
+    mean = sum(c["hands"] * x["mean"] for c, x in zip(chunks, a, strict=True)) / hands
+    se = (
+        math.sqrt(sum((c["hands"] * x["ci95"] / 1.96) ** 2 for c, x in zip(chunks, a, strict=True)))
+        / hands
+    )
     rate = lambda key: sum(x[key] for x in a) / hands  # noqa: E731
     return {
         "hands": hands,
@@ -129,22 +154,35 @@ def compare() -> int:
             log(f"compare: {v} is missing {len(missing)} chunks; run it first")
             return 1
         loaded[v] = [json.loads(p.read_text(encoding="utf-8")) for p in paths]
-    diffs = [n["agents"][0]["mean"] - o["agents"][0]["mean"] for o, n in zip(loaded["old"], loaded["new"])]
+    diffs = [
+        n["agents"][0]["mean"] - o["agents"][0]["mean"]
+        for o, n in zip(loaded["old"], loaded["new"], strict=True)
+    ]
     d = sum(diffs) / N_CHUNKS
     sd = math.sqrt(sum((x - d) ** 2 for x in diffs) / (N_CHUNKS - 1))
     half = T_19 * sd / math.sqrt(N_CHUNKS)
     out = {
         "teacher": TEACHER,
-        "walls": f"{N_CHUNKS} chunks x {DEALS_PER_CHUNK} walls, seeds {SEED_BASE}..{SEED_BASE + N_CHUNKS - 1}, {SEATINGS} seatings",
+        "walls": f"{N_CHUNKS} chunks x {DEALS_PER_CHUNK} walls, "
+        f"seeds {SEED_BASE}..{SEED_BASE + N_CHUNKS - 1}, {SEATINGS} seatings",
         "opponents": "three value bots",
         "old": summary(loaded["old"]),
         "new": summary(loaded["new"]),
-        "new_minus_old": {"mean": d, "ci95": half, "lo": d - half, "hi": d + half, "paired_by": "chunk (t, 19 df)"},
+        "new_minus_old": {
+            "mean": d,
+            "ci95": half,
+            "lo": d - half,
+            "hi": d + half,
+            "paired_by": "chunk (t, 19 df)",
+        },
         "chunk_differences": diffs,
         "ac3_pass": d - half > -0.5,
     }
     write_atomic(OUT / "compare.json", json.dumps(out, indent=1))
-    log(f"compare: new - old {d:+.2f} [{d - half:+.2f}, {d + half:+.2f}] per hand; AC3 {'pass' if out['ac3_pass'] else 'FAIL'}")
+    log(
+        f"compare: new - old {d:+.2f} [{d - half:+.2f}, {d + half:+.2f}] per hand; "
+        f"AC3 {'pass' if out['ac3_pass'] else 'FAIL'}"
+    )
     return 0
 
 

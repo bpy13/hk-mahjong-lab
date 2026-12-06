@@ -24,7 +24,9 @@ where the exact figure applied::
 Plan Task 20 (labels from ``BELIEF=models/belief-order.mjnn pushfold label``, the
 danger read from Task 19's model): the same fit into ``pushfold_read_tables.rs``::
 
-    python experiments/stage/fit_pushfold.py runs/t20/labels-read-seed1.csv         runs/t20/labels-read-seed2.csv --report runs/t20/fold-learned-step2.md         --tables crates/search/src/pushfold_read_tables.rs
+    python experiments/stage/fit_pushfold.py runs/t20/labels-read-seed1.csv \
+        runs/t20/labels-read-seed2.csv --report runs/t20/fold-learned-step2.md \
+        --tables crates/search/src/pushfold_read_tables.rs
 
 Rows are weighted by ``n_eligible`` (one decision was drawn per deal, so a deal
 with many candidate decisions stands for all of them).

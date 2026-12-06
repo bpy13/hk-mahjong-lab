@@ -257,4 +257,28 @@ Review in `docs/study-results/review-self-play-network.md`. Judgment calls left 
 - **Every 2-hourly result uses the same 500 walls** (`ppo_cnn._match`, seed 99): results are comparable across hours but correlated; the ± 2.0 range per result stays. More deals per result (Brian's inbox option b) is the fix if training continues.
 - **The worker checkout holds 2 of the 15 golden model files**, so `model_files.rs` and `test_cnn_history.py`'s old-checkpoint checks skip most files here; they ran in full in Task 3 against `repo\hk-mahjong-lab\models`.
 
-- 2026-12-02 (orchestrator, from Task 40 slot 2): `make lint` fails on main on older files: `ruff check experiments` (experiments/review-fix/run_matches.py, experiments/stage/fit_pushfold.py) and `ruff format --check python` (python/mahjong/rl/ppo_cnn.py). The next task touching lint fixes them.
+- 2026-12-02 (orchestrator, from Task 40 slot 2): `make lint` fails on main on older files: `ruff check experiments` (experiments/review-fix/run_matches.py, experiments/stage/fit_pushfold.py) and `ruff format --check python` (python/mahjong/rl/ppo_cnn.py). Fixed in Task 47 (2026-12-06): `ruff check python experiments` passes.
+
+## Task 47 of the self-play plan: end-of-phase review of Phase 13 (2026-12-06)
+Review of 639e589..83677f3 (Tasks 37-46). Fixed: puzzle grade words now take the harsher word
+on a line, as the app's `grade_for` (no shipped puzzle sits on a line: 0 of 4,233 options);
+`set_net` refuses a `value` output that is not 4 wide (it panicked in every later hint, review
+and grade); the old ruff errors. Judgment calls left as they are:
+- **Puzzle ratings say little.** `decision_rating` (`teach/grading/puzzle_elo.py`, from big2)
+  averages `rung - logit(p)/slope` over the 11 rungs; most rungs answer right with p = 1,
+  clamped to 0.98, about −3,000 points each. Checked in `drills/mahjong-puzzles-v2.json`: 978 of
+  1,243 puzzles sit on the floor (−761), 123 on the ceiling (1,700); 274 floor puzzles are ones
+  `easy` gets wrong more than half the time. Big 2 has 3 rungs 150 points apart, so it is not hit
+  there. Fix if wanted: rate where the good-probability crosses 0.5 between neighbouring rungs.
+  `mistakes.md` gives the range but not the clamp.
+- **Puzzle ratings use the old rating scale.** `mistake_puzzles.py` reads `ladder.json`'s
+  `rungs[].chess` (265 walls, luck weight 1, best bot 1,400); the agreed scale is the same file's
+  `top` (411 walls, luck weight 2.2, expert about 3,008). Puzzle and player ratings will not line up
+  until the rungs are re-read on `top`.
+- **One cancel flag per `Api`** (`api.rs`, `fresh_cancel`): a `cancel()` sent just before a
+  call starts is lost, and two calls on one `Api` share it. Fine for the phone (one call at a
+  time); matters only if the server shares one `Api` between users.
+- **A short budget on a network review can run long.** The network path plays at least one
+  batch of 4 samples for each of its two searches per decision, whatever `budget_ms` says;
+  estimated (not measured) about 1 s natively for a 30-decision review at 300 ms. Fix if wanted:
+  skip the steady search or return `complete: false` once the deadline passed.

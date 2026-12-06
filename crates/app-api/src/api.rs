@@ -279,14 +279,20 @@ impl Api {
     /// one value per action code) that the `selfplay` bot plays: the legal move it
     /// scores highest, a legal win always. From then on `expert`, `hint`, `review`
     /// and `grade` run the network search (`engine-settings.json`); a network with
-    /// a `value` output also gives the steady search its leaf value. A bad blob
-    /// returns an error and leaves the earlier setting.
+    /// a `value` output (four wide, one per seat) also gives the steady search its
+    /// leaf value. A bad blob returns an error and leaves the earlier setting.
     pub fn set_net(&mut self, bytes: &[u8]) -> String {
         respond(
             Mlp::from_bytes(bytes)
                 .and_then(|m| match m.output("policy") {
                     Some(r) if r.len() == NUM_ACTION_CODES => Ok(m),
                     _ => Err("not a policy network".to_string()),
+                })
+                // The leaf value needs four seats; another width would panic in
+                // every later hint, review and grade.
+                .and_then(|m| match m.output("value") {
+                    Some(r) if r.len() != 4 => Err("the value output must be 4 wide".to_string()),
+                    _ => Ok(m),
                 })
                 .map_err(|e| ApiError::new("error.bad_net", e))
                 .map(|m| {
