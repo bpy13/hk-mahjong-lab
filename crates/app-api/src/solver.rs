@@ -23,7 +23,6 @@ use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
-use web_time::Instant;
 
 /// Determinizations of a hint when the budget allows (the lab UI's default).
 pub const HINT_SAMPLES: usize = 400;
@@ -175,8 +174,8 @@ pub struct TrivialRule {
 #[derive(Clone, Debug, Deserialize)]
 pub struct EngineSettings {
     pub levels: HashMap<String, LevelKind>,
-    /// `expert` (the bot level), `picker` (names the best move of hint, review
-    /// and grade) and `steady` (every expected-points number they show).
+    /// `expert` (the bot level) and `steady` (the best move of hint, review and
+    /// grade, and every expected-points number they show).
     pub searches: HashMap<String, SearchSpec>,
     /// Grade words in expected points lost, mildest first: a move losing less
     /// than a line's value gets its word.
@@ -232,12 +231,7 @@ pub fn trivial_kind(legal_count: usize, losses: &[(f64, f64)]) -> Option<&'stati
         .then_some("flat")
 }
 
-// -- the network search: expert, picker and steady ------------------------------
-
-/// The share of a hint's, review item's or grade's time the picker gets; the
-/// steady search takes the rest. Task 39 timed `k3-n128-fast-full` at 246 ms a
-/// decision and `k3-n64-fast-d4` at 458 ms natively, about 35:65.
-const PICKER_SHARE: f64 = 0.35;
+// -- the network search: expert and steady --------------------------------------
 
 /// [`SearchSettings`] for a named search on one thread.
 fn settings(
@@ -301,13 +295,15 @@ fn search(
     .expect("set_net accepts policy networks only")
 }
 
-/// What hint, review and grade read with the network: the `picker`'s move
-/// first, then the other scored moves by the `steady` search's mean; every
-/// number is the steady search's (Brian, 2026-12-06: "EV always use steady
-/// model, and decision use best bot"). `extra` moves are always scored.
+/// What hint, review and grade read with the network: the `steady` search's
+/// scored moves, highest mean first. The steady search both names the best move
+/// and gives every number (Brian, 2026-12-06: "go for option (a) to swap and make
+/// steady picks and prices"), so the best move is the one the grade lines were
+/// measured against (`docs/study-results/grading-template.md` §5.3).
+/// `extra` moves are always scored.
 pub struct Ranked {
     pub analysis: Analysis,
-    /// Both searches played all their samples (not stopped by time or `cancel`).
+    /// The search played all its samples (not stopped by time or `cancel`).
     pub complete: bool,
 }
 
@@ -322,38 +318,15 @@ pub fn ranked(
     extra: &[Action],
     stop: &Arc<AtomicBool>,
 ) -> Ranked {
-    let start = Instant::now();
-    let picker_spec = search_spec("picker");
-    let picker_limit = time_limit.map(|t| t.mul_f64(PICKER_SHARE));
-    let picker =
-        search(net, picker_spec, belief, seed, picker_limit, Some(stop)).analyse(state, &[]);
-    let pick = picker.choose(picker_spec.z);
-
-    let steady_spec = search_spec("steady");
-    let steady_limit = time_limit.map(|t| t.saturating_sub(start.elapsed()));
-    let mut forced = vec![pick];
-    forced.extend_from_slice(extra);
-    let steady = search(
-        net,
-        steady_spec,
-        belief,
-        seed ^ 0x5EED,
-        steady_limit,
-        Some(stop),
-    )
-    .analyse(state, &forced);
+    let spec = search_spec("steady");
+    let steady =
+        search(net, spec, belief, seed ^ 0x5EED, time_limit, Some(stop)).analyse(state, extra);
     let mut analysis = steady.to_analysis();
-    let i = analysis
-        .moves
-        .iter()
-        .position(|m| m.action == pick)
-        .expect("the pick is scored");
-    let m = analysis.moves.remove(i);
-    analysis.moves.insert(0, m);
-    analysis.elapsed = start.elapsed();
+    // A stable sort: equal means keep the network's order, as the lines' labels did.
+    analysis.moves.sort_by(|a, b| b.mean.total_cmp(&a.mean));
     Ranked {
         analysis,
-        complete: picker.samples >= picker_spec.samples && steady.samples >= steady_spec.samples,
+        complete: steady.samples >= spec.samples,
     }
 }
 
@@ -365,17 +338,19 @@ mod tests {
     fn grades_follow_the_thresholds() {
         assert_eq!(grade_for(true, 5.0), "best");
         assert_eq!(grade_for(false, 0.0), "great");
-        // Brian, 2026-12-06, option (a): 0.5 / 1 / 3.5 / 5.5. The card's examples:
-        // a 0.3-point loss great, 0.85 good, 6 blunder.
+        // Brian, 2026-12-06, after the swap to the steady picker: option (e),
+        // 0.5 / 2 / 6 / 9 points (grading-template.md §5.3). A line's own value
+        // takes the next word.
         assert_eq!(grade_for(false, 0.3), "great");
         assert_eq!(grade_for(false, 0.5), "good");
-        assert_eq!(grade_for(false, 0.85), "good");
+        assert_eq!(grade_for(false, 1.5), "good");
         assert_eq!(grade_for(false, 2.0), "inaccuracy");
-        assert_eq!(grade_for(false, 3.4), "inaccuracy");
-        // The card called a 4-point throw an inaccuracy; under its own lines it is a mistake.
-        assert_eq!(grade_for(false, 4.0), "mistake");
-        assert_eq!(grade_for(false, 5.5), "blunder");
-        assert_eq!(grade_for(false, 6.0), "blunder");
+        assert_eq!(grade_for(false, 4.0), "inaccuracy");
+        assert_eq!(grade_for(false, 5.9), "inaccuracy");
+        assert_eq!(grade_for(false, 6.0), "mistake");
+        assert_eq!(grade_for(false, 8.5), "mistake");
+        assert_eq!(grade_for(false, 9.0), "blunder");
+        assert_eq!(grade_for(false, 12.0), "blunder");
     }
 
     #[test]
@@ -410,7 +385,8 @@ mod tests {
             }
         }
         assert_eq!(s.levels.len(), crate::BOT_LEVELS.len() - 1);
-        for name in ["expert", "picker", "steady"] {
+        assert_eq!(s.searches.len(), 2, "only expert and steady run");
+        for name in ["expert", "steady"] {
             let spec = search_spec(name);
             assert!(spec.candidates >= 1 && spec.samples >= 1);
             assert!(matches!(spec.rollout.as_str(), "fast" | "net"));

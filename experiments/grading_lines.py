@@ -555,28 +555,32 @@ def write_proposal(path: Path, res: dict[str, Any]) -> None:
     """Fills the Task 43b keys of ``proposal.json``; the rating keys (Task 43) stay as they are."""
     p = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"task": 43}
     L = res["lines"]["rule"]
-    p["status"]["lines"] = (
-        (
-            "proposed (this file, Task 43b); inbox question of 2026-12-06 (the lines, the trivial rule, "  # noqa: E501
-            "the accuracy scale), Brian's answer pending"
-        )
-        if isinstance(p.get("status"), dict)
-        else "proposed"
+    decided = (
+        "decided (Brian, 2026-12-06): option (a) after Task 42c, the steady search picks the best "
+        "move and gives every EV; option (e), the lines against the steady search's own best "
+        "(Task 46d)"
     )
+    if isinstance(p.get("status"), dict):
+        p["status"]["lines"] = decided
+    else:
+        p["status"] = {"lines": decided}
     p["trivial"] = {
         "rule": "forced (one legal move) or flat (every scored move's loss under 0.2 points or its "
         "95 % range covers 0); no grade word, counts in no score",
         "share_by_band": {b: t["trivial_share"] for b, t in res["trivial"]["by_band"].items()},
     }
     p["loss"] = {
-        "rule": "Brian, 2026-12-05/06: the best move is the stronger bot's pick (k3-n128-fast-full); "  # noqa: E501
-        "loss = stable EV of that pick minus stable EV of the move played, never below 0; every EV "
-        "from the stable search (k3-n64-fast-d4 + the distilled value head)",
-        "best": "a played move at or above the pick is graded Best alongside the pick",
+        "rule": "Brian, 2026-12-06 (option (a) after Task 42c): the best move is the stable "
+        "search's own best (k3-n64-fast-d4 + the distilled value head, highest mean); loss = its "
+        "EV minus the EV of the move played, so never below 0; every EV from that search",
+        "best": "only the stable search's best move is Best (no other move scores above it)",
         "display": "where the played move scores at or above the pick the app shows each move's "
         "stable EV as it is, not a 0 difference; the grade word is still Best (Brian, 2026-12-05)",
     }
-    p["lines"] = dict(zip(gl.LINE_NAMES, L["lines"], strict=True))
+    # Brian's option (e): the lines on the loss against the stable search's own best. The
+    # lines on the loss against the stronger bot's pick stay on record as the alternative.
+    stable = res["lines"]["stable"]["lines"]
+    p["lines"] = dict(zip(gl.LINE_NAMES, stable, strict=True))
     p["lines_words"] = list(WORDS)
     p["lines_rule"] = {
         **L["inputs"],
@@ -585,9 +589,10 @@ def write_proposal(path: Path, res: dict[str, Any]) -> None:
         "raw": L["raw"],
         "alternatives": {k: v["lines"] for k, v in (L.get("alternatives") or {}).items()},
     }
-    p["lines_stable_best"] = dict(zip(gl.LINE_NAMES, res["lines"]["stable"]["lines"], strict=True))
+    p["lines_best_bot_pick"] = dict(zip(gl.LINE_NAMES, L["lines"], strict=True))
+    p.pop("lines_stable_best", None)
     p["today"] = dict(zip(gl.LINE_NAMES, TODAY, strict=True))
-    p["accuracy_s"] = res["accuracy"]["s"]
+    p["accuracy_s"] = acc.accuracy_scale(stable[2])
     p["accuracy"] = "mean over non-trivial decisions of 100 * exp(-loss / accuracy_s)"
     p["apl"] = "mean points lost over non-trivial decisions"
     p["elo_from_apl"] = {

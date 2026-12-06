@@ -1219,7 +1219,7 @@ fn the_network_search_runs_expert_hint_review_and_grade() {
         assert!(m["score"].is_number());
     }
 
-    // The hint's first move is the picker's; graded, it is `best`.
+    // The hint's first move is the steady search's best; graded, it is `best`.
     let pos = ok(&api.snapshot(&id)).to_string();
     let pick = moves[0]["action"].clone();
     let g = ok(&api.grade(&pos, &pick.to_string(), 600));
@@ -1305,8 +1305,5 @@ fn network_search_timing() {
     expert.sort();
     hint.sort();
     println!("expert ms: median {} max {}", expert[10], expert[19]);
-    println!(
-        "hint (picker + steady) ms: median {} max {}",
-        hint[10], hint[19]
-    );
+    println!("hint (steady) ms: median {} max {}", hint[10], hint[19]);
 }

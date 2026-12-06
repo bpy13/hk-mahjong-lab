@@ -148,6 +148,10 @@ def test_report_lines_are_monotone_and_give_the_quantiles_back(tmp_path: Path, m
         prop["rating"] == {"k": 1} and prop["status"]["rating"] == "x"
     )  # Task 43's keys untouched
     assert list(prop["lines"]) == ["great", "good", "inaccuracy", "mistake"]
-    assert prop["accuracy_s"] == res["accuracy"]["s"]
+    # Brian's option (e) (Task 46d): the lines and accuracy on the loss against the stable best
+    stable = res["lines"]["stable"]["lines"]
+    assert list(prop["lines"].values()) == stable
+    assert prop["lines_best_bot_pick"] == dict(zip(prop["lines"], L["lines"], strict=True))
+    assert prop["accuracy_s"] == pytest.approx(stable[2] / 0.6931, rel=1e-3)
     assert "Best" in prop["loss"]["best"]
     assert (out / "lines.md").read_text(encoding="utf-8").startswith("## Trivial decisions")

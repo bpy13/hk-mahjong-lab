@@ -65,3 +65,20 @@ app ships as `mahjong-selfplay.mjnn` (hour 24: 2,679; hour 72: 2,824); hk-games 
    the deviation settings (Brian's call).
 5. Mahjong's bot ratings and session length (411) in `shared/ratings.json`, and a level key for
    `expert` if the app offers it.
+
+## Grade lines, the best move and accuracy (plan Task 46d)
+
+Brian, 2026-12-06, after Task 42c: "go for option (a) to swap and make steady picks and prices",
+then "option (e) then" for the lines. For `shared/puzzle-lines.json` (mahjong) and the review:
+
+| setting | mahjong's value |
+|---|---|
+| best move | the steady search's highest mean (`k3-n64-fast-d4` with the distilled value head); the engine's `hint`, `review` and `grade` run this one search a decision |
+| loss | the best move's steady EV minus the played move's, so never below 0 |
+| lines (great / good / inaccuracy / mistake) | **0.5 / 2 / 6 / 9** points lost; a blunder from 9 |
+| trivial | forced (one legal move) or flat (every scored move loses under 0.2 points or within 1.96 standard errors); no word, in no score |
+| accuracy | `100 × exp(−loss / 8.66)` over a hand's graded moves (8.66 = 6 / ln 2, so the inaccuracy line scores 50) |
+
+The engine carries the lines in `crates/app-api/engine-settings.json`; `runs/p13_grading/proposal.json`
+has the same values (`lines`, `accuracy_s`). Figures for these lines: `grading-template.md` §5.3
+(17-22 % of each band's graded moves are "good"; the same word on a new seed 76 %).

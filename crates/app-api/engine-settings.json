@@ -1,5 +1,5 @@
 {
-  "_about": "The app engine's levels, searches, grade lines and trivial rule (plan 2026-11-16 Tasks 46 and 46b). Compiled into the engine (solver.rs reads it with include_str!). Levels: Brian, 2026-12-06, option (a): random 0, easy 315, medium 1,063, hard 2,264, expert 3,019 on the luck-removed rating scale (docs/study-results/elo-ladder.md section 7); easy, medium and hard are the set_net network at a move temperature, and their old rule-based bot without a network. Grade lines: Brian, 2026-12-06, option (a): 0.5 / 1 / 3.5 / 5.5 points lost (docs/study-results/grading-template.md section 5).",
+  "_about": "The app engine's levels, searches, grade lines and trivial rule (plan 2026-11-16 Tasks 46, 46b and 46d). Compiled into the engine (solver.rs reads it with include_str!). Levels: Brian, 2026-12-06, option (a): random 0, easy 315, medium 1,063, hard 2,264, expert 3,019 on the luck-removed rating scale (docs/study-results/elo-ladder.md section 7); easy, medium and hard are the set_net network at a move temperature, and their old rule-based bot without a network. Searches (Task 46d): Brian, 2026-12-06, option (a) after Task 42c: the steady search names the best move of hint, review and grade and gives every number; expert is the bot level only. Grade lines: Brian, 2026-12-06, option (e): 0.5 / 2 / 6 / 9 points lost against the steady search's own best (docs/study-results/grading-template.md section 5.3); accuracy 100 * exp(-loss / 8.66), so a loss on the inaccuracy line scores 50.",
   "levels": {
     "random": { "kind": "random" },
     "easy": { "kind": "net", "temperature": 6.91, "without_net": "efficiency" },
@@ -9,10 +9,9 @@
   },
   "searches": {
     "expert": { "candidates": 3, "samples": 128, "rollout": "fast", "leaf_depth": null, "z": 2.0 },
-    "picker": { "candidates": 3, "samples": 128, "rollout": "fast", "leaf_depth": null, "z": 2.0 },
     "steady": { "candidates": 3, "samples": 64, "rollout": "fast", "leaf_depth": 4, "z": 2.0 }
   },
-  "grade_lines": [["great", 0.5], ["good", 1.0], ["inaccuracy", 3.5], ["mistake", 5.5]],
+  "grade_lines": [["great", 0.5], ["good", 2.0], ["inaccuracy", 6.0], ["mistake", 9.0]],
   "worst_grade": "blunder",
   "trivial": { "flat_loss": 0.2, "flat_z": 1.96 }
 }

@@ -93,7 +93,8 @@ def read(path: Path) -> list[dict[str, Any]]:
 
 
 def lines_of(which: str = "proposal") -> dict[str, float]:
-    """The grade lines (points): ``proposal`` is Task 43b's (Brian's answer pending), ``today`` the app's."""
+    """The grade lines (points): ``proposal`` is Brian's (option (e), Task 46d), ``today`` the
+    old app lines."""
     if which == "today":
         return {"great": 0.3, "good": 1.0, "inaccuracy": 3.0, "mistake": 8.0}
     return json.loads(PROPOSAL.read_text(encoding="utf-8"))["lines"]

@@ -1049,7 +1049,7 @@ type Reference<'a> = (
 );
 
 /// The grade of `action` at `position`. With `net`, the network's move is the best move
-/// (put first in the analysis); with `reference`, the network search's pick and steady
+/// (put first in the analysis); with `reference`, the steady search's best move and
 /// numbers ([`ranked`]); else the PIMC search's own first choice.
 fn grade_inner(
     position: &str,

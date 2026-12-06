@@ -2,7 +2,7 @@
  "task": 43,
  "status": {
   "rating": "decided (Brian, 2026-12-06, Task 43 inbox): option b, the session that puts the best bot at 3,000 with mahjong's own luck weight (the rule shared by every game, its settings per game); option a, wins and losses on the luck-adjusted result against each seat, k 100, k 400 for the first 200 hands",
-  "lines": "proposed (this file, Task 43b); inbox question of 2026-12-06 (the lines, the trivial rule, the accuracy scale), Brian's answer pending"
+  "lines": "decided (Brian, 2026-12-06): option (a) after Task 42c, the steady search picks the best move and gives every EV; option (e), the lines against the steady search's own best (Task 46d)"
  },
  "trivial": {
   "rule": "forced (one legal move) or flat (every scored move's loss under 0.2 points or its 95 % range covers 0); no grade word, counts in no score",
@@ -22,11 +22,11 @@
  },
  "lines": {
   "great": 0.5,
-  "good": 1.0,
-  "inaccuracy": 3.5,
-  "mistake": 5.5
+  "good": 2.0,
+  "inaccuracy": 6.0,
+  "mistake": 9.0
  },
- "accuracy_s": 5.0494326431113725,
+ "accuracy_s": 8.656170245333781,
  "luck": {
   "value": "runs/p13_distill/value-distilled.mjnn (Task 40e), the drawer's view, all four seats",
   "events": "the deal (each seat at its first turn, 32 sampled hands) and every wall draw after it (count-weighted mean over the unseen pool); terms centred over the seats",
@@ -111,8 +111,8 @@
   }
  },
  "loss": {
-  "rule": "Brian, 2026-12-05/06: the best move is the stronger bot's pick (k3-n128-fast-full); loss = stable EV of that pick minus stable EV of the move played, never below 0; every EV from the stable search (k3-n64-fast-d4 + the distilled value head)",
-  "best": "a played move at or above the pick is graded Best alongside the pick",
+  "rule": "Brian, 2026-12-06 (option (a) after Task 42c): the best move is the stable search's own best (k3-n64-fast-d4 + the distilled value head, highest mean); loss = its EV minus the EV of the move played, so never below 0; every EV from that search",
+  "best": "only the stable search's best move is Best (no other move scores above it)",
   "display": "where the played move scores at or above the pick the app shows each move's stable EV as it is, not a 0 difference; the grade word is still Best (Brian, 2026-12-05)"
  },
  "lines_words": [
@@ -160,12 +160,6 @@
    ]
   }
  },
- "lines_stable_best": {
-  "great": 0.5,
-  "good": 2.0,
-  "inaccuracy": 6.0,
-  "mistake": 9.0
- },
  "today": {
   "great": 0.3,
   "good": 1.0,
@@ -179,5 +173,11 @@
   "b": 242.97652005642152,
   "rms_residual": 586.6618992281293,
   "scale": "Task 40 per-hand Elo of the rungs; own positions, so not for comparing players"
+ },
+ "lines_best_bot_pick": {
+  "great": 0.5,
+  "good": 1.0,
+  "inaccuracy": 3.5,
+  "mistake": 5.5
  }
 }
