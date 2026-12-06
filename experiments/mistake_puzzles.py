@@ -4,6 +4,7 @@
     python experiments/mistake_puzzles.py cands  [--cap 450]
     python experiments/mistake_puzzles.py deep   [--workers N]      # job: mistake_puzzles_job.ps1
     python experiments/mistake_puzzles.py pool   [--workers N]      # job: mistake_puzzles_job.ps1
+    python experiments/mistake_puzzles.py rungs  [--workers N]      # job: mistake_puzzles_job.ps1
     python experiments/mistake_puzzles.py build  [--out drills/mahjong-puzzles-v2.json]
 
 Input: the stable relabelling of Task 42 (``runs/p13_mistakes_stable``: ``best`` is the stronger
@@ -20,7 +21,9 @@ probability of every ladder rung (exact softmax for the temperature rungs, 16 sa
 others) are recorded, so the puzzle rating can be refitted on any rung table.
 ``pool``: the 2,063 old pool puzzles replayed under today's rules and graded with the same
 reference: keep (same best, still clear), re-answer (best changed, clear), drop.
-``build``: puzzle ratings, dedupe, ``drills/mahjong-puzzles-v2.json``, counts.
+``rungs``: brings older rows onto today's rung table (Task 44b; new rows have it already).
+``build``: puzzle ratings (``puzzle_elo.crossing_rating`` on ``ladder.json``'s ``top`` scale), dedupe,
+``drills/mahjong-puzzles-v2.json``, counts.
 """
 
 from __future__ import annotations
@@ -235,13 +238,34 @@ def candidate(r: dict[str, Any], line: float) -> bool:
 
 
 def rung_table() -> dict[str, dict[str, Any]]:
-    """Ladder rungs but random: spec, temperature and the rating the puzzle rating is read on."""
-    d = json.loads(LADDER.read_text(encoding="utf-8"))
-    return {
-        r["name"]: {"spec": r["spec"], "temperature": r["temperature"], "rating": r["chess"]}
-        for r in d["rungs"]
-        if r["name"] != "random"
-    }
+    """The rungs a puzzle is rated on (Task 44b): every bot of ``ladder.json``'s ``top`` scale
+    (411-wall sessions, luck weight 2.2; Brian, 2026-12-06) with spec, temperature and rating.
+    ``expert`` (``k3-n128``, 3,008) is left out: it is the search that names the best move, so it
+    would answer its own question."""
+    import elo_ladder as EL
+    import grading_rating as GR
+
+    top = json.loads(LADDER.read_text(encoding="utf-8"))["top"]
+    specs = {**GR.BOTS, EL.KNEE: EL.KNEE_SPEC}
+    out = {}
+    for name, r in top["ratings"].items():
+        t = top["probes"].get(name)
+        if name == "expert" or (t is None and name not in specs):
+            continue
+        spec = f"net:path={EL.NET},temperature={t}" if t else specs[name]
+        out[name] = {"spec": spec, "temperature": t, "rating": r["rating"]}
+    return out
+
+
+def net_priors(state: Any) -> dict[int, float]:
+    """The hour-72 network's policy over the legal moves: the temperature rungs play this
+    network, so their probabilities come from its priors (Task 44 used the stable search's
+    distilled network by mistake; its policy differs by up to 0.70)."""
+    import elo_ladder as EL
+    from mahjong import drawluck
+
+    p = drawluck.policy_probs([state], EL.NET)[0]
+    return {a: float(p[a]) for a in state.legal_actions()}
 
 
 def good_set(moves: list[dict[str, Any]], pick: int, good: float) -> set[int]:
@@ -251,20 +275,27 @@ def good_set(moves: list[dict[str, Any]], pick: int, good: float) -> set[int]:
 
 
 def rung_good_probs(
-    state: Any, priors: dict[int, float], good: set[int], seed: int
+    state: Any, good: set[int], seed: int, skip: frozenset[str] = frozenset()
 ) -> dict[str, float]:
-    """Each rung's probability of picking a good-or-better move: exact softmax of the network's
-    prior for a temperature rung, a share of ``SAMPLES_RUNG`` plays for the others (one play for a
-    network without temperature, which is deterministic)."""
+    """Each rung's probability of picking a good-or-better move: exact for ``random`` (the share
+    of good moves among the legal ones) and for a temperature rung (softmax of the hour-72
+    network's priors), a share of ``SAMPLES_RUNG`` plays for the others (one play for a network
+    without temperature, which is deterministic). Sampled rungs named in ``skip`` are left out."""
     from mahjong._core import agent_action
 
+    priors = net_priors(state)
     out = {}
     for name, r in rung_table().items():
         t = r["temperature"]
+        if name == "random":
+            out[name] = sum(a in good for a in priors) / len(priors)
+            continue
         if t:
             w = {a: max(p, 1e-300) ** (1.0 / t) for a, p in priors.items()}
             tot = sum(w.values())
             out[name] = sum(x for a, x in w.items() if a in good) / tot
+            continue
+        if name in skip:
             continue
         n = 1 if r["spec"].startswith("net:") else SAMPLES_RUNG
         hits = sum(int(agent_action(state, r["spec"], seed * 31 + i)) in good for i in range(n))
@@ -371,7 +402,7 @@ def build_row(
     ]
     row["second"] = {"action": sb[0]["action"], "loss": sb[1], "loss_se": sb[2], "exact": sb[3]}
     good = good_set(moves, pick, lines["good"])
-    row["good_probs"] = rung_good_probs(state, g["priors"], good, meta["seed_base"])
+    row["good_probs"] = rung_good_probs(state, good, meta["seed_base"])
     row["seconds"] = round(time.perf_counter() - t0, 2)
     return row
 
@@ -566,6 +597,52 @@ def pool(a: argparse.Namespace) -> None:
                 log(f"  {n}/{len(todo)}, {time.perf_counter() - t0:.0f} s")
 
 
+# -- stage: rungs ----------------------------------------------------------------------------------
+
+
+def puzzle_rows() -> list[dict[str, Any]]:
+    """The solved rows that become puzzles: the pool's kept ones first, then the agreed candidates."""
+    new = [
+        r for r in read(OUT / "deep.jsonl") if r.get("clear") and r.get("agree") and r.get("theme")
+    ]
+    kept = [r for r in read(OUT / "pool.jsonl") if r.get("verdict") in ("keep", "reanswer")]
+    return kept + new
+
+
+def _rungs_worker(r: dict[str, Any]) -> str:
+    from mahjong._core import HkState
+
+    pos = r["position"]
+    state = HkState.from_wall([TILE_NAMES.index(t) for t in pos["wall"]])
+    for turn in pos["history"]:
+        state.apply(turn["action"]["code"])
+    good = good_set(r["moves"], r["best"], lines_of(_ARGS.lines)["good"])
+    have = frozenset(r["good_probs"]) & frozenset(rung_table())
+    probs = rung_good_probs(state, good, r["seed_base"], skip=have)
+    # Task 44's temperature rungs (wrong network) and old rung names are dropped
+    kept = {k: v for k, v in r["good_probs"].items() if k in have}
+    return json.dumps({"id": r["id"], "good_probs": {**kept, **probs}})
+
+
+def rungs(a: argparse.Namespace) -> None:
+    """Task 44b: bring every puzzle row's rung probabilities onto :func:`rung_table`: the exact
+    ones (random, temperature rungs) recomputed, the sampled rungs the row lacks played. Rows
+    solved after Task 44b already have them all and are skipped. Resumable (``rungs.jsonl``)."""
+    done = {r["id"] for r in read(OUT / "rungs.jsonl")}
+    names = set(rung_table())
+    todo = [r for r in puzzle_rows() if r["id"] not in done and not names <= set(r["good_probs"])]
+    if a.limit:
+        todo = todo[: a.limit]
+    log(f"rungs: {len(todo)} rows ({len(done)} done), {a.workers} workers")
+    t0 = time.perf_counter()
+    with (OUT / "rungs.jsonl").open("a", encoding="utf-8") as f, Pool(a.workers, _init, (a,)) as pl:
+        for n, text in enumerate(pl.imap_unordered(_rungs_worker, todo, chunksize=2), 1):
+            f.write(text + "\n")
+            f.flush()
+            if n % 50 == 0 or n == len(todo):
+                log(f"  {n}/{len(todo)}, {time.perf_counter() - t0:.0f} s")
+
+
 # -- stage: build ----------------------------------------------------------------------------------
 
 
@@ -684,19 +761,23 @@ def build(a: argparse.Namespace) -> None:
     from mahjong.teach.grading import puzzle_elo as PE
 
     lines = lines_of(a.lines)
-    rungs = {k: v["rating"] for k, v in rung_table().items()}
+    ratings = {k: v["rating"] for k, v in rung_table().items()}
     deep_rows = read(OUT / "deep.jsonl")
     pool_rows = read(OUT / "pool.jsonl")
     new = [r for r in deep_rows if r.get("clear") and r.get("agree") and r.get("theme")]
     kept = [r for r in pool_rows if r.get("verdict") in ("keep", "reanswer")]
-    slope = PE.fit_slope([r["good_probs"] for r in new + kept], rungs)
+    topped = {r["id"]: r["good_probs"] for r in read(OUT / "rungs.jsonl")}
     seen: set[str] = set()
     out = []
     for r in kept + new:  # the pool first, as big2
         if r["key"] in seen:
             continue
         seen.add(r["key"])
-        d = drill_of(r, PE.decision_rating(r["good_probs"], rungs, slope), lines)
+        gp = topped.get(r["id"], r["good_probs"])
+        if missing := set(ratings) - set(gp):
+            raise SystemExit(f"{r['id']} lacks rungs {sorted(missing)}: run the rungs stage")
+        gp = {k: v for k, v in gp.items() if k in ratings}
+        d = drill_of({**r, "good_probs": gp}, PE.crossing_rating(gp, ratings, gp["random"]), lines)
         if e := validate_drill(d):
             raise SystemExit(f"invalid drill {d['id']}: {e}")
         out.append(d)
@@ -704,7 +785,14 @@ def build(a: argparse.Namespace) -> None:
     path = DATA / a.out
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(out, separators=(",", ":")) + "\n", encoding="utf-8")
-    bands = [b for b in rung_table()]
+    # the mining bands: Task 42's rungs on the old scale
+    bands = [
+        r["name"]
+        for r in json.loads(LADDER.read_text(encoding="utf-8"))["rungs"]
+        if r["name"] != "random"
+    ]
+    lo, hi = min(ratings.values()), max(ratings.values())
+    elos = [d["elo"] for d in out]
     band_n = Counter(d["band"] for d in out if d["band"])
     theme_n = Counter(d["skill"] for d in out)
     from mahjong.teach import themes
@@ -717,7 +805,12 @@ def build(a: argparse.Namespace) -> None:
         "total": len(out),
         "file_bytes": path.stat().st_size,
         "lines": lines,
-        "slope_per_rating": slope,
+        "rating_rule": "crossing (1 + chance) / 2 on the top scale (Task 44b)",
+        "rungs": ratings,
+        "on_floor": sum(e <= lo for e in elos),
+        "on_ceiling": sum(e >= hi for e in elos),
+        "per_500": dict(sorted(Counter(int((e - lo) // 500 * 500 + lo) for e in elos).items())),
+        "two_legal_moves": sum(len(d["options"]) == 2 for d in out),
         "origin": dict(Counter(d["origin"] for d in out)),
         "bands": {b: band_n.get(b, 0) for b in bands},
         "bands_short_of_150": {b: 150 - band_n.get(b, 0) for b in bands if band_n.get(b, 0) < 150},
@@ -741,14 +834,14 @@ def build(a: argparse.Namespace) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("stage", choices=["cands", "deep", "pool", "build"])
+    ap.add_argument("stage", choices=["cands", "deep", "pool", "rungs", "build"])
     ap.add_argument("--out", default="drills/mahjong-puzzles-v2.json")
     ap.add_argument("--cap", type=int, default=450)
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--lines", choices=["proposal", "today"], default="proposal")
     ap.add_argument("--workers", type=int, default=int(os.environ.get("HKQ_THREADS", "8")))
     a = ap.parse_args()
-    {"cands": cands, "deep": deep, "pool": pool, "build": build}[a.stage](a)
+    {"cands": cands, "deep": deep, "pool": pool, "rungs": rungs, "build": build}[a.stage](a)
 
 
 if __name__ == "__main__":

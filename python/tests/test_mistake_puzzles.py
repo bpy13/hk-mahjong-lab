@@ -110,19 +110,34 @@ def test_theme_matches_the_pool_on_50_puzzles():
     assert same == checked
 
 
-def test_puzzle_rating_follows_the_rung_that_gets_it_right():
-    rungs = {"weak": 0.0, "mid": 1000.0, "strong": 2000.0}
-    easy = {"weak": 0.9, "mid": 0.95, "strong": 0.98}
-    hard = {"weak": 0.02, "mid": 0.05, "strong": 0.4}
-    assert PE.decision_rating(easy, rungs, 1 / 200) < PE.decision_rating(hard, rungs, 1 / 200)
-    even = {"weak": 0.1, "mid": 0.5, "strong": 0.9}
-    assert abs(PE.decision_rating(even, rungs, 1 / 300) - 1000) < 30
+def test_puzzle_rating_is_where_the_rungs_cross_the_bar():
+    """Task 44b: linear between the two rungs either side of the bar, floor and ceiling at the end rungs."""
+    rungs = {"random": -750.0, "weak": 0.0, "mid": 1000.0, "strong": 2000.0}
+    even = {"random": 0.0, "weak": 0.1, "mid": 0.5, "strong": 0.9}
+    assert PE.crossing_rating(even, rungs) == 1000.0
+    # 0.3 -> 0.9 between mid and strong: the bar is a third of the way
+    assert PE.crossing_rating({**even, "mid": 0.3}, rungs) == 1333.3
+    # every rung solves it: the floor; none does: the ceiling
+    assert PE.crossing_rating({r: 1.0 for r in rungs}, rungs) == -750.0
+    assert PE.crossing_rating({r: 0.0 for r in rungs}, rungs) == 2000.0
+    # a rung missing from the table does not count
+    assert PE.crossing_rating({**even, "other": 1.0}, rungs) == 1000.0
 
 
-def test_slope_is_positive_when_better_rungs_pick_better():
-    rungs = {"weak": 0.0, "strong": 1000.0}
-    assert PE.fit_slope([{"weak": 0.2, "strong": 0.8}], rungs) > 0
-    assert PE.fit_slope([{"weak": 0.5, "strong": 0.5}], rungs) == PE.SLOPE  # no signal: fallback
+def test_puzzle_rating_corrects_for_guessing():
+    """A two-move puzzle: random scores 0.5, so the bar is 0.75, not 0.5."""
+    rungs = {"random": -750.0, "weak": 0.0, "strong": 1000.0}
+    probs = {"random": 0.5, "weak": 0.5, "strong": 1.0}
+    assert PE.crossing_rating(probs, rungs, chance=0.5) == 500.0
+    assert PE.crossing_rating(probs, rungs, chance=0.0) == -750.0  # without the correction: floor
+
+
+def test_puzzle_rating_pools_rungs_out_of_order():
+    """A sampled rung below its weaker neighbour is pooled with it (isotonic fit)."""
+    assert PE.isotonic([0.2, 0.8, 0.4, 1.0]) == pytest.approx([0.2, 0.6, 0.6, 1.0])
+    rungs = {"a": 0.0, "b": 1000.0, "c": 2000.0, "d": 3000.0}
+    # b and c pool to 0.6: the 0.5 bar is crossed between a (0.2) and b (0.6)
+    assert PE.crossing_rating({"a": 0.2, "b": 0.8, "c": 0.4, "d": 1.0}, rungs) == 750.0
 
 
 def test_clear_rule_and_grade_words():

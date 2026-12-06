@@ -4,7 +4,8 @@
 #       -Script <checkout>\experiments\mistake_puzzles_job.ps1 -Dir <checkout> -ScriptArgs "-Stage both"
 # then, from the checkout (cheap): python experiments\mistake_puzzles.py build
 # Stages: deep (the bot-mistake candidates of runs\p13_puzzles\cands.jsonl), pool (the 2,063 old puzzles),
-# both. Runs from the frozen copy in runs\p13_puzzles\pkg (python\mahjong with its built _core.pyd and
+# both, rungs (Task 44b: older rows onto the top-scale rungs, written to rungs.jsonl).
+# Runs from the frozen copy in runs\p13_puzzles\pkg (python\mahjong with its built _core.pyd and
 # mahjong_app_api.pyd); reads and writes the checkout's runs\ through PUZZLES_DATA. Resumable: a
 # candidate or puzzle already in deep.jsonl / pool.jsonl is not solved again.
 param(
@@ -27,7 +28,7 @@ if ($Freeze) {
     Copy-Item -Recurse (Join-Path $repo "python\mahjong") (Join-Path $pkg "python\mahjong")
     Get-ChildItem -Path $pkg -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force
     Copy-Item (Join-Path $repo "python\mahjong_app_api.pyd") (Join-Path $pkg "python\mahjong_app_api.pyd")
-    foreach ($f in @("mine_mistakes.py", "mistake_puzzles.py")) {
+    foreach ($f in @("mine_mistakes.py", "mistake_puzzles.py", "elo_ladder.py", "grading_rating.py")) {
         Copy-Item (Join-Path $repo "experiments\$f") (Join-Path $pkg "experiments\$f")
     }
     foreach ($m in @("belief-order.mjnn", "belief.mjnn")) { Copy-Item (Join-Path $repo "models\$m") (Join-Path $pkg "models\$m") }

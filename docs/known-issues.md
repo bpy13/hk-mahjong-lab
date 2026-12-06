@@ -158,3 +158,10 @@ ode_modules` is missing, npx asks whether to
   game can be handed to the app engine as a position (`from_wall`, then history codes).
 - **`runs/p13_mistakes_stable/hands.jsonl` keeps only game and band**; seeds and actions are in
   `runs/p13_mistakes/hands.jsonl`.
+
+## Puzzles
+
+- **A search's option priors are its own network's.** `NetSearcher(spec).score_all` reports each
+  option's `prior` from the network in that spec. Task 44 priced the hour-72 temperature rungs
+  from the stable reference's priors (`value-distilled.mjnn`), whose policy differs by up to 0.70;
+  Task 44b reads the rungs' own network with `drawluck.policy_probs` (`mistake_puzzles.net_priors`).
