@@ -12,13 +12,15 @@
 - **Rating to show for `expert`:** 3,019 (`docs/study-results/elo-ladder.md` §7; it is now the
   rated setting itself, not a stand-in).
 - **Grade lines: open question.** The lines in the engine stay (e) 0.5 / 2 / 6 / 9 for now, but
-  they were derived for the steady search. Re-derived for `k2-n64-fast-full` by the same rule they
-  come out near 11 / 16.5 / 27.5 / 41.5 (preview from the k3-n128 labels; the measured values
-  follow from queue job 951, `runs/p13_grading/lines-k2.md`), because a full play-out search prices
-  a move to about ±11 points and sees only the top two moves: it flags about 9 in 10 decisions
-  `trivial: "flat"`. Brian chooses (inbox, 2026-12-06): these lines, (e) on this search, or the
-  steady search back for hint, review and grade. Do not change `shared/puzzle-lines.json` until he
-  answers; a later entry here will carry his choice.
+  they were derived for the steady search. Re-derived for `k2-n64-fast-full` by the same rule
+  (queue job 951, a relabel of 825 hands, 70,748 decisions; `runs/p13_grading/lines-k2.md`) they
+  are **15 / 22.5 / 40 / 60**, because a full play-out search prices a move to about ±15 points
+  and sees only the top two moves: it flags 90-94 % of decisions `trivial: "flat"` (the steady
+  search 19-29 %). Graded again on a new seed, a decision keeps its word 74.6 % of the time
+  under the re-derived lines and 67.0 % under (e) (steady search 75.6 %), and keeps its best move
+  71.3 %. Brian chooses (inbox, 2026-12-06): these lines, (e) on this search, or
+  the steady search back for hint, review and grade. Do not change `shared/puzzle-lines.json`
+  until he answers; a later entry here will carry his choice.
 - **Speed (Node WebAssembly, one pinned core, budget 0, beside other jobs; `expert_time.mjs`):**
   the process's CPU time a call: `expert` 141 ms median over 300 positions, `hint` 157 ms (95th
   percentile 250 ms) and `grade` 140 ms (234 ms) over 75 decisions, against 2.2 s a graded decision

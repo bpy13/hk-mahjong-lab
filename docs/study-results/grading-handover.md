@@ -78,14 +78,17 @@ all" (expert bot, hint, review, EV). For `shared/puzzle-lines.json` (mahjong) an
 | the search | one search for the whole app (Task 46e): `k2-n64-fast-full`, the network's top 2 moves each played out 64 times to the end of the hand with the belief net dealing. It plays the `expert` level (rating **3,019**, `elo-ladder.md` §7) and runs `hint`, `review` and `grade`, one search a decision; a played move outside the two candidates is forced in |
 | best move | that search's highest mean |
 | loss | the best move's EV minus the played move's, so never below 0 |
-| lines (great / good / inaccuracy / mistake) | **0.5 / 2 / 6 / 9** points lost; a blunder from 9. These were derived for the steady search (`k3-n64-fast-d4`); Task 46e re-derives them for `k2-n64-fast-full` and asks Brian (inbox, 2026-12-06): the lines may change, or grading may go back to the steady search |
+| lines (great / good / inaccuracy / mistake) | **0.5 / 2 / 6 / 9** points lost; a blunder from 9. These were derived for the steady search (`k3-n64-fast-d4`); re-derived for `k2-n64-fast-full` they are 15 / 22.5 / 40 / 60 (Task 46e), and Brian chooses (inbox, 2026-12-06): the lines may change, or grading may go back to the steady search |
 | trivial | forced (one legal move) or flat (every scored move loses under 0.2 points or within 1.96 standard errors); no word, in no score |
 | accuracy | `100 × exp(−loss / 8.66)` over a hand's graded moves (8.66 = 6 / ln 2, so the inaccuracy line scores 50) |
 
 The engine carries the search and the lines in `crates/app-api/engine-settings.json`;
 `runs/p13_grading/proposal.json` has the same line values (`lines`, `accuracy_s`). Figures for
 these lines on the steady search: `grading-template.md` §5.3 (17-22 % of each band's graded moves
-are "good"; the same word on a new seed 76 %). Figures on the app's `k2-n64-fast-full` search:
-`runs/p13_grading/lines-k2.md` when queue job 951 ends (`experiments/grading_lines_k2.py`); the
-preview from the k3-n128 labels says the full play-out search flags about 9 in 10 decisions flat
-and its noise is about 11 points, so these lines do not fit it (inbox, Task 46e).
+are "good"; the same word on a new seed 76 %). Figures on the app's `k2-n64-fast-full` search
+(`runs/p13_grading/lines-k2.md`, from queue job 951's relabel of 825 hands;
+`experiments/grading_lines_k2.py`): the full play-out search flags 90-94 % of decisions flat, its
+noise is about 15 points, and the §5.3 rule gives 15 / 22.5 / 40 / 60; under (e) a quarter of
+graded decisions read "blunder" and the same word on a new seed drops to 67 % (75 % under the
+re-derived lines), so (e) does not fit this search (inbox, Task 46e). Until Brian answers, do not
+pin a new commit for the lines or rebuild the puzzle file (Task 44c).
