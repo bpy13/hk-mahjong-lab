@@ -12,19 +12,20 @@ use crate::shapes::{
     ApiResult, GameConfig, PositionJson, Reason, TurnJson, ACTION_KEYS, API_VERSION,
 };
 use crate::solver::{
-    analysis, grade_for, search_budget, EXPERT_CANDIDATES, EXPERT_SAMPLES, EXPERT_Z,
-    HINT_CANDIDATES, HINT_SAMPLES, REVIEW_CANDIDATES, REVIEW_SAMPLES, TEACHER_CANDIDATES,
-    TEACHER_SAMPLES,
+    analysis, engine_settings, expert_move, grade_for, ranked, search_budget, search_spec,
+    trivial_kind, LevelKind, EXPERT_CANDIDATES, EXPERT_SAMPLES, EXPERT_Z, HINT_CANDIDATES,
+    HINT_SAMPLES, REVIEW_CANDIDATES, REVIEW_SAMPLES, TEACHER_CANDIDATES, TEACHER_SAMPLES,
 };
 use mahjong_games::{Game, Policy};
 use mahjong_hk::{Action, RuleSet, State, NUM_ACTION_CODES};
-use mahjong_search::{ActionStats, Analysis, BeliefModel, Bot, Mlp, NetPolicy};
+use mahjong_search::{ActionStats, Agent, Analysis, BeliefModel, Bot, Mlp, NetPolicy};
 use mahjong_tiles::Tile;
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use web_time::Instant;
 
@@ -33,19 +34,9 @@ use web_time::Instant;
 /// last: a level's place seeds its bot's random draws, so moving one changes its moves.
 pub const BOT_LEVELS: [&str; 6] = ["random", "easy", "medium", "hard", "expert", "selfplay"];
 
-/// The level that plays the network given to `set_net`.
+/// The level that plays the network given to `set_net`. The other levels'
+/// bots are in `engine-settings.json` (see `README.md`, "Bot levels").
 const NET_LEVEL: &str = "selfplay";
-
-/// The engine bot behind each rule-based level (see `README.md`, "Bot levels").
-fn bot_name(level: &str) -> Option<&'static str> {
-    match level {
-        "random" => Some("random"),
-        "easy" => Some("efficiency"),
-        "medium" => Some("defensive"),
-        "hard" => Some("value"),
-        _ => None,
-    }
-}
 
 /// How many hint moves are returned.
 const HINT_MOVES: usize = 3;
@@ -202,7 +193,11 @@ pub struct Api {
     /// with (`set_belief`); `None` keeps the hand-written best-of-K sampler.
     belief: Option<Arc<BeliefModel>>,
     /// The policy network the `selfplay` level plays (`set_net`); `None` until set.
+    /// With it, `expert`, `hint`, `review` and `grade` run the network search.
     net: Option<NetPolicy>,
+    /// Set by `cancel`: the running hint, review or grade stops and returns what
+    /// it has. Each of those calls clears it when it starts.
+    cancel: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for Api {
@@ -265,8 +260,9 @@ impl Api {
 
     /// Sets the belief model (the bytes of a `.mjnn` file): from now on `hint`,
     /// `review` and the `expert` bot deal their guesses with it (the teacher's
-    /// sampler). A bad blob returns an error and leaves the earlier setting.
-    /// `grade` never uses it.
+    /// sampler), and with `set_net` `grade` too. A bad blob returns an error and
+    /// leaves the earlier setting. The app may call it lazily, before the first
+    /// analysis; until then the hand-written best-of-K sampler deals.
     pub fn set_belief(&mut self, bytes: &[u8]) -> String {
         respond(
             Mlp::from_bytes(bytes)
@@ -281,8 +277,10 @@ impl Api {
 
     /// Sets the policy network (the bytes of a `.mjnn` file with a `policy` output of
     /// one value per action code) that the `selfplay` bot plays: the legal move it
-    /// scores highest, a legal win always. A bad blob returns an error and leaves the
-    /// earlier setting.
+    /// scores highest, a legal win always. From then on `expert`, `hint`, `review`
+    /// and `grade` run the network search (`engine-settings.json`); a network with
+    /// a `value` output also gives the steady search its leaf value. A bad blob
+    /// returns an error and leaves the earlier setting.
     pub fn set_net(&mut self, bytes: &[u8]) -> String {
         respond(
             Mlp::from_bytes(bytes)
@@ -296,6 +294,25 @@ impl Api {
                     json!({"net": true})
                 }),
         )
+    }
+
+    /// Stops the running `hint`, `review` or `grade` after the batch of samples in
+    /// hand; it returns what it has with `"complete": false`. Natively (the server)
+    /// another thread calls it; in the browser a call runs to its budget, so the
+    /// app gives a budget instead.
+    pub fn cancel(&self) -> String {
+        self.cancel.store(true, Ordering::Relaxed);
+        respond(Ok(json!({"cancelled": true})))
+    }
+
+    /// Clears `cancel` at the start of a call and hands the flag on.
+    fn fresh_cancel(&self) -> &Arc<AtomicBool> {
+        self.cancel.store(false, Ordering::Relaxed);
+        &self.cancel
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
     }
 
     // -- the calls ------------------------------------------------------------
@@ -436,38 +453,77 @@ impl Api {
             )
         })? as u64;
         let start = Instant::now();
+        let no_net = || {
+            ApiError::new(
+                "error.no_net",
+                format!("the {level} level needs set_net first"),
+            )
+        };
+        let kind = if level == NET_LEVEL {
+            &LevelKind::Net { temperature: 0.0 }
+        } else {
+            engine_settings()
+                .levels
+                .get(level)
+                .expect("every level has settings (tested)")
+        };
         let action = if legal.len() == 1 {
             legal[0]
-        } else if level == "random" {
-            // `UniformRandom` draws `gen_range(0..len)` on a usize, which rand 0.8 reads as 32 bits
-            // on wasm32 and 64 on the server: a different move per platform. A u32 draw is the
-            // same everywhere, so the server can replay the phone's random bot (hk-games D28).
-            let i = g.rng(level_index).gen_range(0..legal.len() as u32);
-            legal[i as usize]
-        } else if level == NET_LEVEL {
-            let net = self.net.as_ref().ok_or_else(|| {
-                ApiError::new("error.no_net", "the selfplay level needs set_net first")
-            })?;
-            net.choose(&g.state, &legal, &mut g.rng(level_index))
-        } else if let Some(name) = bot_name(level) {
-            let bot = Bot::by_name(name).expect("a known engine bot");
-            bot.choose(&g.state, &legal, &mut g.rng(level_index))
         } else {
-            let (samples, candidates) = if self.belief.is_some() {
-                (TEACHER_SAMPLES, TEACHER_CANDIDATES)
-            } else {
-                (EXPERT_SAMPLES, EXPERT_CANDIDATES)
-            };
-            analysis(
-                &g.state,
-                samples,
-                candidates,
-                search_budget(budget_ms),
-                g.decision_seed(level_index),
-                &[],
-                self.belief.as_ref(),
-            )
-            .choose(EXPERT_Z)
+            match kind {
+                LevelKind::Random => {
+                    // `UniformRandom` draws `gen_range(0..len)` on a usize, which rand 0.8 reads as
+                    // 32 bits on wasm32 and 64 on the server: a different move per platform. A u32
+                    // draw is the same everywhere, so the server can replay the phone's random bot
+                    // (hk-games D28).
+                    let i = g.rng(level_index).gen_range(0..legal.len() as u32);
+                    legal[i as usize]
+                }
+                LevelKind::Bot { bot } => Bot::by_name(bot)
+                    .expect("a known engine bot (tested)")
+                    .choose(&g.state, &legal, &mut g.rng(level_index)),
+                LevelKind::Net { temperature } => {
+                    let net = self.net.as_ref().ok_or_else(no_net)?;
+                    if *temperature > 0.0 {
+                        Agent::NetSampled {
+                            net: net.clone(),
+                            temperature: *temperature,
+                        }
+                        .choose(&g.state, &legal, &mut g.rng(level_index))
+                    } else {
+                        net.choose(&g.state, &legal, &mut g.rng(level_index))
+                    }
+                }
+                LevelKind::Search { search } => match &self.net {
+                    Some(net) => expert_move(
+                        &net.0,
+                        search_spec(search),
+                        self.belief.as_ref(),
+                        &g.state,
+                        &legal,
+                        g.decision_seed(level_index),
+                        search_budget(budget_ms),
+                    ),
+                    // No network: the PIMC expert of before.
+                    None => {
+                        let (samples, candidates) = if self.belief.is_some() {
+                            (TEACHER_SAMPLES, TEACHER_CANDIDATES)
+                        } else {
+                            (EXPERT_SAMPLES, EXPERT_CANDIDATES)
+                        };
+                        analysis(
+                            &g.state,
+                            samples,
+                            candidates,
+                            search_budget(budget_ms),
+                            g.decision_seed(level_index),
+                            &[],
+                            self.belief.as_ref(),
+                        )
+                        .choose(EXPERT_Z)
+                    }
+                },
+            }
         };
         let mut v = to_value(&action_to_json(action));
         v["budget_used_ms"] = json!(elapsed_ms(start));
@@ -549,8 +605,10 @@ impl Api {
         let g = self.game(game_id)?;
         must_be_to_move(&g.state, seat)?;
         let start = Instant::now();
+        let stop = self.fresh_cancel();
         let legal = g.state.legal_actions_vec();
         let study = Study::of(&g.state, seat);
+        let mut complete = true;
         let (moves, baseline, used) = if legal.len() == 1 {
             let reasons = vec![Reason::new("reason.forced")];
             let m = json!({
@@ -561,6 +619,25 @@ impl Api {
                 "reasons": reasons,
             });
             (vec![m], action_to_json(legal[0]), 0)
+        } else if let Some(net) = &self.net {
+            let r = ranked(
+                &net.0,
+                self.belief.as_ref(),
+                &g.state,
+                g.decision_seed(0xA1),
+                search_budget(budget_ms),
+                &[],
+                stop,
+            );
+            complete = r.complete;
+            let a = r.analysis;
+            let moves = a
+                .moves
+                .iter()
+                .take(HINT_MOVES)
+                .map(|m| move_json(&g.state, &study, &legal, m, &a))
+                .collect();
+            (moves, action_to_json(a.baseline), a.samples)
         } else {
             let a = analysis(
                 &g.state,
@@ -585,6 +662,8 @@ impl Api {
             "moves": moves,
             "baseline": baseline,
             "samples": used,
+            "by": if self.net.is_some() { "netsearch" } else { "pimc" },
+            "complete": complete,
             "progress": study.progress_json(),
             "danger": study.danger_json(),
             "discards": study.discards_json(),
@@ -602,7 +681,9 @@ impl Api {
         check_seat(seat)?;
         let g = self.game(game_id)?;
         let start = Instant::now();
+        let stop = self.fresh_cancel();
         let deadline = search_budget(budget_ms).map(|b| start + b);
+        let mut complete = true;
         let decisions = g.decisions_of(seat);
         let mut open = decisions
             .iter()
@@ -613,6 +694,10 @@ impl Api {
         // enforced through the sample cap, from the speed of the previous item.
         let mut ms_per_sample: Option<f64> = None;
         for (turn, state, played) in &decisions {
+            if self.cancelled() {
+                complete = false;
+                break;
+            }
             let legal = state.legal_actions_vec();
             let played_json = to_value(&action_to_json(*played));
             if legal.len() == 1 {
@@ -623,7 +708,9 @@ impl Api {
                     "played": played_json,
                     "best": played_json,
                     "loss": 0.0,
+                    "loss_se": 0.0,
                     "grade": "best",
+                    "trivial": "forced",
                     "reasons": [Reason::new("reason.forced")],
                     "numbers": {},
                 }));
@@ -639,20 +726,36 @@ impl Api {
                 }
                 _ => REVIEW_SAMPLES,
             };
-            let a = analysis(
-                state,
-                samples,
-                REVIEW_CANDIDATES,
-                item_limit,
-                g.seed.wrapping_add(*turn as u64),
-                &[*played],
-                self.belief.as_ref(),
-            );
+            let seed = g.seed.wrapping_add(*turn as u64);
+            let a = match &self.net {
+                Some(net) => {
+                    let r = ranked(
+                        &net.0,
+                        self.belief.as_ref(),
+                        state,
+                        seed,
+                        item_limit,
+                        &[*played],
+                        stop,
+                    );
+                    complete &= r.complete;
+                    r.analysis
+                }
+                None => analysis(
+                    state,
+                    samples,
+                    REVIEW_CANDIDATES,
+                    item_limit,
+                    seed,
+                    &[*played],
+                    self.belief.as_ref(),
+                ),
+            };
             if a.samples > 0 {
                 ms_per_sample = Some(a.elapsed.as_secs_f64() * 1000.0 / a.samples as f64);
             }
             let study = Study::of(state, seat);
-            let (mut item, best) = compare(state, &study, &legal, &a, *played);
+            let (mut item, best) = compare(state, &study, &legal, &a, *played, true);
             item["turn"] = json!(turn);
             item["player"] = json!(seat);
             item["phase"] = json!(state.phase_name());
@@ -663,6 +766,8 @@ impl Api {
         Ok(json!({
             "seat": seat,
             "items": items,
+            "by": if self.net.is_some() { "netsearch" } else { "pimc" },
+            "complete": complete,
             "budget_used_ms": elapsed_ms(start),
         }))
     }
@@ -670,7 +775,11 @@ impl Api {
     /// `Grade` (§6): how `action` compares with the solver's best move in
     /// `position`, for the player to act there.
     pub fn grade(&self, position: &str, action: &str, budget_ms: u32) -> String {
-        respond(grade_inner(position, action, budget_ms, None))
+        let reference = self
+            .net
+            .as_ref()
+            .map(|n| (&n.0, self.belief.as_ref(), self.fresh_cancel()));
+        respond(grade_inner(position, action, budget_ms, None, reference))
     }
 
     /// [`Api::grade`] against the self-play network (hk-games D139, the game review): `best`
@@ -680,7 +789,7 @@ impl Api {
     pub fn grade_net(&self, position: &str, action: &str, budget_ms: u32) -> String {
         respond(
             self.net()
-                .and_then(|net| grade_inner(position, action, budget_ms, Some(net))),
+                .and_then(|net| grade_inner(position, action, budget_ms, Some(net), None)),
         )
     }
 
@@ -748,13 +857,15 @@ fn move_json(
 
 /// Compares the move `played` with the solver's best move: the shared part of a
 /// review item and a grade. Returns the item (without turn and player) and the
-/// best action.
+/// best action. With `at_or_above_is_best`, a played move scoring at or above the
+/// best move is graded `best` too (`grade_net` keeps `best` for the network's move).
 fn compare(
     state: &State,
     study: &Study,
     legal: &[Action],
     a: &Analysis,
     played: Action,
+    at_or_above_is_best: bool,
 ) -> (Value, Action) {
     let best = &a.moves[0];
     let mine = a
@@ -766,20 +877,31 @@ fn compare(
     // the precise measure of the loss. The grade uses the part of the loss that
     // is more than sampling noise, so a short search cannot call a move a
     // blunder; `loss_se` is reported with it.
-    let loss = (best.diff - mine.diff).max(0.0);
+    let raw_loss = best.diff - mine.diff;
+    let loss = raw_loss.max(0.0);
     let loss_se = pair_se(mine, best);
-    let is_best = best.action == played;
+    // A played move the search scores at or above the best move is `best` too
+    // (Brian, 2026-12-05); its numbers still show both scores as they are.
+    let is_best = best.action == played || (at_or_above_is_best && raw_loss <= 0.0);
     let graded_loss = (loss - SIGNIFICANCE * loss_se).max(0.0);
     let grade = if !is_best && graded_loss <= 0.0 {
         "good"
     } else {
         grade_for(is_best, graded_loss)
     };
+    let losses: Vec<(f64, f64)> = a
+        .moves
+        .iter()
+        .skip(1)
+        .map(|m| (best.diff - m.diff, pair_se(m, best)))
+        .collect();
     let mut reasons = position_reasons(state, study, played, legal);
     reasons.extend(solver_reasons(mine, a));
     let item = json!({
         "loss": round2(loss),
+        "loss_se": round2(loss_se),
         "grade": grade,
+        "trivial": trivial_kind(legal.len(), &losses),
         "reasons": reasons,
         "best_reasons": position_reasons(state, study, best.action, legal),
         "numbers": {
@@ -900,13 +1022,22 @@ fn entry_from_position(position: &str) -> ApiResult<GameEntry> {
     Ok(entry)
 }
 
+/// The network, belief model and cancel flag of the network search ([`ranked`]).
+type Reference<'a> = (
+    &'a Arc<Mlp>,
+    Option<&'a Arc<BeliefModel>>,
+    &'a Arc<AtomicBool>,
+);
+
 /// The grade of `action` at `position`. With `net`, the network's move is the best move
-/// (put first in the analysis), else the search's own first choice.
+/// (put first in the analysis); with `reference`, the network search's pick and steady
+/// numbers ([`ranked`]); else the PIMC search's own first choice.
 fn grade_inner(
     position: &str,
     action: &str,
     budget_ms: u32,
     net: Option<&NetPolicy>,
+    reference: Option<Reference>,
 ) -> ApiResult<Value> {
     let g = entry_from_position(position)?;
     let a: ActionJson = parse_json("action", action)?;
@@ -922,23 +1053,42 @@ fn grade_inner(
             "seat": seat,
             "grade": "best",
             "loss": 0.0,
+            "loss_se": 0.0,
+            "trivial": "forced",
+            "complete": true,
             "best": action_to_json(played),
             "reasons": [Reason::new("reason.forced")],
             "numbers": {},
             "budget_used_ms": elapsed_ms(start),
         }));
     }
+    let mut complete = true;
     let net_best = net.map(|n| n.choose(&g.state, &legal, &mut g.rng(0xA1)));
     let extra: Vec<Action> = std::iter::once(played).chain(net_best).collect();
-    let mut a = analysis(
-        &g.state,
-        HINT_SAMPLES,
-        HINT_CANDIDATES,
-        search_budget(budget_ms),
-        g.decision_seed(0xA1),
-        &extra,
-        None,
-    );
+    let mut a = match reference {
+        Some((net, belief, stop)) => {
+            let r = ranked(
+                net,
+                belief,
+                &g.state,
+                g.decision_seed(0xA1),
+                search_budget(budget_ms),
+                &extra,
+                stop,
+            );
+            complete = r.complete;
+            r.analysis
+        }
+        None => analysis(
+            &g.state,
+            HINT_SAMPLES,
+            HINT_CANDIDATES,
+            search_budget(budget_ms),
+            g.decision_seed(0xA1),
+            &extra,
+            None,
+        ),
+    };
     if let Some(n) = net_best {
         // The network's move becomes the one every other move is measured against.
         let i = a
@@ -950,9 +1100,15 @@ fn grade_inner(
         a.moves.insert(0, m);
     }
     let study = Study::of(&g.state, seat);
-    let (mut item, best) = compare(&g.state, &study, &legal, &a, played);
+    let (mut item, best) = compare(&g.state, &study, &legal, &a, played, net.is_none());
     item["seat"] = json!(seat);
     item["best"] = to_value(&action_to_json(best));
+    item["by"] = json!(if reference.is_some() {
+        "netsearch"
+    } else {
+        "pimc"
+    });
+    item["complete"] = json!(complete);
     item["budget_used_ms"] = json!(elapsed_ms(start));
     Ok(item)
 }

@@ -4,14 +4,26 @@
 //!
 //! Grade thresholds live here too (`grade_for`), so hint, review and grade
 //! agree on what a "mistake" is.
+//!
+//! With a network (`set_net`) the expert, hint, review and grade run the
+//! network search (plan 2026-11-16 Task 46); its settings, the levels and the
+//! grade lines come from `engine-settings.json`. Without one, the PIMC solver
+//! below plays and grades as before.
 
 use mahjong_games::Game;
 use mahjong_hk::{Action, State};
 use mahjong_search::pimc::pimc_with_sampler;
 use mahjong_search::world::{default_tilt, WorldSampler, BELIEF_DRAWS};
-use mahjong_search::{shortlist, Analysis, BeliefModel, PimcConfig, Rollout};
-use std::sync::Arc;
+use mahjong_search::{
+    shortlist, Analysis, BeliefModel, Mlp, NetSearch, PimcConfig, Rollout, RolloutKind,
+    SearchSettings,
+};
+use serde::Deserialize;
+use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
+use web_time::Instant;
 
 /// Determinizations of a hint when the budget allows (the lab UI's default).
 pub const HINT_SAMPLES: usize = 400;
@@ -115,23 +127,228 @@ pub fn analysis(
     })
 }
 
-/// Grade buckets in expected points (the solver's `mean`): `good` under 1 point,
-/// `inaccuracy` under 3, `mistake` under 8 (one share of a 3-faan win under
-/// half-spicy payout), `blunder` from 8. `best` is the solver's own first choice.
-pub const GRADE_THRESHOLDS: [(&str, f64); 3] =
-    [("good", 1.0), ("inaccuracy", 3.0), ("mistake", 8.0)];
+// -- the engine settings (`engine-settings.json`) ------------------------------
+
+/// What a bot level plays (`engine-settings.json`, `levels`).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+pub enum LevelKind {
+    /// A uniformly random legal move.
+    Random,
+    /// A rule-based engine bot by name (`Bot::by_name`).
+    Bot { bot: String },
+    /// The `set_net` network's move, sampled at `temperature` (0: its top move).
+    Net { temperature: f64 },
+    /// A network search from `searches`; without `set_net`, the old PIMC expert.
+    Search { search: String },
+}
+
+/// One network search (`engine-settings.json`, `searches`): Task 39's names
+/// read `k<candidates>-n<samples>-<rollout>-<full | d<leaf_depth>>`.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SearchSpec {
+    pub candidates: usize,
+    pub samples: usize,
+    /// `fast` or `net`.
+    pub rollout: String,
+    /// `None` plays every rollout to the end of the hand.
+    pub leaf_depth: Option<usize>,
+    pub z: f64,
+}
+
+/// The trivial rule: a decision is `flat` when every scored move's loss against
+/// the best is under `flat_loss` points, or within `flat_z` standard errors of 0.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrivialRule {
+    pub flat_loss: f64,
+    pub flat_z: f64,
+}
+
+/// Everything in `engine-settings.json`.
+#[derive(Clone, Debug, Deserialize)]
+pub struct EngineSettings {
+    pub levels: HashMap<String, LevelKind>,
+    /// `expert` (the bot level), `picker` (names the best move of hint, review
+    /// and grade) and `steady` (every expected-points number they show).
+    pub searches: HashMap<String, SearchSpec>,
+    /// Grade words in expected points lost, mildest first: a move losing less
+    /// than a line's value gets its word.
+    pub grade_lines: Vec<(String, f64)>,
+    /// The word for a loss at or past the last line.
+    pub worst_grade: String,
+    pub trivial: TrivialRule,
+}
+
+/// The settings compiled into the engine, parsed once.
+pub fn engine_settings() -> &'static EngineSettings {
+    static SETTINGS: OnceLock<EngineSettings> = OnceLock::new();
+    SETTINGS.get_or_init(|| {
+        serde_json::from_str(include_str!("../engine-settings.json"))
+            .expect("engine-settings.json parses (checked by the tests)")
+    })
+}
+
+/// A named search of the settings.
+pub fn search_spec(name: &str) -> &'static SearchSpec {
+    engine_settings()
+        .searches
+        .get(name)
+        .unwrap_or_else(|| panic!("engine-settings.json has no search {name:?}"))
+}
 
 /// The grade of a move that loses `loss` expected points against the best move.
 pub fn grade_for(is_best: bool, loss: f64) -> &'static str {
     if is_best || loss <= 0.0 {
         return "best";
     }
-    for (grade, limit) in GRADE_THRESHOLDS {
-        if loss < limit {
+    let s = engine_settings();
+    for (grade, limit) in &s.grade_lines {
+        if loss < *limit {
             return grade;
         }
     }
-    "blunder"
+    &s.worst_grade
+}
+
+/// `"forced"` (one legal move), `"flat"` (no scored move loses resolvably more
+/// than the trivial rule's points against the best) or `None`. `losses` gives
+/// each other scored move's (loss, standard error) against the best move.
+pub fn trivial_kind(legal_count: usize, losses: &[(f64, f64)]) -> Option<&'static str> {
+    if legal_count <= 1 {
+        return Some("forced");
+    }
+    let rule = &engine_settings().trivial;
+    losses
+        .iter()
+        .all(|&(loss, se)| loss < rule.flat_loss || loss <= rule.flat_z * se)
+        .then_some("flat")
+}
+
+// -- the network search: expert, picker and steady ------------------------------
+
+/// The share of a hint's, review item's or grade's time the picker gets; the
+/// steady search takes the rest. Task 39 timed `k3-n128-fast-full` at 246 ms a
+/// decision and `k3-n64-fast-d4` at 458 ms natively, about 35:65.
+const PICKER_SHARE: f64 = 0.35;
+
+/// [`SearchSettings`] for a named search on one thread.
+fn settings(
+    spec: &SearchSpec,
+    belief: Option<&Arc<BeliefModel>>,
+    seed: u64,
+    time_limit: Option<Duration>,
+    stop: Option<&Arc<AtomicBool>>,
+) -> SearchSettings {
+    SearchSettings {
+        candidates: spec.candidates,
+        samples: spec.samples,
+        rollout: if spec.rollout == "net" {
+            RolloutKind::Net
+        } else {
+            RolloutKind::Fast
+        },
+        leaf_depth: spec.leaf_depth,
+        belief: belief.map_or(WorldSampler::BestOfK, |m| {
+            WorldSampler::belief(Arc::clone(m), true)
+        }),
+        threads: 1,
+        seed,
+        time_limit,
+        z: spec.z,
+        stop: stop.cloned(),
+    }
+}
+
+/// The `expert` level's move with the network: a search `spec`, `budget`
+/// capping its time.
+pub fn expert_move(
+    net: &Arc<Mlp>,
+    spec: &SearchSpec,
+    belief: Option<&Arc<BeliefModel>>,
+    state: &State,
+    legal: &[Action],
+    seed: u64,
+    time_limit: Option<Duration>,
+) -> Action {
+    search(net, spec, belief, seed, time_limit, None).choose_with_seed(state, legal, seed)
+}
+
+/// A network search for `spec`. A network without a value head plays every
+/// rollout to the end instead of stopping at the leaf.
+fn search(
+    net: &Arc<Mlp>,
+    spec: &SearchSpec,
+    belief: Option<&Arc<BeliefModel>>,
+    seed: u64,
+    time_limit: Option<Duration>,
+    stop: Option<&Arc<AtomicBool>>,
+) -> NetSearch {
+    NetSearch::new(
+        Arc::clone(net),
+        SearchSettings {
+            leaf_depth: spec.leaf_depth.filter(|_| net.output("value").is_some()),
+            ..settings(spec, belief, seed, time_limit, stop)
+        },
+    )
+    .expect("set_net accepts policy networks only")
+}
+
+/// What hint, review and grade read with the network: the `picker`'s move
+/// first, then the other scored moves by the `steady` search's mean; every
+/// number is the steady search's (Brian, 2026-12-06: "EV always use steady
+/// model, and decision use best bot"). `extra` moves are always scored.
+pub struct Ranked {
+    pub analysis: Analysis,
+    /// Both searches played all their samples (not stopped by time or `cancel`).
+    pub complete: bool,
+}
+
+/// Ranks the moves of the player to act (see [`Ranked`]). A network without a
+/// value head runs the steady search to the end of the hand instead.
+pub fn ranked(
+    net: &Arc<Mlp>,
+    belief: Option<&Arc<BeliefModel>>,
+    state: &State,
+    seed: u64,
+    time_limit: Option<Duration>,
+    extra: &[Action],
+    stop: &Arc<AtomicBool>,
+) -> Ranked {
+    let start = Instant::now();
+    let picker_spec = search_spec("picker");
+    let picker_limit = time_limit.map(|t| t.mul_f64(PICKER_SHARE));
+    let picker =
+        search(net, picker_spec, belief, seed, picker_limit, Some(stop)).analyse(state, &[]);
+    let pick = picker.choose(picker_spec.z);
+
+    let steady_spec = search_spec("steady");
+    let steady_limit = time_limit.map(|t| t.saturating_sub(start.elapsed()));
+    let mut forced = vec![pick];
+    forced.extend_from_slice(extra);
+    let steady = search(
+        net,
+        steady_spec,
+        belief,
+        seed ^ 0x5EED,
+        steady_limit,
+        Some(stop),
+    )
+    .analyse(state, &forced);
+    let mut analysis = steady.to_analysis();
+    let i = analysis
+        .moves
+        .iter()
+        .position(|m| m.action == pick)
+        .expect("the pick is scored");
+    let m = analysis.moves.remove(i);
+    analysis.moves.insert(0, m);
+    analysis.elapsed = start.elapsed();
+    Ranked {
+        analysis,
+        complete: picker.samples >= picker_spec.samples && steady.samples >= steady_spec.samples,
+    }
 }
 
 #[cfg(test)]
@@ -152,5 +369,41 @@ mod tests {
     fn budget_leaves_slack() {
         assert_eq!(search_budget(0), None);
         assert_eq!(search_budget(1000), Some(Duration::from_millis(800)));
+    }
+
+    #[test]
+    fn the_settings_file_names_every_level_and_search() {
+        let s = engine_settings();
+        for level in crate::BOT_LEVELS.iter().filter(|l| **l != "selfplay") {
+            let kind = s
+                .levels
+                .get(*level)
+                .unwrap_or_else(|| panic!("no level {level}"));
+            match kind {
+                LevelKind::Bot { bot } => assert!(mahjong_search::Bot::by_name(bot).is_some()),
+                LevelKind::Search { search } => {
+                    search_spec(search);
+                }
+                LevelKind::Net { temperature } => assert!(*temperature >= 0.0),
+                LevelKind::Random => {}
+            }
+        }
+        assert_eq!(s.levels.len(), crate::BOT_LEVELS.len() - 1);
+        for name in ["expert", "picker", "steady"] {
+            let spec = search_spec(name);
+            assert!(spec.candidates >= 1 && spec.samples >= 1);
+            assert!(matches!(spec.rollout.as_str(), "fast" | "net"));
+        }
+        let lines: Vec<f64> = s.grade_lines.iter().map(|l| l.1).collect();
+        assert!(lines.windows(2).all(|w| w[0] < w[1]) && lines[0] > 0.0);
+    }
+
+    #[test]
+    fn trivial_is_forced_flat_or_none() {
+        assert_eq!(trivial_kind(1, &[]), Some("forced"));
+        // Every loss small, or within noise: flat.
+        assert_eq!(trivial_kind(3, &[(0.1, 0.0), (1.5, 1.0)]), Some("flat"));
+        // One move loses clearly: not trivial.
+        assert_eq!(trivial_kind(3, &[(0.1, 0.0), (3.0, 1.0)]), None);
     }
 }

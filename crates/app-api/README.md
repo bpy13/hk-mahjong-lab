@@ -50,16 +50,17 @@ numbers. Native Rust uses `mahjong_app_api::Api` with the same methods.
 | `apply(game_id, action)` | `Action` | `{events: [Event], view: SeatView}` (the view is for the seat that acted) |
 | `bot_action(game_id, level, budget_ms)` | level from `bot_levels` | `Action` plus `budget_used_ms` (not applied: call `apply` with it) |
 | `hint(game_id, seat, budget_ms)` | seat must be to move | `Hint` with the study extras |
-| `hint_with_samples(game_id, seat, budget_ms, samples)` | as `hint` | `Hint` with an explicit sample count (measurements, drills) |
+| `hint_with_samples(game_id, seat, budget_ms, samples)` | as `hint` | `Hint` with an explicit sample count (measurements, drills); with a network the counts of `engine-settings.json` apply instead |
 | `hint_net(game_id, seat)` | as `hint` | `Hint` with one move, the `set_net` network's, and `by: "net"`; no search (`score`, `win_rate` null, `samples` 0), the move's position reasons and the usual study extras (hk-games D139); `error.no_net` until `set_net` |
-| `review(game_id, seat, budget_ms)` | — | `{items: [ReviewItem], seat, budget_used_ms}` |
+| `review(game_id, seat, budget_ms)` | — | `{items: [ReviewItem], seat, by, complete, budget_used_ms}` |
 | `grade(position, action, budget_ms)` | `Position`, `Action` | `Grade` |
 | `grade_net(position, action, budget_ms)` | as `grade` | `Grade` whose `best` is the `set_net` network's move: `best` grade exactly when `action` is that move; the loss is the search's points between the two (hk-games D139, the game review); `error.no_net` until `set_net` |
 | `snapshot(game_id)` | — | `Position` |
 | `restore(position)` | `Position` | `{game_id}` |
 | `drop_game(game_id)` | — | `{}` |
-| `set_belief(bytes)` | a belief `.mjnn` | `{belief: true}`; hint, review and the expert deal their guesses with it |
-| `set_net(bytes)` | a policy `.mjnn` | `{net: true}`; the `selfplay` level plays it |
+| `cancel()` | — | `{cancelled: true}`; the running `hint`, `review` or `grade` stops after its current batch of samples and returns what it has, with `complete: false` (natively from another thread; in the browser a call runs to its budget) |
+| `set_belief(bytes)` | a belief `.mjnn` | `{belief: true}`; hint, review, the expert and (with `set_net`) grade deal their guesses with it. Load it lazily, before the first analysis; until then the best-of-K sampler deals |
+| `set_net(bytes)` | a policy `.mjnn` | `{net: true}`; the `selfplay` level plays it, and `expert`, `hint`, `review` and `grade` switch to the network search (below) |
 
 Two shapes differ from the contract's table because every response must be an object with
 `api`: `legal_actions` wraps the list in `{actions}` and `review` wraps it in `{items}`.
@@ -69,6 +70,27 @@ checks the clock between batches of 4 samples; the rest covers the last batch an
 figures. The review also caps each item's samples from the speed of the previous item. Every
 search runs on one thread: natively in a one-thread rayon pool, in the browser on rayon's
 single-thread fallback (checked by the Node smoke run).
+
+### The network search (plan 2026-11-16 Task 46)
+
+With a network set (`set_net`), the engine plays and grades with the network search of
+`mahjong_search::netsearch` (the network's top `candidates` moves, each played out
+`samples` times on belief-dealt worlds). The settings, the levels and the grade lines are in
+`engine-settings.json`, compiled in; Brian's pending answers change only that file.
+
+| Search | Setting (Task 39's name) | Used for |
+|---|---|---|
+| `expert` | `k3-n128-fast-full` (Brian, 2026-12-03: "stronger") | the `expert` level's move |
+| `picker` | `k3-n128-fast-full` | the best move of `hint`, `review` and `grade` (listed first) |
+| `steady` | `k3-n64-fast-d4`: rollouts stop 4 own turns ahead and read the network's `value` head | every expected-points number of `hint`, `review` and `grade` (`score`, `loss`, `loss_se`, the `numbers`) |
+
+Brian, 2026-12-06: "EV always use steady model, and decision use best bot". The app's network
+is `runs/p13_distill/value-distilled.mjnn` (the hour-72 policy with the distilled value head,
+Task 40e); a network without a `value` output plays the steady rollouts to the end instead.
+The picker gets 35% of a call's time and the steady search the rest. The responses gain
+`by: "netsearch"` (`"pimc"` without a network) and `complete` (both searches played all their
+samples; `false` when the budget or `cancel` stopped them). Without a network every call
+answers as before, by PIMC.
 
 ### Who acts when
 
@@ -301,7 +323,7 @@ One per decision the seat has made so far (the review may run before the hand en
 
 ```json
 { "turn": 17, "player": 0, "phase": "turn", "played": Action, "best": Action,
-  "loss": 2.4, "grade": "good",
+  "loss": 2.4, "loss_se": 1.5, "grade": "good", "trivial": null,
   "reasons": [ "..." ], "best_reasons": [ "..." ],
   "numbers": { "played_score": -3.1, "best_score": -0.7, "played_win_rate": 0.14, "best_win_rate": 0.18,
                "played_deal_in_rate": 0.21, "best_deal_in_rate": 0.16, "loss_se": 1.5, "samples": 120 } }
@@ -311,13 +333,22 @@ One per decision the seat has made so far (the review may run before the hand en
 verdict); `best_reasons` explain the best move. The review uses PIMC with up to 300 samples
 and 8 shortlisted discards per decision, with the played move added to the candidates, so it
 is scored on the same samples as the best one; `loss` is the paired difference. A forced move
-gets `grade: "best"`, `loss: 0`, `reasons: [reason.forced]`, empty `numbers` and no search. The
-budget is shared equally among the decisions still to review.
+gets `grade: "best"`, `loss: 0`, `loss_se: 0`, `trivial: "forced"`, `reasons: [reason.forced]`,
+empty `numbers` and no search. The budget is shared equally among the decisions still to review.
+With a network the picker names `best` and the steady search scores both moves (above); `cancel`
+ends the review after the item in hand.
+
+`trivial` (every review item and grade, Task 43b): `"forced"` when there is one legal move;
+`"flat"` when every other scored move loses under 0.2 points or within 1.96 standard errors of 0
+(no move choice matters); else `null`. Brian's proposal (2026-12-06, pending): a trivial
+decision gets no grade word and counts in no score; the app decides how to show it. `loss_se` is
+also given at the top level (as in `numbers`).
 
 ### Grade
 
 ```json
-{ "api": 0, "seat": 0, "grade": "inaccuracy", "loss": 4.2, "best": Action,
+{ "api": 0, "seat": 0, "grade": "inaccuracy", "loss": 4.2, "loss_se": 1.1, "trivial": null,
+  "best": Action, "by": "netsearch", "complete": true,
   "reasons": [ "..." ], "best_reasons": [ "..." ],
   "numbers": { "played_score": -2.0, "best_score": 2.2, "...": "...", "loss_se": 1.1, "samples": 220 },
   "budget_used_ms": 2400 }
@@ -325,10 +356,13 @@ budget is shared equally among the decisions still to review.
 
 `grade` runs the hint search (PIMC, up to 400 samples within the budget, the graded action
 added to the candidates) on the position and compares `action` with the solver's first
-choice. An illegal `action` is `error.illegal_action`. The position is not registered as a
-game.
+choice; with a network, the picker's move and the steady numbers (above). An illegal `action`
+is `error.illegal_action`. The position is not registered as a game.
 
 ## Grade thresholds
+
+The lines are `grade_lines` in `engine-settings.json` (today's values below; Brian's answer on
+the proposed 0.5 / 1 / 3.5 / 5.5 lines, with a new `great` word, is pending).
 
 `loss` is the best move's expected points minus the played move's, from the paired samples.
 Under the default rules the smallest win (3 faan, half-spicy) is worth 8 points per share.
@@ -337,7 +371,7 @@ The grade is read from the part of the loss that is more than sampling noise:
 
 | Grade | Condition |
 |---|---|
-| `best` | the solver's first choice |
+| `best` | the solver's first choice; with a network also any move the steady search scores at or above the picker's (Brian, 2026-12-05: the app then shows both scores as they are) |
 | `good` | the loss is within noise, or under 1 point |
 | `inaccuracy` | under 3 points |
 | `mistake` | under 8 points (one share of a minimum win) |
@@ -356,8 +390,13 @@ otherwise an upper bound). The numbers are estimates under the rollout bot's pla
 | `easy` | `efficiency` | any complete hand as fast as possible, ignoring the faan minimum (the lab UI's 初級) |
 | `medium` | `defensive` | hands that meet the minimum; folds to the safest tile when far from ready against a threat (the lab UI's 中級) |
 | `hard` | `value` | hands that meet the minimum, never folds (the strongest rule-based bot in `docs/study-results/phase1-solver.md`) |
-| `expert` | `pimc:samples=96,candidates=4` | the PIMC solver as the lab UI's 高級 bot: it leaves the `value` baseline only when a candidate beats it by 2 standard errors; stops early at the budget |
+| `expert` | `netsearch` `k3-n128-fast-full` with `set_net`; else `pimc:samples=96,candidates=4` | with a network: the network's move unless another of its top 3 beats it by 2 standard errors over 128 play-outs; without: the PIMC solver as the lab UI's 高級 bot, which leaves the `value` baseline only when a candidate beats it by 2 standard errors. Both stop early at the budget |
 | `selfplay` | `net:` with the network given to `set_net` | the legal move the network scores highest (a legal win always); not graded against the others; `error.no_net` until `set_net` (hk-games D135 plays the Task 29 self-play network) |
+
+Each level's bot is read from `levels` in `engine-settings.json`: `random`, `bot` (a rule-based
+engine bot), `net` (the `set_net` network sampled at a `temperature`; 0 is its top move) or
+`search` (a network search; without a network, the PIMC expert). Brian's answer on the Task 41
+levels (network rungs at temperatures 6.91, 4.94 and 3.41) is pending; it changes only that file.
 
 The rule-based bots take well under a millisecond per decision. Levels are ordered by points
 per hand against the `value` field (`docs/study-results/phase1-solver.md`): random −13.1,

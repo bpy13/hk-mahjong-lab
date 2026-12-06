@@ -152,6 +152,11 @@ pub mod python {
             self.inner.drop_game(game_id)
         }
 
+        /// Stops the running hint, review or grade (it returns what it has).
+        pub fn cancel(&self) -> String {
+            self.inner.cancel()
+        }
+
         /// Number of games held.
         pub fn __len__(&self) -> usize {
             self.inner.len()
@@ -282,6 +287,11 @@ pub mod wasm {
 
         pub fn drop_game(&mut self, game_id: &str) -> String {
             self.inner.drop_game(game_id)
+        }
+
+        /// Stops the running hint, review or grade (it returns what it has).
+        pub fn cancel(&self) -> String {
+            self.inner.cancel()
         }
     }
 

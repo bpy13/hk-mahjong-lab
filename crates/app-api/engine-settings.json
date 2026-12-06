@@ -1,0 +1,18 @@
+{
+  "_about": "The app engine's levels, searches, grade lines and trivial rule (plan 2026-11-16 Task 46). Compiled into the engine (solver.rs reads it with include_str!). Values marked pending in docs/plans/2026-11-16-self-play-network.md wait on Brian's answers; filling them in here is the whole change.",
+  "levels": {
+    "random": { "kind": "random" },
+    "easy": { "kind": "bot", "bot": "efficiency" },
+    "medium": { "kind": "bot", "bot": "defensive" },
+    "hard": { "kind": "bot", "bot": "value" },
+    "expert": { "kind": "search", "search": "expert" }
+  },
+  "searches": {
+    "expert": { "candidates": 3, "samples": 128, "rollout": "fast", "leaf_depth": null, "z": 2.0 },
+    "picker": { "candidates": 3, "samples": 128, "rollout": "fast", "leaf_depth": null, "z": 2.0 },
+    "steady": { "candidates": 3, "samples": 64, "rollout": "fast", "leaf_depth": 4, "z": 2.0 }
+  },
+  "grade_lines": [["good", 1.0], ["inaccuracy", 3.0], ["mistake", 8.0]],
+  "worst_grade": "blunder",
+  "trivial": { "flat_loss": 0.2, "flat_z": 1.96 }
+}

@@ -1,7 +1,6 @@
 # Board
 
 ## Workers
-- slot 1: Task 46 (the app's engine: expert, hint, review, grade on the network search), building
 
 ## Results
 - Task 42 (slot 1, 2026-12-03, waiting: queue job 743 `hk-42-stable`): Brian's split built: the stronger bot (`k3-n128-fast-full` labels) picks the best move, the stable reference (`k3-n64-fast-d4` with the distilled value head, orchestrator's call; grading only, the 40e swap stays open) gives every EV; loss signed (below 0 when the stable EV prefers the played move). Relabels the 1,650 existing hands, about 78 thread-h. §1 and the tick follow when it ends. No paid calls.

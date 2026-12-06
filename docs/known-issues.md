@@ -133,6 +133,17 @@ ode_modules` is missing, npx asks whether to
   `fit_strengths` is safe only because its default pin normalises both halves the same way
   (Task 43, 2026-12-06).
 
+## Task 46 (the app engine), 2026-12-06
+
+- **`run-project-tests.ps1` outlives a 10-minute tool call.** The debug suite takes about 20
+  minutes; started with `run_in_background` and the default timeout, the wrapper was killed while
+  its queue job kept running. Give the call `timeout` 2400000 or read `jobq.ps1 log <id>`.
+- **A one-legal-move decision is rare.** `easy` bots on 40 hands never met one; `random` bots
+  (who claim often) do within a few hundred hands (`forced_position` in
+  `crates/app-api/tests/api.rs`).
+- **The app's levels, searches and grade lines live in `crates/app-api/engine-settings.json`**,
+  compiled in with `include_str!`; a test checks every `BOT_LEVELS` entry has settings.
+
 ## Task 44 (puzzles), 2026-12-06
 
 - **A running Python holds `python\mahjong\_core.pyd` open** ("Device or resource busy" on copy).

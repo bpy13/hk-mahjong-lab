@@ -107,6 +107,7 @@ impl Setting {
                     seed: 0,
                     time_limit: None,
                     z: 2.0,
+                    stop: None,
                 };
                 Ok(Agent::NetSearch(NetSearch::new(net, settings)?))
             }

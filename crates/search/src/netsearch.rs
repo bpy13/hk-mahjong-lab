@@ -8,7 +8,8 @@
 //!
 //! * **One settings struct**, [`SearchSettings`]: `candidates`, `samples`,
 //!   `rollout` (`fast` / `net`), `leaf_depth` (`None` plays to the end),
-//!   `belief` (the world sampler), `threads`, `seed`, `time_limit` and `z`.
+//!   `belief` (the world sampler), `threads`, `seed`, `time_limit`, `z` and
+//!   `stop` (a flag another thread sets to end the search early).
 //! * **Forced-in moves.** [`NetSearch::analyse`] takes moves that are always
 //!   scored, however low the network ranks them (the move a player made, when
 //!   grading it).
@@ -45,6 +46,7 @@ use mahjong_hk::{Action, State};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use rayon::prelude::*;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use web_time::Instant;
@@ -84,6 +86,9 @@ pub struct SearchSettings {
     /// Standard errors a move must beat the network's move by to be played
     /// instead of it ([`NetAnalysis::choose`]).
     pub z: f64,
+    /// Set from another thread to stop the search after the batch in hand; the
+    /// result then holds the samples played so far (the app's `cancel`).
+    pub stop: Option<Arc<AtomicBool>>,
 }
 
 impl Default for SearchSettings {
@@ -99,6 +104,7 @@ impl Default for SearchSettings {
             seed: 0,
             time_limit: None,
             z: 2.0,
+            stop: None,
         }
     }
 }
@@ -414,6 +420,11 @@ impl NetSearch {
                 .settings
                 .time_limit
                 .is_some_and(|limit| start.elapsed() >= limit)
+                || self
+                    .settings
+                    .stop
+                    .as_ref()
+                    .is_some_and(|f| f.load(Ordering::Relaxed))
             {
                 break;
             }

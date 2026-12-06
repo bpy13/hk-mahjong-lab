@@ -638,10 +638,16 @@ fn review_has_one_item_per_decision_of_the_seat() {
         assert!(GRADES.contains(&item["grade"].as_str().unwrap()), "{item}");
         assert!(item["loss"].as_f64().unwrap() >= 0.0);
         assert!(!item["reasons"].as_array().unwrap().is_empty());
+        assert!(item["loss_se"].as_f64().unwrap() >= 0.0);
         if item["numbers"].as_object().unwrap().is_empty() {
             assert_eq!(item["reasons"][0]["key"], "reason.forced");
             assert_eq!(item["grade"], "best");
+            assert_eq!(item["trivial"], "forced");
         } else {
+            assert!(
+                item["trivial"].is_null() || item["trivial"] == "flat",
+                "{item}"
+            );
             searched += 1;
             assert!(item["numbers"]["samples"].as_u64().unwrap() > 0);
             assert!(item["best"]["type"].is_string());
@@ -1079,5 +1085,184 @@ fn belief_timing() {
     println!(
         "with model:    {ms1} ms for {n1} samples = {:.2} ms/sample",
         ms1 as f64 / n1 as f64
+    );
+}
+
+// -- the network search: expert, hint, review, grade (plan Task 46) -------------------
+
+/// A policy network in git (`models/`), enough to drive the network search in tests.
+fn test_net_bytes() -> Vec<u8> {
+    let p =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/stage-imitation.mjnn");
+    std::fs::read(p).expect("models/stage-imitation.mjnn is in git")
+}
+
+/// The hour-72 policy with the distilled value head (Task 40e; not in git): the network
+/// the app ships for the expert, hint, review and grade.
+fn app_net_bytes() -> Option<Vec<u8>> {
+    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../runs/p13_distill/value-distilled.mjnn");
+    std::fs::read(p).ok()
+}
+
+/// A position where the player to act has exactly one legal move (random bots claim
+/// often, so a hand of four melds with a banned discard comes up within a few hundred).
+fn forced_position(api: &mut Api) -> String {
+    for seed in 0..2000 {
+        let id = new_game(api, seed);
+        for _ in 0..400 {
+            let legal = ok(&api.legal_actions(&id));
+            let actions = legal["actions"].as_array().unwrap();
+            if actions.is_empty() {
+                break;
+            }
+            if actions.len() == 1 {
+                return id;
+            }
+            let a = ok(&api.bot_action(&id, "random", 0));
+            ok(&api.apply(&id, &a.to_string()));
+        }
+        api.drop_game(&id);
+    }
+    panic!("no one-legal-move decision in 2,000 hands");
+}
+
+#[test]
+fn a_one_legal_move_decision_is_trivial_forced() {
+    let (_cpu, mut api) = shared();
+    let id = forced_position(&mut api);
+    let pos = ok(&api.snapshot(&id)).to_string();
+    let only = ok(&api.legal_actions(&id))["actions"][0].clone();
+    for with_net in [false, true] {
+        if with_net {
+            ok(&api.set_net(&test_net_bytes()));
+        }
+        let g = ok(&api.grade(&pos, &only.to_string(), 100));
+        assert_eq!(g["trivial"], "forced", "{g}");
+        assert_eq!(g["grade"], "best");
+        assert_eq!(g["loss_se"], 0.0);
+        assert_eq!(g["complete"], true);
+    }
+}
+
+#[test]
+fn the_network_search_runs_expert_hint_review_and_grade() {
+    let (_cpu, mut api) = shared();
+    let id = mid_hand(&mut api, 7, 16);
+    ok(&api.set_net(&test_net_bytes()));
+    let legal = ok(&api.legal_actions(&id));
+    let seat = legal["seat"].as_u64().unwrap() as usize;
+    let codes: Vec<Value> = legal["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["code"].clone())
+        .collect();
+
+    let e = ok(&api.bot_action(&id, "expert", 300));
+    assert!(codes.contains(&e["code"]), "expert move {e} is not legal");
+
+    let h = ok(&api.hint(&id, seat, 600));
+    assert_eq!(h["by"], "netsearch");
+    assert!(h["complete"].is_boolean());
+    let moves = h["moves"].as_array().unwrap();
+    assert!(!moves.is_empty() && moves.len() <= 3);
+    for m in moves {
+        assert!(
+            codes.contains(&m["action"]["code"]),
+            "hint move {m} is not legal"
+        );
+        assert!(m["score"].is_number());
+    }
+
+    // The hint's first move is the picker's; graded, it is `best`.
+    let pos = ok(&api.snapshot(&id)).to_string();
+    let pick = moves[0]["action"].clone();
+    let g = ok(&api.grade(&pos, &pick.to_string(), 600));
+    assert_eq!(g["by"], "netsearch");
+    assert_eq!(g["best"], pick);
+    assert_eq!(g["grade"], "best");
+    assert!(g["loss_se"].is_number());
+    assert!(g["trivial"].is_null() || g["trivial"] == "flat", "{g}");
+    assert!(g["numbers"]["played_score"].is_number());
+
+    let mut played = e.clone();
+    played.as_object_mut().unwrap().remove("budget_used_ms");
+    played.as_object_mut().unwrap().remove("api");
+    ok(&api.apply(&id, &played.to_string()));
+    let r = ok(&api.review(&id, seat, 2000));
+    assert_eq!(r["by"], "netsearch");
+    let items = r["items"].as_array().unwrap();
+    assert!(!items.is_empty());
+    for item in items {
+        assert!(GRADES.contains(&item["grade"].as_str().unwrap()), "{item}");
+        assert!(item["loss"].as_f64().unwrap() >= 0.0);
+        assert!(item.get("trivial").is_some() && item["loss_se"].is_number());
+    }
+}
+
+#[test]
+fn cancel_stops_a_review_and_returns_what_it_has() {
+    let (_cpu, mut api) = exclusive();
+    let id = new_game(&mut api, 10);
+    play_out(&mut api, &id, "easy");
+    ok(&api.set_net(&test_net_bytes()));
+    let (api, idr) = (&api, id.as_str());
+    let (r, waited) = std::thread::scope(|s| {
+        let review = s.spawn(move || {
+            let start = std::time::Instant::now();
+            (ok(&api.review(idr, 1, 0)), start.elapsed())
+        });
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        ok(&api.cancel());
+        review.join().unwrap()
+    });
+    assert_eq!(r["complete"], false, "{r}");
+    // An unbounded review of a whole hand takes far longer than this.
+    assert!(waited.as_secs_f64() < 20.0, "{waited:?}");
+    let items = r["items"].as_array().unwrap();
+    for item in items {
+        assert!(GRADES.contains(&item["grade"].as_str().unwrap()), "{item}");
+    }
+    // The next call starts afresh: cancel only stops the call in hand.
+    let again = ok(&api.review(idr, 1, 200));
+    assert!(!again["items"].as_array().unwrap().is_empty());
+}
+
+/// Times the network expert, hint and review on the app's network, one thread, at
+/// budget 0 (full samples): `cargo test -p mahjong-app-api --release -- --ignored
+/// --nocapture network_search_timing`. Needs `runs/p13_distill/value-distilled.mjnn`.
+#[test]
+#[ignore]
+fn network_search_timing() {
+    let bytes = app_net_bytes().expect("runs/p13_distill/value-distilled.mjnn");
+    let (_cpu, mut api) = exclusive();
+    ok(&api.set_net(&bytes));
+    if let Ok(b) = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/belief-order.mjnn"),
+    ) {
+        ok(&api.set_belief(&b));
+    }
+    let ids: Vec<String> = (0..20).map(|s| mid_hand(&mut api, 200 + s, 20)).collect();
+    let (mut expert, mut hint) = (Vec::new(), Vec::new());
+    for id in &ids {
+        let seat = ok(&api.legal_actions(id))["seat"].as_u64().unwrap() as usize;
+        expert.push(
+            ok(&api.bot_action(id, "expert", 0))["budget_used_ms"]
+                .as_u64()
+                .unwrap(),
+        );
+        hint.push(
+            ok(&api.hint(id, seat, 0))["budget_used_ms"]
+                .as_u64()
+                .unwrap(),
+        );
+    }
+    expert.sort();
+    hint.sort();
+    println!("expert ms: median {} max {}", expert[10], expert[19]);
+    println!(
+        "hint (picker + steady) ms: median {} max {}",
+        hint[10], hint[19]
     );
 }

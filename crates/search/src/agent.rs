@@ -429,6 +429,7 @@ impl Agent {
                     seed: config.seed,
                     time_limit: config.time_limit,
                     z: config.z,
+                    stop: None,
                 };
                 Ok(Agent::NetSearch(NetSearch::new(net.0, settings)?))
             }
