@@ -403,3 +403,30 @@ tighter range would only separate a difference under 1.5 points a hand.
 
 Time: the steady search is slower a decision here (457 ms against 248 ms, one searcher, native).
 No grade line, rating or app setting changed.
+
+## 4. Spot puzzles from the mistakes and the re-solved old pool (Task 44, 2026-12-06)
+
+Source: `runs/p13_puzzles/counts.json` (`python experiments/mistake_puzzles.py build`); the file is
+`drills/mahjong-puzzles-v2.json`. Grade lines 0.5 / 1 / 3.5 / 5.5 points (the proposal of Task 43b,
+not yet confirmed by Brian). Solves: job 905 (about 10 CPU-hours).
+
+| Part | Count |
+|---|---|
+| Bot-mistake candidates (from the 150-hand bands of Task 42) | 474 |
+| ... that the deeper solve (2 new seeds, 4 x samples) agrees with | 360 |
+| Old pool puzzles re-solved under today's rules | 2,063 |
+| ... kept 855, re-answered 28, dropped 1,180 (1,177 "best not clear", 3 "does not restore") | 883 kept |
+| Duplicates by position key | 0 |
+| **Puzzles in the file** | **1,243** (bot_mistake 360, pool 883), 7.4 MB |
+
+Puzzle rating range -761 to 1,700 (slope 0.00127 per rating point).
+
+**Shortfalls against the bar (stated, not hidden):**
+- Total 1,243 against 2,000 wanted. The old pool lost 57 % of its puzzles, mostly because the best
+  move is no longer clear under today's lines.
+- Every band is under 150: see `counts.json` `bands` (easy 47, net-t5.92 66, net-t4.47 66,
+  net-t3.07 47, medium 11, hard 27, expert-old-belief 10, others 10-30). The 150-hand bands give only 21-87
+  candidates a band.
+- Themes under 30: `mj_defence` 27, `mj_reach_faan` 11, `mj_efficient_discards` 15. The rest are
+  `mj_claim_or_not` 777, `mj_wait_shape` 159, `mj_mixed` 131, `mj_honours` 123.
+- Closing the gap needs more labelled hands per band (Task 42 ran 150 a band), about 100+ CPU-hours.
