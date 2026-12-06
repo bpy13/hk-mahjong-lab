@@ -557,3 +557,24 @@ The second 24 hours bought a clear gain: hour 48 beats hour 24 by +0.35 ± 0.26 
 hour-52 to hour-72 copies all beat hour 24. The third 24 hours bought no gain that these tests can
 see. Nothing is a default and no network went into the app. Which network the app keeps is
 Brian's question in `docs/inbox.md`.
+
+## Hours 96 to 120 of `luckless48` (Task 36e, finished 2026-12-06 13:01)
+
+Training jobs 825/827/829/831/833/835 ran hour 96 to 120.01 (iteration 5,629); copy checks 826 to
+836 ended. Same columns and deals as the table above (the figure is the copy's own score a hand;
+each head to head is half of "A - B", with its range halved too). Outputs: `runs\luckless48\hourly-match`
+and `h2h`.
+
+| hour | vs three `stage` | win | deal-in | vs previous (4 h before) | vs hour 72 | vs hour 24 |
+|---|---|---|---|---|---|---|
+| 96 | +1.69 ± 0.39 | 25.0 % | 15.9 % | +0.12 ± 0.25 | +0.02 ± 0.26 | +0.56 ± 0.27 |
+| 100 | +2.18 ± 0.39 | 24.8 % | 15.1 % | +0.01 ± 0.26 | +0.17 ± 0.27 | +0.67 ± 0.27 |
+| 104 | +1.87 ± 0.38 | 24.8 % | 15.1 % | +0.02 ± 0.26 | +0.06 ± 0.27 | +0.71 ± 0.27 |
+| 108 | +1.92 ± 0.38 | 24.7 % | 15.2 % | +0.28 ± 0.26 | +0.15 ± 0.27 | +0.66 ± 0.27 |
+| 112 | +2.08 ± 0.39 | 24.9 % | 15.3 % | +0.03 ± 0.25 | +0.24 ± 0.27 | +0.78 ± 0.27 |
+| 116 | +1.83 ± 0.39 | 24.7 % | 15.3 % | −0.14 ± 0.25 | +0.07 ± 0.26 | +0.68 ± 0.27 |
+| 120 | +2.12 ± 0.38 | 24.8 % | 15.2 % | −0.07 ± 0.26 | +0.31 ± 0.27 | +0.56 ± 0.28 |
+
+**Verdict: no hour beats hour 72 by a safe margin.** Only hour 120 has a head-to-head lower bound
+above zero (+0.31 ± 0.27, one of seven rows), and its score against three `stage` (+2.12 ± 0.38
+against +1.90 ± 0.39) and against hour 116 (−0.07) do not back it up. The app keeps hour 72.
