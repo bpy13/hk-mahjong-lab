@@ -5,6 +5,15 @@ Example, Why it matters, Options with the Default marked. The orchestrator turns
 
 ## Open
 
+- **The benchmark is in: steady and best bot play level (steady +0.15 points a hand, range -1.39 to +1.68). Swap the picker to steady?**
+  - What it is: Task 42c (job 863), 1,600 hands head to head. Against the plain network the best bot gains +1.34 a hand (range +0.59 to +2.16), steady +0.77 (-0.10 to +1.69). The ranges overlap, so steady is not shown worse; nor is it shown equal within 1 point (the range is 1.5 wide).
+  - Why it matters: your rule (6 Dec): "decision use best bot (unless ongoing benchmark ends up returning different result - that steady bot performance is not worse than best bot)". A swap means one search does both the pick and the EV (no "best move is not the top EV" cases, less phone time), and the grade lines become option (e) 0.5 / 2 / 6 / 9 of the grade-lines question.
+  - Options: (a) swap: steady picks and prices; (b) keep the best bot as picker (the only one clearly ahead of the plain network); (c) play more hands first to narrow the range.
+  - Default: none; your rule reads as (a).
+  - Asked by the orchestrator, 2026-12-06, from Task 42c's result (`docs/study-results/mistakes.md` section 3).
+  - Card sent 2026-12-06 (orchestrator chat).
+
+
 - **Should the mahjong app's five levels be random, easy (rating 315), medium (1,063), hard (2,264) and expert (3,019)? OK?**
   - What it is: Task 41 rated the expert (the search setting `k2-n64-fast-full`, 0.33 s a move on a phone) and fitted bots at set strengths so the app's five levels sit about equally far apart on the luck-removed rating scale (411-wall sessions, luck weight 2.2, random at -750 and shown as 0). Easy, medium and hard are the hour-72 network played with a move temperature (6.91, 4.94, 3.41), not the old rule-based bots, because those bots rate too close together (medium 2,442 and hard 2,426 are level). `docs/study-results/elo-ladder.md` section 7.
   - Example: a player at 1,100 plays `medium` about evenly; the gaps between levels are 1,065, 750, 1,200 and 755 points (equal steps would be 942), and every level is within 190 points of its equal-step spot. Each level has a 95 % range of 250-300 points, and no two neighbours overlap.
