@@ -89,6 +89,8 @@ TILE_NAMES = [f"{n}{s}" for s in "mps" for n in range(1, 10)] + [
     "S4",
 ]
 GRADES = ("best", "good", "inaccuracy", "mistake", "blunder")
+#: Reasons whose ``points`` is a search's EV gap (``reason.wins`` states the hand's value instead).
+POINTS_KEYS = ("reason.score_margin", "reason.score_loss", "reason.close_call")
 #: The strongest rung of the top scale (``elo_ladder.KNEE``).
 KNEE = "expert-knee"
 
@@ -725,12 +727,35 @@ def validate_drill(d: dict[str, Any]) -> list[str]:
         err.append("no best answer")
     elif not best.get("reasons"):
         err.append("best answer has no reason")
+    return err + _points_errors(d, best)
+
+
+def _points_errors(d: dict[str, Any], best: dict[str, Any] | None) -> list[str]:
+    """Task 44d: each answer's ``ev`` and every points figure in its reasons must be the steady
+    search's (``options``): a loss is best EV minus its EV, the best's margin is its lead over
+    the next option, and each answer carries one such figure."""
+    opts = {o["code"]: o["ev"] for o in d.get("options", [])}
+    if best is None or best["action"].get("code") not in opts:
+        return ["best answer has no option EV"]
+    top = opts[best["action"]["code"]]
+    others = [ev for c, ev in opts.items() if c != best["action"]["code"]]
+    err = []
+    for i, ans in enumerate(d["answers"]):
+        ev = opts.get(ans["action"].get("code"))
+        if ev is None or ans.get("ev") != ev:
+            err.append(f"answers[{i}]: ev differs from options")
+            continue
+        want = top - max(others) if ans is best else max(0.0, top - ev)
+        figs = [x["args"]["points"] for x in ans["reasons"] if x["key"] in POINTS_KEYS]
+        if len(figs) != 1 or abs(figs[0] - want) > 0.006:
+            err.append(f"answers[{i}]: points {figs} differ from options ({want:.2f})")
     return err
 
 
 def drill_of(r: dict[str, Any], rating: float, lines: dict[str, float]) -> dict[str, Any]:
     """One graded row as a drill (``validate_drill`` shape plus ``band``, ``elo``, ``origin``,
     ``bot_move``, every option's EV and the rungs' good-or-better probabilities)."""
+    import mine_mistakes as M
     from mahjong.teach import themes
 
     ev = {m["action"]: m for m in r["moves"]}
@@ -739,16 +764,23 @@ def drill_of(r: dict[str, Any], rating: float, lines: dict[str, float]) -> dict[
     answers = []
     for m in r["moves"]:
         loss = max(0.0, pick["ev"] - m["ev"])
-        reasons = list(m["reasons"])
+        # the app hint's points sentence comes from its own quicker search: drop it and say the
+        # steady search's numbers instead (Task 44d), so every figure matches ``options``
+        reasons = [x for x in m["reasons"] if x["key"] not in POINTS_KEYS]
         if m["action"] == r["best"]:
-            reasons.append(
-                {
-                    "key": "reason.score_margin",
-                    "args": {"points": round(second["loss"], 2), "se": round(second["loss_se"], 2)},
-                }
-            )
+            key, points, se = "reason.score_margin", second["loss"], second["loss_se"]
+        else:
+            _, se, _ = M.stable_loss(r["moves"], r["best"], m["action"])
+            points = loss
+            key = "reason.close_call" if loss <= 1.96 * se else "reason.score_loss"
+        reasons.append({"key": key, "args": {"points": round(points, 2), "se": round(se, 2)}})
         answers.append(
-            {"action": m["app_action"], "grade": grade_word(loss, lines), "reasons": reasons}
+            {
+                "action": m["app_action"],
+                "grade": grade_word(loss, lines),
+                "ev": m["ev"],
+                "reasons": reasons,
+            }
         )
     # the pick first, then by the stable EV
     order = {

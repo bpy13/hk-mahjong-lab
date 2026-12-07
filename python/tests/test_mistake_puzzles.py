@@ -201,17 +201,75 @@ def test_validate_drill_checks_the_answers():
         "seat": 2,
         "source": "solver",
         "position": {"game": "mahjong", "history": [], "wall": []},
+        "options": [{"code": 2, "ev": 5.0, "se": 0.1}, {"code": 133, "ev": 1.0, "se": 0.1}],
         "answers": [
             {
-                "action": {"type": "action.discard", "tile": "3m"},
+                "action": {"type": "action.discard", "tile": "3m", "code": 2},
                 "grade": "best",
-                "reasons": [{"key": "reason.score_margin", "args": {}}],
+                "ev": 5.0,
+                "reasons": [{"key": "reason.score_margin", "args": {"points": 4.0, "se": 0.1}}],
             },
-            {"action": {"type": "action.pass"}, "grade": "mistake", "reasons": []},
+            {
+                "action": {"type": "action.pass", "code": 133},
+                "grade": "mistake",
+                "ev": 1.0,
+                "reasons": [{"key": "reason.score_loss", "args": {"points": 4.0, "se": 0.1}}],
+            },
         ],
     }
     assert MP.validate_drill(good) == []
     bad = json.loads(json.dumps(good))
     bad["answers"][0]["reasons"] = []
-    bad["answers"][1]["action"] = {"type": "action.discard", "tile": "F1"}
-    assert len(MP.validate_drill(bad)) == 2
+    bad["answers"][1]["action"] = {"type": "action.discard", "tile": "F1", "code": 133}
+    assert len(MP.validate_drill(bad)) == 3  # no reason, its missing figure, and the bad tile
+    # Task 44d: a points figure that is not the steady search's fails
+    hint = json.loads(json.dumps(good))
+    hint["answers"][1]["reasons"][0]["args"]["points"] = 58.67
+    assert MP.validate_drill(hint) == ["answers[1]: points [58.67] differ from options (4.00)"]
+
+
+def test_drill_reasons_carry_the_steady_numbers():
+    """Task 44d: the app hint's points sentence is replaced by the steady search's numbers, and
+    each answer carries its steady EV."""
+    import mistake_puzzles as MP
+
+    def m(a, ev, loss_se, *reasons):
+        act = {"type": "action.discard", "tile": ["1m", "2m", "3m"][a], "code": a}
+        return {
+            "action": a,
+            "ev": ev,
+            "se": 0.1,
+            "loss_se": loss_se,
+            "app_action": act,
+            "reasons": [{"key": k, "args": x} for k, x in reasons],
+        }
+
+    shanten = ("reason.best_shanten", {"shanten": 1})
+    moves = [
+        m(0, 5.0, 0.0, shanten, ("reason.score_margin", {"points": 58.67, "se": 29.02})),
+        m(1, 2.85, 0.5, ("reason.score_loss", {"points": 58.67, "se": 29.02})),
+        m(2, 4.5, 1.0, ("reason.score_loss", {"points": 9.0, "se": 1.0})),
+    ]
+    r = {
+        "id": "p",
+        "theme": next(iter(themes.PROMPTS)),
+        "position": {"game": "mahjong", "history": [], "wall": []},
+        "seat": 0,
+        "band": None,
+        "origin": "pool",
+        "best": 0,
+        "moves": moves,
+        "second": {"loss": 0.5, "loss_se": 1.0},
+        "good_probs": {},
+    }
+    d = MP.drill_of(r, 1000.0, MP.lines_of())
+    assert [a["ev"] for a in d["answers"]] == [5.0, 4.5, 2.85]
+    assert [a["reasons"] for a in d["answers"]] == [
+        [
+            {"key": "reason.best_shanten", "args": {"shanten": 1}},
+            {"key": "reason.score_margin", "args": {"points": 0.5, "se": 1.0}},
+        ],
+        [{"key": "reason.close_call", "args": {"points": 0.5, "se": 1.0}}],
+        [{"key": "reason.score_loss", "args": {"points": 2.15, "se": 0.5}}],
+    ]
+    assert MP.validate_drill(d) == []
