@@ -472,3 +472,55 @@ rebuilds the file under the app's new search and re-runs this check (orchestrato
 
 Themes under 30 after the drop: `mj_defence` 27, `mj_reach_faan` 11, `mj_efficient_discards` 15
 (`mj_claim_or_not` now 629).
+
+### 4.2 Rebuilt under the steady search (Task 44c, 2026-12-07)
+
+The counts below replace 4.1's. The steady search (`k3-n64-fast-d4`, distilled value head) names
+every answer and prices every option; each option in the file carries its EV and standard error
+(`options`). Grade lines 0.5 / 2 / 6 / 9 points (Brian, "option (e) then"). Rating rule as in 4.1.
+Solves: queue job 1049 (`hk-44c-steady-puzzles`, 38 minutes on 8 threads). Source:
+`runs/p13_puzzles_steady/counts.json`.
+
+| Part | Count |
+|---|---|
+| Bot-mistake candidates (bot loss and lead of 2+ points) | 1,173 |
+| ... that the deep check (steady search, 4 x samples, 2 new seeds) agrees with | 938 |
+| ... shipped (bot loss and lead of 6+ points) | 201 |
+| ... 2-to-6-point mistakes, solved but kept in the side file | 355 |
+| Old pool puzzles re-solved | 2,063 |
+| ... kept 718, re-answered 51, dropped 1,294 (1,291 "best not clear", 3 "does not restore") | 769 kept |
+| Dropped: every legal move good (no wrong answer) | 0 |
+| Dropped: `expert-knee` answers well less often than a random mover | 396 (382 bot mistakes, 14 pool) |
+| Duplicates by position key | 0 |
+| **Puzzles in the file** | **956** (pool 755, bot_mistake 201), 6.0 MB; 493 with two legal moves |
+
+Ratings run from -396 to 3,019. No puzzle sits on the floor.
+
+| Rating band (points) | Puzzles |
+|---|---|
+| -750 to -251 | 182 |
+| -250 to 249 | 488 |
+| 250 to 749 | 96 |
+| 750 to 1,249 | 3 |
+| 1,250 to 1,749 | 40 |
+| 1,750 to 2,249 | 3 |
+| 2,250 to 2,749 | 112 |
+| 2,750 to 3,019 | 32 (19 on the ceiling) |
+
+**The ceiling check.** 19 of 956 (2.0 %) sit on the ceiling, against under 10 %: the bar is met. The
+check from 4.1 (the strongest rung picks a good move less often than random) now drops 396 puzzles
+before rating, so none in the file fails it. On the 19 ceiling puzzles, `expert-knee` picks a good
+move as often as random or more (for example 0.38 against 0.14).
+
+**Where the drops come from.** 382 of the 938 agreed bot mistakes fail the check: the steady search's
+answer differs from what every strong rung plays. Those positions test the search against the
+network, not a player against a clear answer, so they stay out.
+
+**Shortfalls against the bar (stated, not hidden):**
+- Total 956 against 2,000 wanted.
+- Every band is under 150 (easy 13, net-t5.92 46, net-t4.47 56, net-t3.07 30, the rest 3-12).
+- Themes under 30: `mj_defence` 24, `mj_reach_faan` 11, `mj_efficient_discards` 4 (`mj_claim_or_not`
+  542, `mj_wait_shape` 172, `mj_mixed` 117, `mj_honours` 86).
+
+**Seeing graded puzzles.** This lab has no page for them. hk-games' mahjong drill screen shows them
+after `hkgames import-puzzles mahjong <file>` (hk-games' own step).

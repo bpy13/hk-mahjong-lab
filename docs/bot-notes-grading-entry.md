@@ -100,9 +100,9 @@
   2026-12-06). For `shared/puzzle-lines.json`: the same four lines. Trivial decisions (above) get
   no word and count in no score (Brian, 2026-12-06). Accuracy over a hand = the mean of
   `100 × exp(−loss / 8.66)` over its graded moves (8.66 = 6 / ln 2: a loss on the inaccuracy line
-  scores 50); the app computes it. The trivial rule is unchanged. Puzzles under these lines: plan
-  Task 44c rebuilds `drills/mahjong-puzzles-v2.json`; until then that file still names the
-  stronger search's move with the 3.5-point lines.
+  scores 50); the app computes it. The trivial rule is unchanged. Puzzles under these lines:
+  `drills/mahjong-puzzles-v2.json` (Task 44c, 2026-12-07): 956 puzzles, the steady search's
+  answer and every option's EV and standard error (`mistakes.md` 4.2).
 - **Speed (Node WebAssembly, one thread, budget 0; measured beside other jobs, queue job 921):**
   `expert` median 401 ms, 95th percentile 727 ms over 300 positions (Task 39 measured the same
   search pinned at 253 / 432 ms). At 3 x Node that is about 0.8-1.2 s a phone move at the median
