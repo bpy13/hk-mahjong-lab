@@ -1,11 +1,17 @@
 {
-  "_about": "The app engine's levels, searches, grade lines and trivial rule (plan 2026-11-16 Tasks 46, 46b, 46d, 46e and 46f). Compiled into the engine (solver.rs reads it with include_str!). Levels: Brian, 2026-12-06, option (a): random 0, easy 315, medium 1,063, hard 2,264, expert 3,019 on the luck-removed rating scale (docs/study-results/elo-ladder.md section 7); easy, medium and hard are the set_net network at a move temperature, and their old rule-based bot without a network. Searches (Task 46f): `expert` = k2-n64-fast-full plays the expert level only (Brian, 2026-12-06, Task 46e); `steady` = k3-n64-fast-d4 (distilled value head) names the best move of hint, review and grade and gives every expected-points number the app shows (Brian, 2026-12-07: 'any EV related task must use steady'). Grade lines: Brian, 2026-12-06, option (e): 0.5 / 2 / 6 / 9 points lost against the steady search's own best (docs/study-results/grading-template.md section 5.3); accuracy 100 * exp(-loss / 8.66), so a loss on the inaccuracy line scores 50.",
+  "_about": "The app engine's levels, searches, grade lines and trivial rule (plan 2026-11-16 Tasks 46, 46b, 46d, 46e and 46f). Compiled into the engine (solver.rs reads it with include_str!). Levels: Brian, 2026-12-06, option (a): random 0, easy 315, medium 1,063, hard 2,264, expert 3,019 on the luck-removed rating scale (docs/study-results/elo-ladder.md section 7); easy, medium and hard are the set_net network at a move temperature, and their old rule-based bot without a network. Task 48 (Brian, 2026-12-08: one level between easy and medium, three between medium and hard, two between hard and expert) adds easy-2, medium-2, medium-3, medium-4, hard-2 and hard-3, each the network at a temperature with the nearest old level's rule-based bot without a network; ratings in docs/study-results/elo-ladder.md section 8. Searches (Task 46f): `expert` = k2-n64-fast-full plays the expert level only (Brian, 2026-12-06, Task 46e); `steady` = k3-n64-fast-d4 (distilled value head) names the best move of hint, review and grade and gives every expected-points number the app shows (Brian, 2026-12-07: 'any EV related task must use steady'). Grade lines: Brian, 2026-12-06, option (e): 0.5 / 2 / 6 / 9 points lost against the steady search's own best (docs/study-results/grading-template.md section 5.3); accuracy 100 * exp(-loss / 8.66), so a loss on the inaccuracy line scores 50.",
   "levels": {
     "random": { "kind": "random" },
     "easy": { "kind": "net", "temperature": 6.91, "without_net": "efficiency" },
     "medium": { "kind": "net", "temperature": 4.94, "without_net": "defensive" },
     "hard": { "kind": "net", "temperature": 3.41, "without_net": "value" },
-    "expert": { "kind": "search", "search": "expert" }
+    "expert": { "kind": "search", "search": "expert" },
+    "easy-2": { "kind": "net", "temperature": 5.66, "without_net": "efficiency" },
+    "medium-2": { "kind": "net", "temperature": 4.34, "without_net": "defensive" },
+    "medium-3": { "kind": "net", "temperature": 3.53, "without_net": "defensive" },
+    "medium-4": { "kind": "net", "temperature": 3.45, "without_net": "defensive" },
+    "hard-2": { "kind": "net", "temperature": 2.16, "without_net": "value" },
+    "hard-3": { "kind": "net", "temperature": 1.56, "without_net": "value" }
   },
   "searches": {
     "expert": { "candidates": 2, "samples": 64, "rollout": "fast", "leaf_depth": null, "z": 2.0 },

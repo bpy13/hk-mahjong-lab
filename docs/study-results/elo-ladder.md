@@ -364,3 +364,45 @@ driver `experiments/elo_ladder.py top [--refit]`.
 Hand-over for hk-games (`shared/ratings.json`, `bots.mahjong`), five levels (rating shown to players):
 `random` 0 (-750), `easy` `net-t6.91` 315, `medium` `net-t4.94` 1,063, `hard` `net-t3.41` 2,264,
 `expert` `k2-n64-fast-full` 3,019; network `runs/luckless48/final.mjnn`; session length 411.
+
+## 8. Ten levels across the ladder (Task 48)
+
+Plan 2026-11-16 Task 48. Brian, 2026-12-08: one level between `easy` and `medium`, three between
+`medium` and `hard`, two between `hard` and `expert`, so a level sits about every 250 to 300
+points. Cpu job 1221 (`hk-48-ten`, 8 workers, 2026-12-08 19:29 to 23:08) ran
+`elo_ladder.py ten` from commit f74b39e: two probe rounds of 50 walls against the three nearest
+rungs, then 250 walls on each pair of neighbouring levels. It played 28,800 hands on the same
+scale as section 7 (411-wall sessions, luck weight 2.2, random pinned at -750). Measured cost:
+3 h 39 min at 8 workers, about 29 thread-hours.
+
+| level | rung | temperature | rating | 95 % range | target | hands |
+|---|---|---:|---:|---|---:|---:|
+| easy | `net-t6.91` | 6.91 | 194 | [-21, 440] | | 1,800 |
+| easy-2 | `net-t5.66` | 5.66 | 678 | [443, 895] | 640 | 2,600 |
+| medium | `net-t4.94` | 4.94 | 1,086 | [911, 1,275] | | 3,000 |
+| medium-2 | `net-t4.34` | 4.34 | 1,416 | [1,219, 1,669] | 1,345 | 3,000 |
+| medium-3 | `net-t3.53` | 3.53 | 1,751 | [1,454, 2,073] | 1,605 | probe rounds only |
+| medium-4 | `net-t3.45` | 3.45 | 1,908 | [1,658, 2,203] | 1,865 | 2,400 |
+| hard | `net-t3.41` | 3.41 | 2,125 | [1,930, 2,388] | | 3,000 |
+| hard-2 | `net-t2.16` | 2.16 | 2,787 | [2,539, 3,090] | 2,431 | 2,800 |
+| hard-3 | `net-t1.56` | 1.56 | 2,937 | [2,761, 3,205] | 2,738 | 2,400 |
+| expert | `expert-knee` | search | 3,044 | [2,896, 3,262] | | 4,600 |
+
+What it says:
+
+* The driver filled `medium-3` with `net-t3.44`, which rated 1,636 in section 7. Here it rated
+  1,902, level with `medium-4` (1,908). The orchestrator chose (2026-12-08, option b) to use
+  `net-t3.53` instead: 1,751, already measured, no new matches, but a wide range (about ±310).
+* Temperature stays a steep, noisy knob between 3.41 and 3.53: five rungs there rate 1,751 to
+  2,125, with ranges of 400-700 points.
+* The four old levels moved with the extra games: `easy` 315 → 194, `medium` 1,063 → 1,086,
+  `hard` 2,264 → 2,125, `expert` 3,019 → 3,044. Each stays inside its section 7 range.
+* Neighbours whose 95 % ranges still overlap: medium/medium-2, medium-2/medium-3,
+  medium-3/medium-4, medium-4/hard, hard-2/hard-3, hard-3/expert. Only easy/easy-2,
+  easy-2/medium and hard/hard-2 separate cleanly.
+* The gap from `hard` (2,125) to `hard-2` (2,787) is about 660 points, the widest step.
+  `net-t2.48` (2,339, range ±400) is the candidate if a level is wanted there.
+
+Files: `runs/p13_ladder/ten_result.json`, `ten.md`, `ten.json`, `ladder.json` (local, except
+`ladder.json`). App levels: `crates/app-api/engine-settings.json` and `BOT_LEVELS`; the six new
+names come after `selfplay`, so the old levels keep their places and their moves.

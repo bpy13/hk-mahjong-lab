@@ -92,8 +92,9 @@ fn meta_lists_variants_levels_and_keys() {
     assert_eq!(m["game"], "mahjong");
     assert_eq!(m["seats"], json!([4, 4]));
     assert_eq!(m["bot_levels"][0], "random");
-    assert_eq!(m["bot_levels"].as_array().unwrap().len(), 6);
+    assert_eq!(m["bot_levels"].as_array().unwrap().len(), 12);
     assert_eq!(m["bot_levels"][5], "selfplay");
+    assert_eq!(m["bot_levels"][11], "hard-3");
     assert_eq!(m["variants"]["payout"][0], "half_spicy");
     assert_eq!(m["variants"]["flowers"], json!(["on", "off"]));
     assert_eq!(m["has_hint"], true);
@@ -211,7 +212,7 @@ fn four_easy_bots_finish_a_hand() {
 fn rule_based_bots_and_expert_answer_timing_ok() {
     let (_cpu, mut api) = exclusive();
     let id = new_game(&mut api, 3);
-    for level in ["easy", "medium", "hard"] {
+    for level in ["easy", "easy-2", "medium", "medium-4", "hard", "hard-3"] {
         let a = ok(&api.bot_action(&id, level, 100));
         assert!(a["type"].as_str().unwrap().starts_with("action."));
         assert!(
@@ -1024,11 +1025,14 @@ fn the_selfplay_level_plays_a_hand_with_the_network_set() {
 #[test]
 fn easy_medium_and_hard_play_the_network_at_their_temperatures() {
     // Brian, 2026-12-06, option (a): the network at temperatures 6.91, 4.94 and 3.41
-    // with `set_net`; without it, the old rule-based bots (the other tests).
+    // with `set_net`; without it, the old rule-based bots (the other tests). Task 48's six
+    // levels between them play the same way.
     let (_cpu, mut api) = shared();
     ok(&api.set_net(&test_net_bytes()));
     let id = new_game(&mut api, 5);
-    for level in ["easy", "medium", "hard"] {
+    for level in [
+        "easy", "easy-2", "medium", "medium-2", "medium-3", "medium-4", "hard", "hard-2", "hard-3",
+    ] {
         // Sampled, yet the same position gives the same move (replay, hk-games D28).
         let a = ok(&api.bot_action(&id, level, 0));
         let b = ok(&api.bot_action(&id, level, 0));

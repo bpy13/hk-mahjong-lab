@@ -2089,5 +2089,360 @@
     "phone_ms_move": "326 (546 at the 95th percentile, Task 39)"
    }
   ]
+ },
+ "ten": {
+  "task": 48,
+  "session_walls": 411,
+  "luck_weight": 2.2,
+  "hands": 28800,
+  "levels": [
+   {
+    "app_level": "easy",
+    "rung": "net-t6.91",
+    "setting": "net:path=runs/luckless48/final.mjnn,temperature=6.91",
+    "temperature": 6.91,
+    "target": null,
+    "rating": 194,
+    "range95": [
+     -21,
+     440
+    ],
+    "hands": 1800
+   },
+   {
+    "app_level": "easy-2",
+    "rung": "net-t5.66",
+    "setting": "net:path=runs/luckless48/final.mjnn,temperature=5.66",
+    "temperature": 5.66,
+    "target": 640,
+    "rating": 678,
+    "range95": [
+     443,
+     895
+    ],
+    "hands": 2600
+   },
+   {
+    "app_level": "medium",
+    "rung": "net-t4.94",
+    "setting": "net:path=runs/luckless48/final.mjnn,temperature=4.94",
+    "temperature": 4.94,
+    "target": null,
+    "rating": 1086,
+    "range95": [
+     911,
+     1275
+    ],
+    "hands": 3000
+   },
+   {
+    "app_level": "medium-2",
+    "rung": "net-t4.34",
+    "setting": "net:path=runs/luckless48/final.mjnn,temperature=4.34",
+    "temperature": 4.34,
+    "target": 1345,
+    "rating": 1416,
+    "range95": [
+     1219,
+     1669
+    ],
+    "hands": 3000
+   },
+   {
+    "app_level": "medium-3",
+    "rung": "net-t3.44",
+    "setting": "net:path=runs/luckless48/final.mjnn,temperature=3.44",
+    "temperature": 3.44,
+    "target": 1605,
+    "rating": 1902,
+    "range95": [
+     1633,
+     2165
+    ],
+    "hands": 3000
+   },
+   {
+    "app_level": "medium-4",
+    "rung": "net-t3.45",
+    "setting": "net:path=runs/luckless48/final.mjnn,temperature=3.45",
+    "temperature": 3.45,
+    "target": 1865,
+    "rating": 1908,
+    "range95": [
+     1658,
+     2203
+    ],
+    "hands": 2400
+   },
+   {
+    "app_level": "hard",
+    "rung": "net-t3.41",
+    "setting": "net:path=runs/luckless48/final.mjnn,temperature=3.41",
+    "temperature": 3.41,
+    "target": null,
+    "rating": 2125,
+    "range95": [
+     1930,
+     2388
+    ],
+    "hands": 3000
+   },
+   {
+    "app_level": "hard-2",
+    "rung": "net-t2.16",
+    "setting": "net:path=runs/luckless48/final.mjnn,temperature=2.16",
+    "temperature": 2.16,
+    "target": 2431,
+    "rating": 2787,
+    "range95": [
+     2539,
+     3090
+    ],
+    "hands": 2800
+   },
+   {
+    "app_level": "hard-3",
+    "rung": "net-t1.56",
+    "setting": "net:path=runs/luckless48/final.mjnn,temperature=1.56",
+    "temperature": 1.56,
+    "target": 2738,
+    "rating": 2937,
+    "range95": [
+     2761,
+     3205
+    ],
+    "hands": 2400
+   },
+   {
+    "app_level": "expert",
+    "rung": "expert-knee",
+    "setting": "netsearch:path=runs/luckless48/final.mjnn,candidates=2,samples=64,rollout=fast,belief=models/belief-order.mjnn,weights=1,threads=1",
+    "temperature": null,
+    "target": null,
+    "rating": 3044,
+    "range95": [
+     2896,
+     3262
+    ],
+    "hands": 4600
+   }
+  ],
+  "overlapping_neighbours": [
+   [
+    "medium",
+    "medium-2"
+   ],
+   [
+    "medium-2",
+    "medium-3"
+   ],
+   [
+    "medium-3",
+    "medium-4"
+   ],
+   [
+    "medium-4",
+    "hard"
+   ],
+   [
+    "hard-2",
+    "hard-3"
+   ],
+   [
+    "hard-3",
+    "expert"
+   ]
+  ],
+  "ratings": {
+   "easy": {
+    "rating": -44,
+    "range95": [
+     -241,
+     128
+    ]
+   },
+   "expert": {
+    "rating": 3037,
+    "range95": [
+     2823,
+     3315
+    ]
+   },
+   "expert-knee": {
+    "rating": 3044,
+    "range95": [
+     2896,
+     3262
+    ]
+   },
+   "expert-old": {
+    "rating": 2746,
+    "range95": [
+     2517,
+     2993
+    ]
+   },
+   "hard": {
+    "rating": 2481,
+    "range95": [
+     2291,
+     2708
+    ]
+   },
+   "medium": {
+    "rating": 2452,
+    "range95": [
+     2281,
+     2701
+    ]
+   },
+   "net": {
+    "rating": 2998,
+    "range95": [
+     2794,
+     3218
+    ]
+   },
+   "net-h24": {
+    "rating": 2772,
+    "range95": [
+     2541,
+     3054
+    ]
+   },
+   "net-t1.37": {
+    "rating": 3030,
+    "range95": [
+     2710,
+     3446
+    ]
+   },
+   "net-t1.56": {
+    "rating": 2937,
+    "range95": [
+     2761,
+     3205
+    ]
+   },
+   "net-t2.16": {
+    "rating": 2787,
+    "range95": [
+     2539,
+     3090
+    ]
+   },
+   "net-t2.48": {
+    "rating": 2339,
+    "range95": [
+     1955,
+     2762
+    ]
+   },
+   "net-t3.41": {
+    "rating": 2125,
+    "range95": [
+     1930,
+     2388
+    ]
+   },
+   "net-t3.44": {
+    "rating": 1902,
+    "range95": [
+     1633,
+     2165
+    ]
+   },
+   "net-t3.45": {
+    "rating": 1908,
+    "range95": [
+     1658,
+     2203
+    ]
+   },
+   "net-t3.48": {
+    "rating": 1777,
+    "range95": [
+     1413,
+     2197
+    ]
+   },
+   "net-t3.53": {
+    "rating": 1751,
+    "range95": [
+     1454,
+     2073
+    ]
+   },
+   "net-t4.34": {
+    "rating": 1416,
+    "range95": [
+     1219,
+     1669
+    ]
+   },
+   "net-t4.72": {
+    "rating": 1094,
+    "range95": [
+     843,
+     1438
+    ]
+   },
+   "net-t4.75": {
+    "rating": 1464,
+    "range95": [
+     1210,
+     1807
+    ]
+   },
+   "net-t4.94": {
+    "rating": 1086,
+    "range95": [
+     911,
+     1275
+    ]
+   },
+   "net-t5.66": {
+    "rating": 678,
+    "range95": [
+     443,
+     895
+    ]
+   },
+   "net-t5.9": {
+    "rating": 731,
+    "range95": [
+     311,
+     1164
+    ]
+   },
+   "net-t6.91": {
+    "rating": 194,
+    "range95": [
+     -21,
+     440
+    ]
+   },
+   "net-t7.09": {
+    "rating": 260,
+    "range95": [
+     -26,
+     515
+    ]
+   },
+   "net-t7.38": {
+    "rating": -70,
+    "range95": [
+     -364,
+     250
+    ]
+   },
+   "random": {
+    "rating": -750,
+    "range95": [
+     -750,
+     -750
+    ]
+   }
+  }
  }
 }

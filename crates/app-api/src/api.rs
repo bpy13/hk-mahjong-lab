@@ -30,9 +30,13 @@ use std::sync::Arc;
 use web_time::Instant;
 
 /// Bot levels (`GameMeta.bot_levels`): the five graded levels weakest first, then
-/// `selfplay`, the trained network set with `set_net` (hk-games D135). New levels go
-/// last: a level's place seeds its bot's random draws, so moving one changes its moves.
-pub const BOT_LEVELS: [&str; 6] = ["random", "easy", "medium", "hard", "expert", "selfplay"];
+/// `selfplay`, the trained network set with `set_net` (hk-games D135), then Task 48's six
+/// levels between them. New levels go last: a level's place seeds its bot's random draws,
+/// so moving one changes its moves (and old rated deals would replay differently).
+pub const BOT_LEVELS: [&str; 12] = [
+    "random", "easy", "medium", "hard", "expert", "selfplay", "easy-2", "medium-2", "medium-3",
+    "medium-4", "hard-2", "hard-3",
+];
 
 /// The level that plays the network given to `set_net`. The other levels'
 /// bots are in `engine-settings.json` (see `README.md`, "Bot levels").

@@ -147,7 +147,8 @@ winds, dragons), repeats kept.
                 "payout": ["half_spicy", "full_spicy"], "multiple_winners": ["all", "head_bump"],
                 "twelve_tile_liability": ["on", "off"], "prevailing_wind": ["east", "south", "west", "north"],
                 "passed_win_lock": ["on", "off"] },
-  "bot_levels": ["random", "easy", "medium", "hard", "expert", "selfplay"],
+  "bot_levels": ["random", "easy", "medium", "hard", "expert", "selfplay", "easy-2", "medium-2",
+                 "medium-3", "medium-4", "hard-2", "hard-3"],
   "has_hint": true, "has_review": true, "has_grade": true,
   "tiles": { "1m": "tile.1_characters", "...": "..." },
   "faan": [ { "key": "faan.self_drawn", "number": 1, "limit": false }, "..." ],
@@ -417,6 +418,24 @@ scale (random shown as 0; `docs/study-results/elo-ladder.md` §7).
 | `hard` | 2,264 | network at temperature 3.41; else `value` | with a network: sampled as above; without: hands that meet the minimum, never folding (the strongest rule-based bot in `docs/study-results/phase1-solver.md`) |
 | `expert` | 3,019 (`k2-n64-fast-full` on the ladder) | `netsearch` `k2-n64-fast-full` with `set_net`; else `pimc:samples=96,candidates=4` | with a network: the network's move unless its second choice beats it by 2 standard errors over 64 play-outs; without: the PIMC solver as the lab UI's 高級 bot, which leaves the `value` baseline only when a candidate beats it by 2 standard errors. Both stop early at the budget |
 | `selfplay` | — | `net:` with the network given to `set_net` | the legal move the network scores highest (a legal win always); not graded against the others; `error.no_net` until `set_net` (hk-games D135 plays the Task 29 self-play network) |
+
+Task 48 (Brian, 2026-12-08) adds six levels between those, so a level sits about every 250 to
+300 points. Each is the `set_net` network at a temperature; without a network, the nearest old
+level's rule-based bot. They come after `selfplay` in `bot_levels`, so the old levels keep their
+places and their moves. Ratings from the Task 48 matches (`elo-ladder.md` §8), strongest last:
+
+| Level | Temperature | Rating (95 % range) | Without a network |
+|---|---:|---|---|
+| `easy` | 6.91 | 194 (−21 to 440) | `efficiency` |
+| `easy-2` | 5.66 | 678 (443 to 895) | `efficiency` |
+| `medium` | 4.94 | 1,086 (911 to 1,275) | `defensive` |
+| `medium-2` | 4.34 | 1,416 (1,219 to 1,669) | `defensive` |
+| `medium-3` | 3.53 | 1,751 (1,454 to 2,073) | `defensive` |
+| `medium-4` | 3.45 | 1,908 (1,658 to 2,203) | `defensive` |
+| `hard` | 3.41 | 2,125 (1,930 to 2,388) | `value` |
+| `hard-2` | 2.16 | 2,787 (2,539 to 3,090) | `value` |
+| `hard-3` | 1.56 | 2,937 (2,761 to 3,205) | `value` |
+| `expert` | search | 3,044 (2,896 to 3,262) | PIMC |
 
 Each level's bot is read from `levels` in `engine-settings.json`: `random`, `bot` (a rule-based
 engine bot), `net` (the `set_net` network sampled at a `temperature`, 0 being its top move; the
