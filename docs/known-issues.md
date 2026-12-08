@@ -138,6 +138,14 @@ ode_modules` is missing, npx asks whether to
   `fit_strengths` is safe only because its default pin normalises both halves the same way
   (Task 43, 2026-12-06).
 
+- **A smoke run of the rating fit needs two walls a pairing.** `chess.fit_ratings` drops a
+  pairing whose standard error is infinite, and one wall gives exactly that. A probe that played
+  one wall per opponent stays at rating 0 and its bootstrap ranges run over thousands of points
+  (Task 48's `elo_ladder.py ten` smoke run, 2026-12-08). Smoke-test the drivers at 2 walls or more.
+- **Rebuild `_core.pyd` before freezing a job package.** A checkout's `python\mahjong\_core.pyd`
+  is not rebuilt by `git pull`. On 2026-12-08 the main clone's build predated Task 46's
+  `netsearch.rs` change. Compare `git log --since=<pyd time> -- crates/` first (Task 48).
+
 ## Task 46 (the app engine), 2026-12-06
 
 - **`run-project-tests.ps1` outlives a 10-minute tool call.** The debug suite takes about 20

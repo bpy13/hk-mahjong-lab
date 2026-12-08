@@ -7,8 +7,12 @@
 # runs\p13_ladder\pkg. Resumable: a hand already in runs\p13_grading\hands is not replayed, a
 # hand with a luck line is not valued again, and runs\p13_ladder\top.json keeps the probe rounds.
 # Result: runs\p13_ladder\top_result.json, top.md and the `top` key of ladder.json.
+# Task 48 (ten levels): the same job with -Stage ten (label hk-48-ten). It starts from top.json,
+# keeps its rounds in runs\p13_ladder\ten.json and writes ten_result.json, ten.md and the `ten`
+# key of ladder.json. Freeze again first, so the package has the `ten` stage.
 param(
     [int]$Walls = 50,
+    [ValidateSet("top", "ten")][string]$Stage = "top",
     [switch]$Freeze
 )
 
@@ -57,6 +61,6 @@ if (-not $where.StartsWith((Resolve-Path $pkg).Path)) {
     exit 1
 }
 Write-Output "mahjong at $where; $threads workers; $Walls walls a pairing"
-$log = Join-Path $out "elo_ladder_top.log"
-& $python -u (Join-Path $pkg "experiments\elo_ladder.py") top --out $out --grading $grading --walls $Walls 2>&1 | Tee-Object -FilePath $log -Append
+$log = Join-Path $out "elo_ladder_$Stage.log"
+& $python -u (Join-Path $pkg "experiments\elo_ladder.py") $Stage --out $out --grading $grading --walls $Walls 2>&1 | Tee-Object -FilePath $log -Append
 exit $LASTEXITCODE

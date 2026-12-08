@@ -61,3 +61,45 @@ def test_pairs_follow_the_bot_order_and_probes_meet_their_neighbours() -> None:
     assert ("medium", "net-t4") in pairs and ("hard", "net-t4") in pairs
     assert all(order.index(a) < order.index(b) for a, b in pairs)
     assert ("random", "net-t4") not in pairs  # only the three nearest rungs
+
+
+KEPT = {"net-t6.91": 300.0, "net-t4.94": 1100.0, "net-t3.41": 2300.0, "expert-knee": 3200.0}
+
+
+def test_ten_targets_cut_each_gap_into_brians_counts() -> None:
+    """Brian, 2026-12-08: one level between easy and medium, three between medium and hard,
+    two between hard and expert, at equal steps."""
+    t = dict(el.ten_targets(KEPT))
+    assert t == pytest.approx(
+        {
+            "easy-2": 700.0,
+            "medium-2": 1400.0,
+            "medium-3": 1700.0,
+            "medium-4": 2000.0,
+            "hard-2": 2600.0,
+            "hard-3": 2900.0,
+        }
+    )
+
+
+def test_ten_fill_uses_probes_only_and_ladder_lists_ten_levels() -> None:
+    ratings = {**KEPT, "net-t5.5": 710.0, "net-t4.3": 1400.0 + el.TEN_ACCEPT + 1, "hard": 2000.0}
+    probes = {"net-t6.91", "net-t5.5", "net-t4.3"}
+    targets = el.ten_targets(ratings)
+    # a kept level's rung and a non-probe bot never fill a new level; far probes wait
+    assert el.ten_fill(ratings, targets, probes, final=False) == {"easy-2": "net-t5.5"}
+    filled = el.ten_fill(ratings, targets, probes, final=True)
+    assert filled["medium-2"] == "net-t4.3"
+    names = {f"net-t{i}" for i in range(6)}
+    full = el.ten_fill(
+        {**KEPT, **{n: 500.0 * i for i, n in enumerate(sorted(names))}},
+        targets,
+        names,
+        final=True,
+    )
+    ladder = el.ten_ladder(full)
+    assert [lv for lv, _ in ladder] == [
+        "easy", "easy-2", "medium", "medium-2", "medium-3", "medium-4",
+        "hard", "hard-2", "hard-3", "expert",
+    ]  # fmt: skip
+    assert len({r for _, r in ladder}) == 10
