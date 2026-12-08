@@ -1,9 +1,9 @@
-//! The defence bot Brian described for plan Task 20 (`docs/plans/2026-11-16-self-play-network.md`):
+//! The defence bot the owner described for plan Task 20 (`docs/plans/2026-11-16-self-play-network.md`):
 //! the three-stage bot whose discard, in stage 3 and wherever it has no line
 //! (stage 0), is the one with the best expected points read from Task 19's
 //! belief model (`stage-ev:belief=models/belief-order.mjnn`).
 //!
-//! Brian, 2026-11-20: "realistically the sole purpose of the defensive strategy is
+//! The owner, 2026-11-20: "realistically the sole purpose of the defensive strategy is
 //! to figure out the correct move that gives maximum EV. So the solver needs to be
 //! able to re-evaluate the win-rate after hitting the tile, whether it leads to no
 //! action or it gets claimed"; "realistically your loss EV is your deal in rate +
@@ -24,7 +24,7 @@
 //!   times the loss factor refitted on this reading for stage 3 discards
 //!   ([`crate::giveup::danger_of`], [`crate::giveup::READ_LOSS_FACTOR`]: the model's
 //!   deal-in chance is 6.6 times too low on the safest tiles and 0.6 times on the
-//!   most dangerous ones; the worker's addition to Brian's sum).
+//!   most dangerous ones; the worker's addition to the owner's sum).
 //! * The "after" chances are the `winner` head read from my seat on the position
 //!   **right after** the discard, before the claim window resolves
 //!   ([`BeliefModel::run_for`]). Task 19 logged such rows with the hand's real
@@ -42,7 +42,7 @@
 //!   ([`Danger::liability_chance`]), I would pay the two other shares of its
 //!   self-drawn win (§8.3: the liability covers self-draws only).
 //!
-//! Later deal-ins of mine are left out, as in Brian's sum. The tile with the
+//! Later deal-ins of mine are left out, as in the owner's sum. The tile with the
 //! largest `EV` is played; the stage pick wins ties within [`TIE`].
 
 use crate::belief::BeliefModel;

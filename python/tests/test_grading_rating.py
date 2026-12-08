@@ -58,7 +58,7 @@ def test_adjusted_games_take_the_luck_off_and_keep_the_rest() -> None:
     adj = gr.adjusted_games([g], "luck")[0]
     assert adj["scores"] == [7.0, -3.0, -1.0, -3.0]
     assert gr.adjusted_games([g], None)[0]["scores"] == g["scores"]
-    # mahjong's luck weight (Brian, 2026-12-06): the luck times the weight comes off
+    # mahjong's luck weight (the owner, 2026-12-06): the luck times the weight comes off
     assert gr.adjusted_games([g], "luck", 2.0)[0]["scores"] == [4.0, -2.0, 0.0, -2.0]
     v = gr.seat_variance([g], "luck", weight=2.0)
     assert v["margin_sd"] == pytest.approx(float(np.std([4.0, -2.0, 0.0, -2.0])))

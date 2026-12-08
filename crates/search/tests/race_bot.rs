@@ -1,4 +1,4 @@
-//! The race bot v0 (plan 2026-11-09 Task 6, `docs/race-bot.md`): legal play, Brian's
+//! The race bot v0 (plan 2026-11-09 Task 6, `docs/race-bot.md`): legal play, the owner's
 //! pung hand (§9), the `ev` bot's deliberate deal-in (`docs/ev-bot.md` §5 example 2),
 //! the mode choice against two threats (§5.1, §5.3), the time budget and the spec.
 
@@ -17,7 +17,7 @@ use std::time::Instant;
 
 const FIXTURE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/tests/data/brian-2026-11-09.json"
+    "/tests/data/owner-2026-11-09.json"
 );
 
 /// The quoted strings of the JSON array that follows `"key": [`.
@@ -27,9 +27,9 @@ fn array_after<'a>(json: &'a str, key: &str) -> Vec<&'a str> {
     body.split('"').skip(1).step_by(2).collect()
 }
 
-/// Brian's hand replayed up to (not including) history index `at`, as in
+/// The owner's hand replayed up to (not including) history index `at`, as in
 /// `rollout_fixes.rs` (the fixture uses the default rules).
-fn brian_at(at: usize) -> State {
+fn owner_at(at: usize) -> State {
     let json = std::fs::read_to_string(FIXTURE).expect("fixture");
     let wall: Vec<Tile> = array_after(&json, "wall").iter().map(|s| t(s)).collect();
     let history = &json[json.find("\"history\"").unwrap()..json.find("\"human_seats\"").unwrap()];
@@ -111,10 +111,10 @@ fn plays_legal_moves_on_random_hands() {
     eprintln!("{decisions} race decisions over {hands} hands");
 }
 
-/// §9: Brian's pung of 8p (history index 85) is worth at least the pass.
+/// §9: the owner's pung of 8p (history index 85) is worth at least the pass.
 #[test]
-fn brians_pung_hand_values_pung_at_least_pass() {
-    let s = brian_at(85);
+fn owners_pung_hand_values_pung_at_least_pass() {
+    let s = owner_at(85);
     assert_eq!(s.current_player(), Some(0));
     assert!(s.in_claim());
     let d = RaceBot::default().decide(&s);
@@ -205,7 +205,7 @@ fn folds_against_the_pushing_threat_and_pushes_again_when_it_folds() {
     );
 }
 
-/// AC5: under 5 ms per decision on one thread in a release build, on Brian's
+/// AC5: under 5 ms per decision on one thread in a release build, on the owner's
 /// position, on the deal-in position and over the decisions of real hands.
 #[test]
 fn a_decision_takes_under_5_ms_on_one_thread() {
@@ -218,10 +218,10 @@ fn a_decision_takes_under_5_ms_on_one_thread() {
     let calls = if cfg!(debug_assertions) { 20 } else { 500 };
     let (state, beliefs) = position_2(false);
     let stubbed = RaceBot::new(RaceConfig::v0(), Arc::new(Stub(beliefs)));
-    let brian = brian_at(85);
+    let owner = owner_at(85);
     let mut rng = SmallRng::seed_from_u64(1);
     for (name, b, s) in [
-        ("brian 85", &bot, &brian),
+        ("owner 85", &bot, &owner),
         ("ev example 2", &stubbed, &state),
     ] {
         let legal = s.legal_actions_vec();

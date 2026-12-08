@@ -66,8 +66,8 @@ def test_pairs_follow_the_bot_order_and_probes_meet_their_neighbours() -> None:
 KEPT = {"net-t6.91": 300.0, "net-t4.94": 1100.0, "net-t3.41": 2300.0, "expert-knee": 3200.0}
 
 
-def test_ten_targets_cut_each_gap_into_brians_counts() -> None:
-    """Brian, 2026-12-08: one level between easy and medium, three between medium and hard,
+def test_ten_targets_cut_each_gap_into_the_owners_counts() -> None:
+    """The owner, 2026-12-08: one level between easy and medium, three between medium and hard,
     two between hard and expert, at equal steps."""
     t = dict(el.ten_targets(KEPT))
     assert t == pytest.approx(

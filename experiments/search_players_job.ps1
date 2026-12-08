@@ -10,6 +10,6 @@ $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 Set-Location $repo
 if (-not $env:HKQ_THREADS) { $env:HKQ_THREADS = '8' }
-$py = 'C:\Users\brian\miniconda3\envs\mahjong\python.exe'
+$py = "$env:USERPROFILE\miniconda3\envs\mahjong\python.exe"
 & $py "$repo\experiments\search_players.py" $Stage --walls $Walls --h2h-walls $H2hWalls
 exit $LASTEXITCODE

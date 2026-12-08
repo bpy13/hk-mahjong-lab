@@ -9,11 +9,11 @@
 # 1,000 walls x 4 seatings, seed 2026, passed-win rule on. Rebuilds the extension first.
 # Queue:  powershell -NoProfile -File <jobq.ps1> add -Lane cpu -Script <this file> -Label task18-match
 # Output: runs\matches\task18-*.json. A rerun skips finished files.
-# Check:  Get-ChildItem C:\Users\brian\OneDrive\Documents\workspace\repo\hk-mahjong-lab\runs\matches\task18-*.json
+# Check:  Get-ChildItem $env:USERPROFILE\OneDrive\Documents\workspace\repo\hk-mahjong-lab\runs\matches\task18-*.json
 param([int]$Deals = 1000, [int]$TeacherDeals = 1000, [switch]$SkipBuild)
 (Get-Process -Id $PID).ProcessorAffinity = [IntPtr]0xFFFF0
-$repo = 'C:\Users\brian\OneDrive\Documents\workspace\repo\hk-mahjong-lab'
-$python = 'C:\Users\brian\miniconda3\envs\mahjong\python.exe'
+$repo = "$env:USERPROFILE\OneDrive\Documents\workspace\repo\hk-mahjong-lab"
+$python = "$env:USERPROFILE\miniconda3\envs\mahjong\python.exe"
 $env:PYTHONIOENCODING = 'utf-8'
 $env:RAYON_NUM_THREADS = if ($env:HKQ_THREADS) { $env:HKQ_THREADS } else { '8' }
 Set-Location $repo
@@ -23,7 +23,7 @@ New-Item -ItemType Directory -Force $out | Out-Null
 function Stamp($msg) { Write-Host ("{0:s} {1}" -f (Get-Date), $msg) }
 
 if (-not $SkipBuild) {
-    $env:PATH = "C:\Users\brian\.cargo\bin;" + $env:PATH
+    $env:PATH = "$env:USERPROFILE\.cargo\bin;" + $env:PATH
     $env:PYO3_PYTHON = $python
     $env:CARGO_BUILD_JOBS = '8'
     Stamp 'rebuilding the extension'

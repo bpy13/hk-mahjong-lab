@@ -10,7 +10,7 @@
 #   -Stage timing-node             (quiet lane): the finalists in Node WebAssembly (builds
 #                                  crates/search-wasm into runs\p13_budget\pkg once)
 #   -Stage report                  : table, knee, curve (runs\p13_budget\report.md, curve.svg/png)
-# Add with: powershell -NoProfile -File C:\Users\brian\OneDrive\Documents\workspace\repo\.claude\job-queue\jobq.ps1 add -Lane <lane> -Label <label> -Script <this file> -ScriptArgs "-Stage <stage>" [-After '<ids>']
+# Add with: powershell -NoProfile -File $env:USERPROFILE\OneDrive\Documents\workspace\repo\.claude\job-queue\jobq.ps1 add -Lane <lane> -Label <label> -Script <this file> -ScriptArgs "-Stage <stage>" [-After '<ids>']
 # Every stage resumes when added again (matches are cached in 100-wall blocks; timed settings are
 # kept). Needs this checkout's target\release\examples\budget_match.exe and budget_time.exe
 # (cargo build --release -p mahjong-search --example budget_match --example budget_time); the
@@ -27,8 +27,8 @@ $repo = Split-Path -Parent $PSScriptRoot
 Set-Location $repo
 if (-not $env:HKQ_THREADS) { $env:HKQ_THREADS = '8' }
 if ($Threads -gt 0) { $env:HKQ_THREADS = "$Threads" }
-$env:Path = "C:\Users\brian\.cargo\bin;C:\Users\brian\miniconda3\envs\mahjong;C:\Users\brian\miniconda3\envs\mahjong\Scripts;C:\Users\brian\miniconda3\envs\mahjong\Library\bin;" + $env:Path
-$py = 'C:\Users\brian\miniconda3\envs\mahjong\python.exe'
+$env:Path = "$env:USERPROFILE\.cargo\bin;$env:USERPROFILE\miniconda3\envs\mahjong;$env:USERPROFILE\miniconda3\envs\mahjong\Scripts;$env:USERPROFILE\miniconda3\envs\mahjong\Library\bin;" + $env:Path
+$py = "$env:USERPROFILE\miniconda3\envs\mahjong\python.exe"
 $script = "$repo\experiments\expert_search_budget.py"
 $wallsArg = @(); if ($Walls -gt 0) { $wallsArg = @('--walls', "$Walls") }
 $levelArg = @(); if ($LevelWalls -gt 0) { $levelArg = @('--level-walls', "$LevelWalls") }

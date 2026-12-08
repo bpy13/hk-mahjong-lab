@@ -5,10 +5,10 @@
 # .mjnn (the current models\cnn-distill.* stay untouched) and runs\distill-v2\result.json.
 # GPU lane; about 25 GPU minutes. Resumable: a checkpoint every 15 minutes, --resume picks it up.
 # Queue:  powershell -NoProfile -File <jobq.ps1> add -Lane gpu -Script <this file> -Label task18-distill
-# Check:  Get-Content C:\Users\brian\OneDrive\Documents\workspace\repo\hk-mahjong-lab\runs\distill-v2\train.log -Tail 3
+# Check:  Get-Content $env:USERPROFILE\OneDrive\Documents\workspace\repo\hk-mahjong-lab\runs\distill-v2\train.log -Tail 3
 (Get-Process -Id $PID).ProcessorAffinity = [IntPtr]0xFFFF0
-$repo = 'C:\Users\brian\OneDrive\Documents\workspace\repo\hk-mahjong-lab'
-$python = 'C:\Users\brian\miniconda3\envs\mahjong\python.exe'
+$repo = "$env:USERPROFILE\OneDrive\Documents\workspace\repo\hk-mahjong-lab"
+$python = "$env:USERPROFILE\miniconda3\envs\mahjong\python.exe"
 $env:PYTHONIOENCODING = 'utf-8'
 $env:PYTHONPATH = Join-Path $repo 'python'
 Set-Location $repo

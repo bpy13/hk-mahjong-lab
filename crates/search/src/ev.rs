@@ -1,4 +1,4 @@
-//! The `ev` bot: Brian's explicit expected-value design (decision B15), built
+//! The `ev` bot: the owner's explicit expected-value design (decision B15), built
 //! exactly as `docs/ev-bot.md` specifies (plan Tasks 8 and 10).
 //!
 //! Every candidate action is valued in points for the acting seat:

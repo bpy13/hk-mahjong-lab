@@ -254,7 +254,7 @@ def test_stable_loss_is_signed_and_its_se_exact_where_it_can_be() -> None:
 
 
 def test_stable_relabel_replays_the_hands(tmp_path: Path) -> None:
-    """Brian, 2026-12-03: the stronger bot's move is the best move, the stable reference
+    """The owner, 2026-12-03: the stronger bot's move is the best move, the stable reference
     gives every EV; the relabel replays hands.jsonl and every line validates."""
     net = _tiny_net(tmp_path / "tiny.mjnn")
     src, out = tmp_path / "strong", tmp_path / "stable"

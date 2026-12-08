@@ -2,14 +2,14 @@
 #   experiments\mine_mistakes_job.ps1 -Freeze       # once: copy the package, driver and models
 #   jobq.ps1 add -Lane cpu -Threads 8 -Label hk-42a-mistakes-pilot `
 #       -Script <checkout>\experiments\mine_mistakes_job.ps1 -Dir <checkout>
-# Task 42 (after Brian's answer to the Task 39 question names the analysis setting):
+# Task 42 (after the owner's answer to the Task 39 question names the analysis setting):
 #   experiments\mine_mistakes_job.ps1 -Out runs\p13_mistakes -Freeze
 #   jobq.ps1 add -Lane cpu -Threads 8 -Label hk-42-mistakes `
 #       -Script <checkout>\experiments\mine_mistakes_job.ps1 -Dir <checkout> `
 #       -ScriptArgs "-Out runs\p13_mistakes -Bands all -Reference k3-n128-fast-full -Hands 200 -Stage label"
 #   then, from the checkout (cheap): python experiments\mine_mistakes.py report
 #       --out runs\p13_mistakes --bands all --reference k3-n128-fast-full --img-dir docs\img\mistakes
-# Task 42 relabel (Brian, 2026-12-03: the stronger bot decides, a stable reference gives the EVs):
+# Task 42 relabel (the owner, 2026-12-03: the stronger bot decides, a stable reference gives the EVs):
 #   experiments\mine_mistakes_job.ps1 -Out runs\p13_mistakes_stable -Freeze
 #   jobq.ps1 add -Lane cpu -Threads 8 -Label hk-42-stable `
 #       -Script <checkout>\experiments\mine_mistakes_job.ps1 -Dir <checkout> `
@@ -43,7 +43,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $repo = Split-Path -Parent $PSScriptRoot
-$python = "C:\Users\brian\miniconda3\envs\mahjong\python.exe"
+$python = "$env:USERPROFILE\miniconda3\envs\mahjong\python.exe"
 $outDir = Join-Path $repo $Out
 $pkg = Join-Path $outDir "pkg"
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null

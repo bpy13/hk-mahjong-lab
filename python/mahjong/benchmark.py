@@ -1,23 +1,23 @@
-"""Brian's 400-hand human benchmark (decision B21, plan Task 12).
+"""The owner's 400-hand human benchmark (decision B21, plan Task 12).
 
-Brian plays 400 single hands on fixed walls against three bots of one spec. Each
-hand is logged; afterwards any agent can replay the same walls from Brian's seat
-against the same opponents, giving a paired margin (agent minus Brian, per hand),
-and the positions where Brian and an agent disagree can be exported for labelling.
+The owner plays 400 single hands on fixed walls against three bots of one spec. Each
+hand is logged; afterwards any agent can replay the same walls from the owner's seat
+against the same opponents, giving a paired margin (agent minus the owner, per hand),
+and the positions where the owner and an agent disagree can be exported for labelling.
 
 * **Walls** (``runs/benchmark/walls.json``, committed): 400 walls in draw order,
-  shuffled from seed 2026; Brian sits in seat ``index % 4``.
+  shuffled from seed 2026; the owner sits in seat ``index % 4``.
 * **Config** (``runs/benchmark/config.json``, committed): the opponents' spec
   (default ``value``).
-* **Hand logs** (``runs/benchmark/hands/<index>.json``, gitignored: Brian's data):
+* **Hand logs** (``runs/benchmark/hands/<index>.json``, gitignored: the owner's data):
   written after every action, so an interrupted hand resumes where it stopped.
 * **Bot seeds**: every bot decision draws its generator seed from the wall index and
   the actions so far (:func:`decision_seed`), the app-api's rule. A replay therefore
-  meets exactly the bot moves Brian met until the first point where the agent and
-  Brian differ.
+  meets exactly the bot moves the owner met until the first point where the agent and
+  The owner differ.
 
 ``MAHJONG_BENCHMARK_DIR`` moves the walls and config; ``MAHJONG_BENCHMARK_HANDS_DIR``
-moves the hand logs (the browser test uses it so it never touches Brian's logs).
+moves the hand logs (the browser test uses it so it never touches the owner's logs).
 """
 
 from __future__ import annotations
@@ -52,7 +52,7 @@ def benchmark_dir() -> Path:
 
 
 def hands_dir() -> Path:
-    """Where the hand logs go (Brian's data; gitignored)."""
+    """Where the hand logs go (the owner's data; gitignored)."""
     default = benchmark_dir() / "hands"
     return Path(os.environ.get("MAHJONG_BENCHMARK_HANDS_DIR", default))
 
@@ -62,7 +62,7 @@ def hands_dir() -> Path:
 
 
 def seat_for(index: int) -> int:
-    """Brian's seat on wall ``index``: every seat equally often, dealer every 4th hand."""
+    """The owner's seat on wall ``index``: every seat equally often, dealer every 4th hand."""
     return index % 4
 
 
@@ -239,10 +239,10 @@ def margin_stats(margins: list[float]) -> dict[str, float | int]:
 
 
 def replay(agent: str, logs: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    """Replays every finished benchmark hand with ``agent`` in Brian's seat.
+    """Replays every finished benchmark hand with ``agent`` in the owner's seat.
 
-    Each hand's margin is the agent's points minus Brian's points on the same wall
-    and seat, against the same opponents' spec as in Brian's hand.
+    Each hand's margin is the agent's points minus the owner's points on the same wall
+    and seat, against the same opponents' spec as in the owner's hand.
     """
     walls = load_walls()
     logs = finished_hands() if logs is None else logs
@@ -319,9 +319,9 @@ def position_from_json(snapshot: dict[str, Any], rules: dict[str, Any]) -> HkSta
 
 
 def labels(agent: str, logs: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    """The decisions where Brian's move and ``agent``'s first choice differ.
+    """The decisions where the owner's move and ``agent``'s first choice differ.
 
-    Walks each logged hand as played; at each of Brian's decisions with more than
+    Walks each logged hand as played; at each of the owner's decisions with more than
     one legal action it asks ``agent`` (seeded as in :func:`replay`) and keeps the
     position when the choices differ.
     """

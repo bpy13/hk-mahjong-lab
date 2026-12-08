@@ -1,5 +1,5 @@
 //! The risk network: a trained network in place of the danger tables (plan
-//! `docs/plans/2026-11-16-self-play-network.md`, Task 15; Brian, 2026-11-19: "I
+//! `docs/plans/2026-11-16-self-play-network.md`, Task 15; the owner, 2026-11-19: "I
 //! think the network should be a network, not a lookup table. given all the
 //! conditions (the targeted tile you are trying to hit + its unseen copies +
 //! opponent discards and their relation to his flush)").
@@ -15,7 +15,7 @@
 //! floats: own hand, melds, discards, unseen copies, …), the `history` block
 //! ([`crate::features::encode_history`], every discard in order) and the `risk`
 //! block of this module ([`encode_risk`], [`RISK_LEN`] floats), which spells out
-//! per opponent what Brian named: each kind's relation to the opponent's exposed
+//! per opponent what the owner named: each kind's relation to the opponent's exposed
 //! sets (same suit as a one-suit shape or an honour, other suit), whether the
 //! opponent itself discarded the kind, whether the kind is three apart from one
 //! of its discards (筋), the passed-win lock on the kind

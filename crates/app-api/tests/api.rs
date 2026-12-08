@@ -1024,7 +1024,7 @@ fn the_selfplay_level_plays_a_hand_with_the_network_set() {
 
 #[test]
 fn easy_medium_and_hard_play_the_network_at_their_temperatures() {
-    // Brian, 2026-12-06, option (a): the network at temperatures 6.91, 4.94 and 3.41
+    // The owner, 2026-12-06, option (a): the network at temperatures 6.91, 4.94 and 3.41
     // with `set_net`; without it, the old rule-based bots (the other tests). Task 48's six
     // levels between them play the same way.
     let (_cpu, mut api) = shared();

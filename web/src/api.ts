@@ -66,7 +66,7 @@ export interface GameView {
   seed: number
   level: string
   human: number
-  /** `benchmark` for Brian's benchmark hands (no hints, no review). */
+  /** `benchmark` for the owner's benchmark hands (no hints, no review). */
   tag: string | null
   /** The bots' agent spec. */
   opponents: string

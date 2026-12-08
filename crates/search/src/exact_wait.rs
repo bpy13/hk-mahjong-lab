@@ -1,5 +1,5 @@
 //! Exact waits by counting, for an opponent with few concealed tiles (plan
-//! `docs/plans/2026-11-16-self-play-network.md`, Task 13; Brian, 2026-11-19: "it
+//! `docs/plans/2026-11-16-self-play-network.md`, Task 13; the owner, 2026-11-19: "it
 //! should be possible to reach 100%. let's say full flush all pung 12 exposed, you
 //! can count the available tiles and sometimes it just boil down to a single
 //! option").
@@ -397,7 +397,7 @@ mod tests {
         assert_eq!(ready, shapes(4).len());
     }
 
-    /// Brian's case (2026-11-19): four exposed pungs of one suit, and the visible
+    /// The owner's case (2026-11-19): four exposed pungs of one suit, and the visible
     /// tiles leave one kind (9s): 9s is 1.0, every other tile 0.0 (a kind with
     /// every other copy visible included).
     #[test]

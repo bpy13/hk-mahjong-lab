@@ -1,7 +1,7 @@
 # Plan Tasks 15-16 as one queued job (detached, headless):
 #   1. wait until Task 13's labelling job has exited and runs\labels holds 1,000,000 rows;
 #   2. run the frozen experiments\phase4_build.py --stage all (distil on the GPU, export,
-#      evaluate the bare network, the 24-seating netpimc match, Brian's rule).
+#      evaluate the bare network, the 24-seating netpimc match, the owner's rule).
 # The Python code and extension are frozen in runs\phase4\pkg\ at queue time
 # (experiments\phase4_job.ps1 -Freeze), so later edits to the tree do not change the job.
 # Resume: rerun the same Invoke-CimMethod command; finished stages and chunks are skipped.
@@ -11,12 +11,12 @@ param([switch]$Freeze, [switch]$DryRun)
 # CPUs 0-3 stay free for the desktop; children inherit the mask. Normal priority.
 (Get-Process -Id $PID).ProcessorAffinity = [IntPtr]0xFFFF0
 
-$repo = "C:\Users\brian\OneDrive\Documents\workspace\repo\hk-mahjong-lab"
+$repo = "$env:USERPROFILE\OneDrive\Documents\workspace\repo\hk-mahjong-lab"
 $job = Join-Path $repo "runs\phase4"
 $pkg = Join-Path $job "pkg"
 $log = Join-Path $job "run.log"
 $lock = Join-Path $job "job.pid"
-$python = "C:\Users\brian\miniconda3\envs\mahjong\python.exe"
+$python = "$env:USERPROFILE\miniconda3\envs\mahjong\python.exe"
 New-Item -ItemType Directory -Force -Path $job | Out-Null
 
 function Log([string]$msg) {

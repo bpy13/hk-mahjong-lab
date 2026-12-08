@@ -7,7 +7,7 @@ interface Props {
   meta: Meta
   onStart: (level: string, seat: number | null, rules: Rules) => void
   onCancel?: () => void
-  /** Starts the next of Brian's 400 benchmark hands (fixed wall, seat and bots). */
+  /** Starts the next of the owner's 400 benchmark hands (fixed wall, seat and bots). */
   onBenchmark: () => void
   benchmarkLabel: string
   benchmarkDone: boolean

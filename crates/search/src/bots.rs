@@ -112,7 +112,7 @@ pub(crate) fn rank_discards(
     {
         // Ready: look at the actual winning tiles of each tied discard. Without
         // this the rollout bot broke the tie by tile order and kept a wait whose
-        // four copies were all visible (Brian's pung of 8p, plan 2026-11-09
+        // four copies were all visible (the owner's pung of 8p, plan 2026-11-09
         // Task 1). A dead wait ranks last; then the most faan any live winning
         // tile gives; then more live tiles. The faan comes from the completed
         // hands, not from `distance_after`: `faan_shanten` calls four pin pungs
@@ -331,7 +331,7 @@ impl Brain {
                 return a;
             }
         }
-        // Against an obvious flush (plan 2026-11-09 Task 2). After Brian's pass on
+        // Against an obvious flush (plan 2026-11-09 Task 2). After the owner's pass on
         // 8p the defending rollout opponents fed his three exposed pin pungs:
         // a seat that was ready or one away never reached the fold below, and the
         // tables call a tile safe when the observer holds its last unseen copy,
@@ -586,7 +586,7 @@ pub enum Bot {
     Efficiency(Efficiency),
     Value(Value),
     Fast(Fast),
-    /// Brian's explicit EV design ([`crate::ev`]).
+    /// The owner's explicit EV design ([`crate::ev`]).
     Ev(EvBot),
     /// The race over all four players' chances (B28, [`crate::race`]).
     Race(RaceBot),
@@ -616,20 +616,20 @@ impl Bot {
             "stage" => Bot::Stage(StageBot::default()),
             "stage1" => Bot::Stage(StageBot::new(1, 1).with_gate(0)),
             "stage2" => Bot::Stage(StageBot::new(2, 1).with_gate(0)),
-            // Brian's table test, 2026-11-16: pung rule 1 or 3, stage 3 from one
+            // The owner's table test, 2026-11-16: pung rule 1 or 3, stage 3 from one
             // or two from ready.
             "stage-orig" => Bot::Stage(StageBot::new(1, 1).with_gate(0)),
             "stage-pung" => Bot::Stage(StageBot::new(3, 1).with_gate(0)),
             "stage-ready2" => Bot::Stage(StageBot::new(1, 2).with_gate(0)),
             "stage-both" => Bot::Stage(StageBot::new(3, 2).with_gate(0)),
-            // Brian, 2026-11-16: stage 3 only without a tile outside the leading
+            // The owner, 2026-11-16: stage 3 only without a tile outside the leading
             // flush (gate 1, "use strict version as default": `stage` is gate 1);
             // gate 0 is the first build; gate 2 lets a ready hand stay in stage 3.
             // The older names above keep gate 0: they name measured builds.
             "stage-gate0" => Bot::Stage(StageBot::default().with_gate(0)),
             "stage-gate1" => Bot::Stage(StageBot::default()),
             "stage-gate2" => Bot::Stage(StageBot::default().with_gate(2)),
-            // Plan Task 11 (Brian, 2026-11-19: "if we equip this to the stage bot,
+            // Plan Task 11 (the owner, 2026-11-19: "if we equip this to the stage bot,
             // what happens? can you try"): the give-up rule for a ready hand, with
             // the push side's value times 1, 0.5 and 2. Test bots, not defaults.
             "stage-fold" => Bot::Stage(StageBot::default().with_giveup(Some(1.0))),
@@ -643,16 +643,16 @@ impl Bot {
             "stage-fold-learned-exact" => {
                 Bot::Stage(StageBot::default().with_pushfold(true).with_exact(true))
             }
-            // Plan Task 20: Brian's defence bot, the best expected points in
+            // Plan Task 20: the owner's defence bot, the best expected points in
             // stage 3 and stage 0 from a Task 19 reading. Without `belief=...`
             // (see `crate::Agent`) it has no reading and plays as `stage`.
             "stage-ev" => Bot::Stage(StageBot::default().with_defence(true)),
-            // Plan Task 21 (Brian, 2026-11-21): in stage 1 a close choice between
+            // Plan Task 21 (the owner, 2026-11-21): in stage 1 a close choice between
             // the two best flush suits goes by the neighbours' suits; close by
             // flush distance, or (variant) by tile count. Test bots.
             "stage-neighbour" => Bot::Stage(StageBot::default().with_neighbour(1)),
             "stage-neighbour-tiles" => Bot::Stage(StageBot::default().with_neighbour(2)),
-            // Three close suits (Brian, 2026-11-21): every suit within 1 tile of the most.
+            // Three close suits (the owner, 2026-11-21): every suit within 1 tile of the most.
             "stage-neighbour-three" => Bot::Stage(StageBot::default().with_neighbour(3)),
             // Plan Task 22: rule 2 alone (prefer 下家's suit; 上家's plays no part).
             "stage-neighbour-next" => Bot::Stage(StageBot::default().with_neighbour(4)),

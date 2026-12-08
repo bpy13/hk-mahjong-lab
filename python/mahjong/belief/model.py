@@ -24,15 +24,15 @@ With ``race=True`` (the race bot's network, ``docs/race-bot.md`` §6–7) two he
 * ``state``: 4 logits over the opponent's true state {far, one away, ready, folded};
 * ``mode``: 3 logits over the mode of its last discard {push, detour, fold}.
 
-With ``task19=True`` (Brian's required outputs, plan 2026-11-16 Task 19) the heads
+With ``task19=True`` (the owner's required outputs, plan 2026-11-16 Task 19) the heads
 ``state`` (as above; a stage log never has a fold), ``winner`` (9 logits for the whole
 row: who wins the hand and how, ``2 × relative seat`` for a self-drawn win and
-``2 × seat + 1`` for a win off a discard, 8 for a draw; Brian's five win chances are
+``2 × seat + 1`` for a win off a discard, 8 for a draw; the owner's five win chances are
 the pairs summed), ``claim`` (34 logits per opponent: P(it would claim a discard of
 that kind into a meld now)), ``dealin`` (34 logits per opponent: P(it wins on a
 discard of that kind now), the unconditional form of ``tenpai × waits``) and
 ``points`` (one value: the observer's net points for the hand / :data:`POINTS_SCALE`)
-follow. Brian's 34 numbers, P(deal-in or claim) per kind, are read out of ``dealin``
+follow. The owner's 34 numbers, P(deal-in or claim) per kind, are read out of ``dealin``
 and ``claim`` (:func:`dealin_or_claim`), so either form (per opponent, or combined)
 is available. ``crates/search/src/belief.rs`` reads the same heads by these names.
 
@@ -149,7 +149,7 @@ class BeliefConfig:
     #: (``features::encode_suits``; plan 2026-11-16 Task 19), computed from the
     #: log's packed ``order`` field, so it needs logs of layout 3 as well.
     suits: bool = False
-    #: Keep the copies-per-kind head (Brian, 2026-11-20, doubts it is still needed;
+    #: Keep the copies-per-kind head (the owner, 2026-11-20, doubts it is still needed;
     #: Task 19 fits it both ways).
     counts: bool = True
     #: Add the Task 19 heads (``state``, ``winner``, ``claim``) after the belief heads.
@@ -431,7 +431,7 @@ def dealin_or_claim(
     claim: torch.Tensor | None,
     unseen: torch.Tensor,
 ) -> torch.Tensor:
-    """Brian's 34 numbers per row: P(some opponent wins on the kind or claims it into
+    """The owner's 34 numbers per row: P(some opponent wins on the kind or claims it into
     a meld if the observer throws it now), ``1 − Π_o (1 − d_o − (1 − d_o) c_o)`` with
     ``d_o`` the ``dealin`` head (or ``tenpai_o × wait_o`` without it) and ``c_o`` the
     claim head (0 without it); 0 for a kind with no unseen copy. ``dealin`` and

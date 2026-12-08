@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! cargo run --release -p mahjong-search --example belief_ready -- \
-//!     --hand C:\Users\brian\.orchestrator\notes\mahjong-flush-game-2860.json [--from 56]
+//!     --hand $env:USERPROFILE\.orchestrator\notes\mahjong-flush-game-2860.json [--from 56]
 //! cargo run --release -p mahjong-search --example belief_ready -- \
 //!     --deals 20000 --seed 18 [--field stage] [--belief models/belief.mjnn]
 //! ```

@@ -20,7 +20,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $repo = Split-Path -Parent $PSScriptRoot
-$python = "C:\Users\brian\miniconda3\envs\mahjong\python.exe"
+$python = "$env:USERPROFILE\miniconda3\envs\mahjong\python.exe"
 $outDir = Join-Path $repo $Out
 $studyDir = Join-Path $repo $Study
 $pkg = Join-Path $outDir "pkg"

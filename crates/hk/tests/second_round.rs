@@ -526,7 +526,7 @@ fn small_four_winds_is_a_10_faan_limit_21() {
 
 #[test]
 fn earthly_hand_still_counts_after_the_dealers_concealed_kong_30() {
-    // Point 20 (Brian: "暗槓 cannot 搶"): the dealer konges 1m, then throws 5p.
+    // Point 20 (the owner: "暗槓 cannot 搶"): the dealer konges 1m, then throws 5p.
     let mut s = deal(
         no_flowers(),
         [

@@ -58,7 +58,7 @@ pub fn bot(beliefs: Beliefs) -> EvBot {
 /// discarding `R` (chasing the flush) beat `value`'s `3p`; in position 2 it
 /// raises the safe tiles' offence from about 2 to 16.5 points, so the bot no
 /// longer deals in. The doc's expected answers hold without the floor; which
-/// one Brian wants is an open question (docs/ev-bot.md §10).
+/// one the owner wants is an open question (docs/ev-bot.md §10).
 pub fn bot_without_floor(beliefs: Beliefs) -> EvBot {
     let config = EvConfig {
         pay_floor: false,

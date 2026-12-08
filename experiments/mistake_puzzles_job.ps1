@@ -15,7 +15,7 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $repo = Split-Path -Parent $PSScriptRoot
-$python = "C:\Users\brian\miniconda3\envs\mahjong\python.exe"
+$python = "$env:USERPROFILE\miniconda3\envs\mahjong\python.exe"
 $outDir = Join-Path $repo "runs\p13_puzzles_steady"
 $pkg = Join-Path $outDir "pkg"
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null

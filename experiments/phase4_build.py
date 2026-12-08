@@ -13,7 +13,7 @@ Stages (each resumes: finished work is skipped, chunked matches skip finished ch
 3. ``netpimc``   the 24-seating match {bare CNN, CNN + PIMC-48 (full rollouts), CNN +
                  PIMC-48 (leaf value, depth 6), belief-PIMC-64 (Task 7's teacher)} on
                  ``--netpimc-walls`` walls: ``runs/matches/netpimc.json``, then
-                 ``runs/matches/netpimc-verdict.json`` and ``.md``, which apply Brian's
+                 ``runs/matches/netpimc-verdict.json`` and ``.md``, which apply the owner's
                  rule (2026-10-30): a challenger replaces the search teacher only if it
                  beats it with a 95 % interval above 0 (the wall-paired bootstrap
                  interval of challenger minus teacher), and AC7 bar 3 (a search variant
@@ -300,7 +300,7 @@ def stage_evaluate(quick: bool, cnn: str) -> dict[str, Any]:
 def verdict(
     rep: dict[str, Any], names: list[str], distill_result: dict[str, Any] | None
 ) -> dict[str, Any]:
-    """Applies Brian's rule and AC7 bar 3 to the netpimc match."""
+    """Applies the owner's rule and AC7 bar 3 to the netpimc match."""
 
     def pair(i: int, j: int) -> dict[str, float]:
         """Agent ``i`` minus agent ``j`` (the report stores ``a < b``: ``a - b``)."""
@@ -338,7 +338,7 @@ def verdict(
     winners = [c for c in challengers if c["replaces_teacher"]]
     best = max(winners, key=lambda c: c["minus_teacher"]["mean"]) if winners else None
     return {
-        "rule": "use teacher unless distilled model wins significantly (Brian, 2026-10-30): a "
+        "rule": "use teacher unless distilled model wins significantly (the owner, 2026-10-30): a "
         "challenger replaces the search teacher only if challenger minus teacher has a 95 % "
         "interval (wall-paired bootstrap, chunk-combined) above 0",
         "hands": rep["hands"],
@@ -402,7 +402,7 @@ def verdict_markdown(v: dict[str, Any], evaluate_rep: dict[str, Any] | None) -> 
         lines.append(
             f"| {s['search']} | {iv(s['minus_bare'])} | {'yes' if s['beats_bare'] else 'no'} |"
         )
-    lines += ["", f"Brian's rule: **{v['decision']}** stays or becomes the search teacher."]
+    lines += ["", f"the owner's rule: **{v['decision']}** stays or becomes the search teacher."]
     if evaluate_rep is not None:
         a = evaluate_rep["agents"][0]
         lines.append(

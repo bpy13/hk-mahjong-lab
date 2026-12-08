@@ -233,7 +233,7 @@ fn ending_text(r: &HandResult, seat: usize) -> String {
     format!("{} (bot {:+})", wins.join("; "), r.deltas[seat])
 }
 
-/// The position at a first change, written for Brian.
+/// The position at a first change, written for the owner.
 fn example_text(
     k: usize,
     rec: &Rec,
@@ -753,7 +753,7 @@ fn main() {
         write_example_files(&dir, only, &chosen, &bots, &flat, &rules, &model);
         return;
     }
-    // Plain stage per hand and per discard (Brian: "dangerous moments are not rare").
+    // Plain stage per hand and per discard (the owner: "dangerous moments are not rare").
     let plain: Vec<(i32, usize, u32)> = rows.iter().flat_map(|r| r.1.clone()).collect();
     let n = plain.len() as f64;
     let dealt = plain.iter().filter(|p| p.1 == 1).count() as f64;

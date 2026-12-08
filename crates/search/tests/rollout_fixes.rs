@@ -2,7 +2,7 @@
 //! still have live tiles, keeps a flush whose wait is live, and a defending seat that
 //! is ready or one away stops feeding an obvious flush.
 //!
-//! Brian's hand (`data/brian-2026-11-09.json`, the app's kept-hand JSON) is replayed
+//! The owner's hand (`data/owner-2026-11-09.json`, the app's kept-hand JSON) is replayed
 //! from its wall and history codes; the decision at history index 85 is seat 0's pung
 //! of 8p with `4588p` and three pin pungs, where all four 5p are visible.
 
@@ -18,7 +18,7 @@ use rand::SeedableRng;
 
 const FIXTURE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/tests/data/brian-2026-11-09.json"
+    "/tests/data/owner-2026-11-09.json"
 );
 
 /// The quoted strings of the JSON array that follows `"key": [`.
@@ -28,9 +28,9 @@ fn array_after<'a>(json: &'a str, key: &str) -> Vec<&'a str> {
     body.split('"').skip(1).step_by(2).collect()
 }
 
-/// Brian's hand replayed up to (not including) history index `at`. The fixture's rules
+/// The owner's hand replayed up to (not including) history index `at`. The fixture's rules
 /// are the default rule set (faan cap 10, minimum 3, flowers, half spicy, east round).
-fn brian_at(at: usize) -> State {
+fn owner_at(at: usize) -> State {
     let json = std::fs::read_to_string(FIXTURE).expect("fixture");
     let wall: Vec<Tile> = array_after(&json, "wall").iter().map(|s| t(s)).collect();
     let history = &json[json.find("\"history\"").unwrap()..json.find("\"human_seats\"").unwrap()];
@@ -57,8 +57,8 @@ fn fast_choice(bot: &Fast, s: &State) -> Action {
 }
 
 #[test]
-fn after_brians_pung_fast_discards_the_dead_5p() {
-    let mut s = brian_at(85);
+fn after_owners_pung_fast_discards_the_dead_5p() {
+    let mut s = owner_at(85);
     assert_eq!(s.current_player(), Some(0));
     assert!(s.in_claim());
     assert_eq!(s.unseen(0)[t("5p")], 0, "all four 5p are visible to seat 0");

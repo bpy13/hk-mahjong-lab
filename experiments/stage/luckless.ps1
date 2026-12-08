@@ -16,7 +16,7 @@
 #                the hourly row has no paired figure (hands, entropy, distance only), and the
 #                hourly result is 2,000 hands against three `value` bots and 2,000 against three
 #                frozen start networks (the trainer's evaluate()). Chosen on 2026-11-23 (plan
-#                Task 29 CHANGE 16:30, Brian: "okay") after the `both` run was stopped at 1.3 h.
+#                Task 29 CHANGE 16:30, the owner: "okay") after the `both` run was stopped at 1.3 h.
 #
 # Resumable: adding the job again, with the same -Setting, continues from the last checkpoint
 # (state.json); a run that has stopped exits at once.
@@ -25,7 +25,7 @@
 # build mahjong._core into this checkout first):
 #   powershell -NoProfile -File experiments\stage\luckless.ps1 -Freeze
 # Queue:
-#   powershell -NoProfile -File C:\Users\brian\OneDrive\Documents\workspace\repo\.claude\job-queue\jobq.ps1 add -Lane gpu -Label hk-luckless -Script "<full path of this file>" -ScriptArgs "-Setting both"
+#   powershell -NoProfile -File $env:USERPROFILE\OneDrive\Documents\workspace\repo\.claude\job-queue\jobq.ps1 add -Lane gpu -Label hk-luckless -Script "<full path of this file>" -ScriptArgs "-Setting both"
 # Check:  Get-Content runs\luckless\hourly.txt ; runs\luckless\progress.txt ; runs\luckless\stopped.txt
 #
 # -DryRun: a check of this script on the cpu (4 threads), 6 minutes, a score row and a result
@@ -54,7 +54,7 @@
 # matches, so the run resumes at hour 24 and the copies' hour numbers go on from 25.) Then one
 # gpu job per 4 hours, -Hours set to the run's total at the job's end (28, 32, ... 48), each after
 # the one before: a run stopped by its time goes on when resumed with more time.
-# -Copy <hour> (cpu lane, one job after each 4-hour gpu job; Brian, 2026-11-27: "during the queued
+# -Copy <hour> (cpu lane, one job after each 4-hour gpu job; the owner, 2026-11-27: "during the queued
 # continuation training it should also match against its older version like in big2"): the copy
 # hour-<hour> (1) plus three strict `stage` on Task 29's 20,000 deals (seed 2, as -Hourly), into
 # hourly-match\hour-<hour>-vs-stage-20000.txt; (2) head to head, networks only, against the copy
@@ -69,7 +69,7 @@ param([string]$Init = 'models\stage-imitation.pt', [string]$Setting = 'both', [d
       [string]$HourList = '4,8,12,16,20,24', [int]$HourDeals = 20000)
 
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
-$python = 'C:\Users\brian\miniconda3\envs\mahjong\python.exe'
+$python = "$env:USERPROFILE\miniconda3\envs\mahjong\python.exe"
 $runs = Join-Path $repo "runs\$Run"
 $pkg = Join-Path $runs 'pkg'
 

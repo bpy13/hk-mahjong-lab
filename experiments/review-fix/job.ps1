@@ -1,6 +1,6 @@
 # Plan 2026-11-09 Task 4 (AC3) through the job queue (cpu lane). One job per variant, then
 # a compare job after both:
-#   $hkq = 'C:\Users\brian\OneDrive\Documents\workspace\repo\.claude\job-queue\jobq.ps1'
+#   $hkq = "$env:USERPROFILE\OneDrive\Documents\workspace\repo\.claude\job-queue\jobq.ps1"
 #   powershell -NoProfile -File $hkq add -Lane cpu -Script <this file> -ScriptArgs "-Variant old"
 #   powershell -NoProfile -File $hkq add -Lane cpu -Script <this file> -ScriptArgs "-Variant new"
 #   powershell -NoProfile -File $hkq add -Lane cpu -Script <this file> -ScriptArgs "-Compare" -After '<old id>,<new id>'
@@ -9,8 +9,8 @@
 # Needs runs\review-fix\pkg-old and pkg-new (the two extensions, unpacked wheels).
 param([ValidateSet('old', 'new')][string]$Variant, [switch]$Compare)
 
-$repo = 'C:\Users\brian\OneDrive\Documents\workspace\repo\hk-mahjong-lab'
-$python = 'C:\Users\brian\miniconda3\envs\mahjong\python.exe'
+$repo = "$env:USERPROFILE\OneDrive\Documents\workspace\repo\hk-mahjong-lab"
+$python = "$env:USERPROFILE\miniconda3\envs\mahjong\python.exe"
 $driver = Join-Path $repo 'experiments\review-fix\run_matches.py'
 $env:PYTHONIOENCODING = 'utf-8'
 Set-Location $repo

@@ -31,7 +31,7 @@
 //! read it through a `history` input slice; earlier networks never see it.
 //!
 //! [`encode_order`] is the same block without the 摸打 / 入章 flag ([`ORDER_LEN`]
-//! floats, plan 2026-11-16 Task 19): Brian, 2026-11-20, ruled that no bot input
+//! floats, plan 2026-11-16 Task 19): the owner, 2026-11-20, ruled that no bot input
 //! may tell a drawn tile from a hand tile ("at a real table you can also
 //! deliberately put the drawn tile in your hand ... so it's completely
 //! irrelevant"). Networks read it through an `order` input slice.

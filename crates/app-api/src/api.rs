@@ -909,7 +909,7 @@ fn compare(
     let loss = raw_loss.max(0.0);
     let loss_se = pair_se(mine, best);
     // A played move the search scores at or above the best move is `best` too
-    // (Brian, 2026-12-05); its numbers still show both scores as they are.
+    // (The owner, 2026-12-05); its numbers still show both scores as they are.
     let is_best = best.action == played || (at_or_above_is_best && raw_loss <= 0.0);
     let grade = grade_for(is_best, loss);
     let losses: Vec<(f64, f64)> = a

@@ -6,7 +6,7 @@ counts is the playing tile that ends in the hand). Claims and discards are decis
 term. For each event the **luck** is a four-seat vector: the value of the position after the
 event minus its mean over everything the event could have brought, as seen by the seat that
 drew. The value is the distilled value head (Task 40e, ``runs/p13_distill/value-distilled.mjnn``;
-Brian, 2026-12-03: "let's go with distilled to handle the luck estimation"), read from the
+The owner, 2026-12-03: "let's go with distilled to handle the luck estimation"), read from the
 drawer's view and giving every seat's expected final points (:func:`mahjong._core.net_values`).
 
 * **Draw** (:func:`draw_event`): the tiles the drawer could have drawn are the tiles hidden from

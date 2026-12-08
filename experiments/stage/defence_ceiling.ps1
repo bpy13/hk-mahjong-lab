@@ -1,6 +1,6 @@
 # Plan 2026-11-16 Task 23 (re-run by Task 27): the ceiling match of "avoid the dealing tile"
 # (cpu lane). No Python. Runs a scratch build of examples\defence_ceiling.rs (outside every checkout):
-#   $env:CARGO_TARGET_DIR = 'C:\Users\brian\.cache\hk-mahjong-t27'
+#   $env:CARGO_TARGET_DIR = "$env:USERPROFILE\.cache\hk-mahjong-t27"
 #   cargo build --release -p mahjong-search --example defence_ceiling
 # Writes runs\defence-ceiling\<Name>.txt (UTF-8) in this checkout.
 # Usage:
@@ -10,7 +10,7 @@ param(
     [int]$Seed = 23,
     [string]$Name = '',
     [int]$Threads = 12,
-    [string]$Bin = 'C:\Users\brian\.cache\hk-mahjong-t27\release\examples'
+    [string]$Bin = "$env:USERPROFILE\.cache\hk-mahjong-t27\release\examples"
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)

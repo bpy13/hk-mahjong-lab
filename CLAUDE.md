@@ -22,8 +22,8 @@ them). In PowerShell, from the repo root:
 
 ```powershell
 conda activate mahjong
-$env:PATH = "C:\Users\brian\.cargo\bin;" + $env:PATH        # rustup's cargo before the env's
-$env:PYO3_PYTHON = "C:\Users\brian\miniconda3\envs\mahjong\python.exe"
+$env:PATH = "$env:USERPROFILE\.cargo\bin;" + $env:PATH        # rustup's cargo before the env's
+$env:PYO3_PYTHON = "$env:USERPROFILE\miniconda3\envs\mahjong\python.exe"
 pip install -e ".[dev]"                                      # builds mahjong._core (~1 min)
 pip install torch --index-url https://download.pytorch.org/whl/cu130   # driver 610.88
 Push-Location web; npm install; Pop-Location                 # `npm install --prefix web` fails here

@@ -5,12 +5,12 @@
 Reads Task 42's stable relabelling (``decisions-<band>.jsonl``: the stronger bot's pick in
 ``best``, every move's EV from the stable search ``k3-n64-fast-d4`` with the distilled value
 head) and the common pool of Task 42b (``cross.jsonl``: every app bot's pick on the same 4,400
-positions). Brian's rule (2026-12-05, 2026-12-06): the best move shown is the stronger bot's
+positions). The owner's rule (2026-12-05, 2026-12-06): the best move shown is the stronger bot's
 pick; the loss is the stable EV of that pick minus the stable EV of the move played, never
 below 0 (a played move at or above the pick is "Best" alongside the pick). Every EV comes from
 the stable search. The game-agnostic rules (trivial, the line rule, accuracy) are
 :mod:`mahjong.teach.grading.lines` and :mod:`mahjong.teach.grading.accuracy`; this driver
-turns the mahjong files into that shape, derives the lines under Brian's rule and, for
+turns the mahjong files into that shape, derives the lines under the owner's rule and, for
 comparison, under the loss against the stable search's own best (``stable_loss``), and
 compares the bands on the common pool and by the loss divided by the position's stake
 (``docs/study-results/mistakes.md`` §2.4-2.5). Writes ``lines.md``, ``lines.json`` and the
@@ -56,11 +56,11 @@ TOP_BAND, MEDIUM_BAND = "net", "medium"
 #: Lines are rounded to the half point, as big2's are (players see round numbers).
 STEP = 0.5
 RATIO = 1.5
-LOSSES = ("rule", "stable")  # Brian's rule; the stable search's own best (the comparison)
+LOSSES = ("rule", "stable")  # the owner's rule; the stable search's own best (the comparison)
 
 
 def rule_loss(signed: float) -> float:
-    """Brian's rule: the loss against the stronger bot's pick, never below 0."""
+    """The owner's rule: the loss against the stronger bot's pick, never below 0."""
     return max(0.0, float(signed))
 
 
@@ -79,7 +79,7 @@ def random_loss(moves: list[dict[str, Any]]) -> float:
 
 def slim(r: dict[str, Any], keep_evs: bool = False) -> dict[str, Any]:
     """One relabelled decision in the shape of :mod:`mahjong.teach.grading.lines`, with both
-    losses: ``loss`` is Brian's rule, ``stable_loss`` the loss against the stable best.
+    losses: ``loss`` is the owner's rule, ``stable_loss`` the loss against the stable best.
     ``loss_se`` is the stable search's own noise on the played move (the paired error of its EV
     against the stable best's); ``pair_se_bound`` is the file's error of the played move
     against the pick, which is only an upper bound (the sum of two errors) when neither move is
@@ -127,7 +127,7 @@ def read_band(src: Path, band: str, want: set[tuple[str, int]]) -> list[dict[str
 
 
 def as_loss(decisions: list[dict[str, Any]], which: str) -> list[dict[str, Any]]:
-    """The decisions with ``loss`` set to Brian's rule (``rule``) or to the loss against the
+    """The decisions with ``loss`` set to the owner's rule (``rule``) or to the loss against the
     stable best (``stable``); ``loss_se`` is the stable search's own noise either way."""
     if which == "rule":
         return decisions
@@ -277,7 +277,7 @@ def cross_table(
     lines: list[float],
     s: float,
 ) -> dict[str, Any]:
-    """Each app bot on the common pool: mean loss under Brian's rule and against the stable
+    """Each app bot on the common pool: mean loss under the owner's rule and against the stable
     best (95 % ranges over positions), the paired difference to ``net``, word shares under
     ``lines``, accuracy at scale ``s``."""
     per_bot: dict[str, dict[str, list[float]]] = {b: {"rule": [], "stable": []} for b in APP_BOTS}
@@ -336,7 +336,7 @@ def markdown(res: dict[str, Any]) -> str:
                 f"{_pct(t['flat_share'])} | {_pct(t['trivial_share'])} | {t['graded']:,} |"
             )
     for which, label in (
-        ("rule", "Brian's rule (loss against the stronger bot's pick, floored at 0)"),
+        ("rule", "the owner's rule (loss against the stronger bot's pick, floored at 0)"),
         ("stable", "loss against the stable search's own best"),
     ):
         L = res["lines"][which]
@@ -398,7 +398,7 @@ def markdown(res: dict[str, Any]) -> str:
                 )
             o.append("")
     A = res["accuracy"]
-    o.append(f"## Accuracy, APL and today's best-or-good share (Brian's rule, s = {A['s']:.2f})\n")
+    o.append(f"## Accuracy, APL and today's best-or-good share (the owner's rule, s = {A['s']:.2f})\n")
     o.append(
         "| Band | Elo | Graded | APL | per-game APL SD | Accuracy | per-game SD | Best-or-good (loss <= good) |"  # noqa: E501
     )
@@ -419,7 +419,7 @@ def markdown(res: dict[str, Any]) -> str:
         f"accuracy {_num(A['spearman']['game_accuracy'])}.\n"
     )
     S = res["stake"]
-    o.append("## Own positions divided by the stake (Brian's rule)\n")
+    o.append("## Own positions divided by the stake (the owner's rule)\n")
     o.append(
         "| Band | Elo | Graded | Mean loss | Stake (random move's loss) | Loss / stake (95 % range) |"  # noqa: E501
     )
@@ -438,7 +438,7 @@ def markdown(res: dict[str, Any]) -> str:
     )
     C = res["cross"]
     o.append(
-        f"## The common pool ({C['positions']:,} positions, every app bot's pick; Brian's rule)\n"
+        f"## The common pool ({C['positions']:,} positions, every app bot's pick; the owner's rule)\n"
     )
     o.append(
         "| Bot | Elo | Mean loss (95 % range) | Minus `net` (95 % range) | Best | great | good | inaccuracy | mistake | blunder | Accuracy | Loss vs stable best |"  # noqa: E501
@@ -556,7 +556,7 @@ def write_proposal(path: Path, res: dict[str, Any]) -> None:
     p = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"task": 43}
     L = res["lines"]["rule"]
     decided = (
-        "decided (Brian, 2026-12-06): option (a) after Task 42c, the steady search picks the best "
+        "decided (the owner, 2026-12-06): option (a) after Task 42c, the steady search picks the best "
         "move and gives every EV; option (e), the lines against the steady search's own best "
         "(Task 46d)"
     )
@@ -570,14 +570,14 @@ def write_proposal(path: Path, res: dict[str, Any]) -> None:
         "share_by_band": {b: t["trivial_share"] for b, t in res["trivial"]["by_band"].items()},
     }
     p["loss"] = {
-        "rule": "Brian, 2026-12-06 (option (a) after Task 42c): the best move is the stable "
+        "rule": "the owner, 2026-12-06 (option (a) after Task 42c): the best move is the stable "
         "search's own best (k3-n64-fast-d4 + the distilled value head, highest mean); loss = its "
         "EV minus the EV of the move played, so never below 0; every EV from that search",
         "best": "only the stable search's best move is Best (no other move scores above it)",
         "display": "where the played move scores at or above the pick the app shows each move's "
-        "stable EV as it is, not a 0 difference; the grade word is still Best (Brian, 2026-12-05)",
+        "stable EV as it is, not a 0 difference; the grade word is still Best (the owner, 2026-12-05)",
     }
-    # Brian's option (e): the lines on the loss against the stable search's own best. The
+    # The owner's option (e): the lines on the loss against the stable search's own best. The
     # lines on the loss against the stronger bot's pick stay on record as the alternative.
     stable = res["lines"]["stable"]["lines"]
     p["lines"] = dict(zip(gl.LINE_NAMES, stable, strict=True))
@@ -612,7 +612,7 @@ def main() -> None:
     res = report(Path(a.src), Path(a.out))
     print((Path(a.out) / "lines.md").read_text(encoding="utf-8"))
     print(
-        "lines (Brian's rule):",
+        "lines (the owner's rule):",
         res["lines"]["rule"]["lines"],
         "accuracy s:",
         round(res["accuracy"]["s"], 3),

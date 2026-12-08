@@ -1,6 +1,6 @@
 # Plan 2026-11-16 Task 24: the paired false-alarm log (cpu lane). No Python.
 # Runs a scratch build of examples\defence_false_alarms.rs (outside every checkout):
-#   $env:CARGO_TARGET_DIR = 'C:\Users\brian\.cache\hk-mahjong-t24'
+#   $env:CARGO_TARGET_DIR = "$env:USERPROFILE\.cache\hk-mahjong-t24"
 #   cargo build --release -p mahjong-search --example defence_false_alarms
 # Reads models\belief-order.mjnn of this checkout; writes runs\defence-false-alarms\<Name>.txt (UTF-8).
 # Usage:
@@ -11,7 +11,7 @@ param(
     [string]$Bots = '',
     [string]$Name = '',
     [int]$Threads = 12,
-    [string]$Bin = 'C:\Users\brian\.cache\hk-mahjong-t24\release\examples'
+    [string]$Bin = "$env:USERPROFILE\.cache\hk-mahjong-t24\release\examples"
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)

@@ -1,5 +1,5 @@
 """Task 43b (docs/plans/2026-11-16-self-play-network.md): the mahjong driver
-`experiments/grading_lines.py` on hand-made stable decisions (Brian's rule: the stronger bot's
+`experiments/grading_lines.py` on hand-made stable decisions (the owner's rule: the stronger bot's
 pick is the best move, the stable search prices it, loss never below 0)."""
 
 from __future__ import annotations
@@ -148,7 +148,7 @@ def test_report_lines_are_monotone_and_give_the_quantiles_back(tmp_path: Path, m
         prop["rating"] == {"k": 1} and prop["status"]["rating"] == "x"
     )  # Task 43's keys untouched
     assert list(prop["lines"]) == ["great", "good", "inaccuracy", "mistake"]
-    # Brian's option (e) (Task 46d): the lines and accuracy on the loss against the stable best
+    # The owner's option (e) (Task 46d): the lines and accuracy on the loss against the stable best
     stable = res["lines"]["stable"]["lines"]
     assert list(prop["lines"].values()) == stable
     assert prop["lines_best_bot_pick"] == dict(zip(prop["lines"], L["lines"], strict=True))

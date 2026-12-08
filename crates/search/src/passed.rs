@@ -9,7 +9,7 @@
 //! hand as it was, a 入章 (a tile from the hand goes out) changes it. [`Passed`] keeps,
 //! per seat and tile, "passed, with `N` 入章 since", and [`Passed::factor`] turns
 //! that into a multiplier on the table's deal-in estimate: 0 while the lock holds,
-//! then [`PASSED_FACTOR`]`[N]` rising toward 1. A 換章 (Brian's definition: a pushing
+//! then [`PASSED_FACTOR`]`[N]` rising toward 1. A 換章 (the owner's definition: a pushing
 //! player throws a tile that was clearly useful to them, so the hand took a new
 //! shape) resets every passed tile of that seat ([`reshaped`]).
 //!
@@ -91,7 +91,7 @@ impl DiscardContext {
 /// A 換章 test: does this discard show the seat's hand took a new shape?
 pub type Reshape = fn(&DiscardContext) -> bool;
 
-/// The 換章 test the bots use (Brian's definition, public view): a tile from the
+/// The 換章 test the bots use (the owner's definition, public view): a tile from the
 /// hand that was clearly useful to the thrower, read as a tile of the suit the
 /// thrower's exposed melds show it collecting (every suited meld in one suit).
 /// Chosen by `fit_passed` among the public tests it reports (2026-11-09, 8,000

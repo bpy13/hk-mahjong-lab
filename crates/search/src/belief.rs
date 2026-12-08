@@ -12,13 +12,13 @@
 //!   `state` (far / one away / ready / folded) and `mode` (the opponent's last discard:
 //!   push / detour / fold), softmaxes. A file without them (`models/belief.mjnn`)
 //!   loads as before and leaves [`OpponentBelief::state`] and `mode` empty;
-//! * optional, the heads of plan 2026-11-16 Task 19 (Brian's required outputs):
+//! * optional, the heads of plan 2026-11-16 Task 19 (the owner's required outputs):
 //!   `dealin` (per opponent and kind, P(it wins on a discard of that kind now),
 //!   sigmoids: the unconditional form of `tenpai × waits`), `claim` (per opponent
 //!   and kind, P(it would claim a discard of that kind into a meld now), sigmoids),
 //!   `winner` (who wins the hand and how: for each relative seat self-drawn then
 //!   off a discard, then a draw; one softmax of nine, [`BeliefOutput::win_chances`]
-//!   folds it to Brian's five) and `points` (the observer's expected net points
+//!   folds it to the owner's five) and `points` (the observer's expected net points
 //!   for the hand, one value × [`POINTS_SCALE`]). Such a file may leave the
 //!   `counts` head out; the copies then follow the uniform law of the unseen
 //!   tiles ([`uniform_counts`]). [`BeliefOutput::dealin_or_claim`] merges the
@@ -137,7 +137,7 @@ impl BeliefOutput {
         out
     }
 
-    /// Brian's five win chances: P(me wins), P(next), P(across), P(previous),
+    /// The owner's five win chances: P(me wins), P(next), P(across), P(previous),
     /// P(draw), folded from the `winner` head; `None` without it.
     pub fn win_chances(&self) -> Option<[f64; 5]> {
         self.winner

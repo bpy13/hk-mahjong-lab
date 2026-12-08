@@ -7,7 +7,7 @@
 # build mahjong._core into this checkout first):
 #   powershell -NoProfile -File experiments\stage\luck_variance.ps1 -Freeze
 # Queue:
-#   powershell -NoProfile -File C:\Users\brian\OneDrive\Documents\workspace\repo\.claude\job-queue\jobq.ps1 add -Lane gpu -Label hk-luck-variance -Script "<full path of this file>"
+#   powershell -NoProfile -File $env:USERPROFILE\OneDrive\Documents\workspace\repo\.claude\job-queue\jobq.ps1 add -Lane gpu -Label hk-luck-variance -Script "<full path of this file>"
 # Check:  Get-Content runs\luck\variance.md ; Get-Content runs\luck\luck.out -Tail 20
 #
 # -DryRun: a check of this script on the cpu (4 threads): 400 hands, 64 games, chunks of 100,
@@ -15,7 +15,7 @@
 param([string]$Init = 'models\stage-imitation.pt', [switch]$Freeze, [switch]$DryRun)
 
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
-$python = 'C:\Users\brian\miniconda3\envs\mahjong\python.exe'
+$python = "$env:USERPROFILE\miniconda3\envs\mahjong\python.exe"
 $runs = Join-Path $repo 'runs\luck'
 $pkg = Join-Path $runs 'pkg'
 

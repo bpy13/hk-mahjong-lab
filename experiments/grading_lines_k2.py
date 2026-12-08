@@ -2,7 +2,7 @@
 
     python experiments/grading_lines_k2.py --src runs/p13_mistakes_k2 --out runs/p13_grading
 
-Brian, 2026-12-06: "stick with k2-n64 search for all" (expert bot, hint, review, EV). The app's
+The owner, 2026-12-06: "stick with k2-n64 search for all" (expert bot, hint, review, EV). The app's
 ``hint``, ``review`` and ``grade`` run ``k2-n64-fast-full``: the network's top 2 moves plus the
 move played, each priced on the same 64 play-outs; the best move is the highest mean of that
 set. Reads a relabelling of Task 42's hands made by ``mine_mistakes.py stable --stable
@@ -51,7 +51,7 @@ STEP, RATIO = 0.5, 1.5
 #: The app's trivial rule (`engine-settings.json`): every other scored move loses under
 #: `flat_loss` points or within `flat_z` standard errors of 0.
 FLAT_LOSS, FLAT_Z = 0.2, 1.96
-#: Line sets Brian has seen: (e) is in the app today, (a) was Task 43b's first proposal.
+#: Line sets the owner has seen: (e) is in the app today, (a) was Task 43b's first proposal.
 KNOWN = {
     "(e) 0.5 / 2 / 6 / 9": (0.5, 2.0, 6.0, 9.0),
     "(a) 0.5 / 1 / 3.5 / 5.5": (0.5, 1.0, 3.5, 5.5),

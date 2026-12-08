@@ -689,7 +689,7 @@ def size_run(
     return {str(h): mean_seconds * scored * extra * h * n_bands / 3600 for h in hands}
 
 
-# -- Task 42 (Brian, 2026-12-03): the stronger bot decides, a stable reference gives the EVs --
+# -- Task 42 (the owner, 2026-12-03): the stronger bot decides, a stable reference gives the EVs --
 #
 # "the decision should still use the stronger bot, but the EV calculation should use the more
 # stable one". The stronger bot's move (``moves[0]`` of the first labelling, Task 39's

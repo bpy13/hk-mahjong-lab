@@ -1,6 +1,6 @@
 //! Task 20: how often does the race bot pick the pure-offence discard (`rank_discards`)
 //! in early positions where every opponent is most likely two or more tiles from
-//! winning (P(ready) + P(one away) < 0.5 for each)? Brian's bar: at least 95 %.
+//! winning (P(ready) + P(one away) < 0.5 for each)? The owner's bar: at least 95 %.
 //!
 //! ```text
 //! race_offence --spec "race:belief=models/belief.mjnn" --positions 1000 --seed 5

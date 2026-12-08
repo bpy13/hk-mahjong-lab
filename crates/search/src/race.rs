@@ -1,4 +1,4 @@
-//! The race bot v0 (Brian's decisions B28), built as `docs/race-bot.md` specifies
+//! The race bot v0 (the owner's decisions B28), built as `docs/race-bot.md` specifies
 //! (plan 2026-11-09 Task 6).
 //!
 //! Every candidate action is valued by a race over the rest of the hand: each
@@ -1912,7 +1912,7 @@ impl mahjong_games::Policy<State> for RaceBot {
 mod tests {
     use super::*;
 
-    /// Task 20 (Brian, D107): early positions where every opponent is most likely two or
+    /// Task 20 (the owner, D107): early positions where every opponent is most likely two or
     /// more tiles from winning get the pure-offence discard at least 95 % of the time.
     #[test]
     fn calm_positions_take_the_offence_discard() {

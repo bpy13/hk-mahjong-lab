@@ -88,7 +88,7 @@ export default function App() {
     }
   }
   const start = (level: string, seat: number | null, rules: Rules) => open(() => api.newGame(level, seat, rules))
-  /** The next of Brian's 400 benchmark hands (or the one under way). */
+  /** The next of the owner's 400 benchmark hands (or the one under way). */
   const startBenchmark = () => open(api.benchmarkNext)
 
   // Bots move one at a time, paced for readability.
@@ -292,7 +292,7 @@ export default function App() {
             </div>
           </div>
         </section>
-        {/* Benchmark hands measure Brian alone: no study panel (plan Task 12). */}
+        {/* Benchmark hands measure the owner alone: no study panel (plan Task 12). */}
         {!benchmark && (
           <StudyPanel
             mode={mode}

@@ -82,7 +82,7 @@ LEVEL_WALLS = 500
 FINALISTS = 3
 TIMING_COUNT = 300
 TIMING_WARMUP = 30
-#: The performance core the timers are pinned to (CPUs 0-3 stay free for Brian; 4 is a P-core).
+#: The performance core the timers are pinned to (CPUs 0-3 stay free for the owner; 4 is a P-core).
 TIMING_CPU_MASK = "10"
 #: Phone time per Node time (assumed; no phone timing for mahjong in hk-games yet).
 PHONE_PER_NODE = 3.0

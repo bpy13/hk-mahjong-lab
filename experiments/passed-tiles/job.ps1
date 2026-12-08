@@ -1,6 +1,6 @@
 # Plan 2026-11-09 Task 16 (Phase 6): what the passed-win rule and the race bot's passed-tile
 # safety (Task 14) and risk read (Task 15) are worth. Queue it AFTER the review-fix jobs:
-#   powershell -NoProfile -File C:\Users\brian\OneDrive\Documents\workspace\repo\.claude\job-queue\jobq.ps1 add -Lane cpu -Script <this file> -Label passed-tiles -After 32
+#   powershell -NoProfile -File $env:USERPROFILE\OneDrive\Documents\workspace\repo\.claude\job-queue\jobq.ps1 add -Lane cpu -Script <this file> -Label passed-tiles -After 32
 # Steps: (1) rebuild the extension so the CLI has Tasks 12-15 (pip install -e, a few minutes);
 # (2) race-bot matches, 1,000 walls x 4 seatings, seed 2026; (3) the teacher sanity rows;
 # (4) summary.py writes runs\matches\passed-summary.json.
@@ -8,8 +8,8 @@
 # Check:  Get-ChildItem runs\matches\passed-*.json; Get-Content runs\matches\passed-summary.json
 param([int]$Deals = 1000, [int]$SanityDeals = 300, [switch]$SkipBuild)
 (Get-Process -Id $PID).ProcessorAffinity = [IntPtr]0xFFFF0
-$repo = 'C:\Users\brian\OneDrive\Documents\workspace\repo\hk-mahjong-lab'
-$python = 'C:\Users\brian\miniconda3\envs\mahjong\python.exe'
+$repo = "$env:USERPROFILE\OneDrive\Documents\workspace\repo\hk-mahjong-lab"
+$python = "$env:USERPROFILE\miniconda3\envs\mahjong\python.exe"
 $env:PYTHONIOENCODING = 'utf-8'
 $env:RAYON_NUM_THREADS = if ($env:HKQ_THREADS) { $env:HKQ_THREADS } else { '8' }
 Set-Location $repo
@@ -20,7 +20,7 @@ function Stamp($msg) { Write-Host ("{0:s} {1}" -f (Get-Date), $msg) }
 
 # 1. Rebuild the extension inside the job (CLAUDE.md, "Windows (this PC)").
 if (-not $SkipBuild) {
-    $env:PATH = "C:\Users\brian\.cargo\bin;" + $env:PATH
+    $env:PATH = "$env:USERPROFILE\.cargo\bin;" + $env:PATH
     $env:PYO3_PYTHON = $python
     $env:CARGO_BUILD_JOBS = '8'
     Stamp 'rebuilding the extension'

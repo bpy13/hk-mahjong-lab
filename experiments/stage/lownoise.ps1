@@ -18,7 +18,7 @@
 # build mahjong._core into this checkout first):
 #   powershell -NoProfile -File experiments\stage\lownoise.ps1 -Freeze
 # Queue:
-#   powershell -NoProfile -File C:\Users\brian\OneDrive\Documents\workspace\repo\.claude\job-queue\jobq.ps1 add -Lane gpu -Label rl-lownoise -Script "<full path of this file>"
+#   powershell -NoProfile -File $env:USERPROFILE\OneDrive\Documents\workspace\repo\.claude\job-queue\jobq.ps1 add -Lane gpu -Label rl-lownoise -Script "<full path of this file>"
 # Check:  Get-Content runs\rl-lownoise\hourly.txt ; runs\rl-lownoise\progress.txt ; runs\rl-lownoise\stopped.txt
 #
 # -DryRun: a check of this script on the cpu (4 threads), 6 minutes, a score row and a result
@@ -32,7 +32,7 @@
 param([string]$Init = 'models\stage-imitation.pt', [switch]$Freeze, [switch]$DryRun, [switch]$Final)
 
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
-$python = 'C:\Users\brian\miniconda3\envs\mahjong\python.exe'
+$python = "$env:USERPROFILE\miniconda3\envs\mahjong\python.exe"
 $runs = Join-Path $repo 'runs\rl-lownoise'
 $pkg = Join-Path $runs 'pkg'
 

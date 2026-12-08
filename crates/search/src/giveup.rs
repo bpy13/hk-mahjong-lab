@@ -1,5 +1,5 @@
 //! A give-up rule for the three-stage bot's ready hand (plan
-//! `docs/plans/2026-11-16-self-play-network.md`, Task 11; Brian, 2026-11-19: "if we
+//! `docs/plans/2026-11-16-self-play-network.md`, Task 11; the owner, 2026-11-19: "if we
 //! equip this to the stage bot, what happens? can you try").
 //!
 //! When the bot is in stage 3 and its chosen discard `t` leaves it ready, it

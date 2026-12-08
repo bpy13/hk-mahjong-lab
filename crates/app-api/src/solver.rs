@@ -176,7 +176,7 @@ pub struct EngineSettings {
     pub levels: HashMap<String, LevelKind>,
     /// `expert` plays the `expert` level only (Task 46e). `steady` names the best
     /// move of hint, review and grade and gives every expected-points number the
-    /// app shows (Brian, 2026-12-07: "any EV related task must use steady").
+    /// app shows (the owner, 2026-12-07: "any EV related task must use steady").
     pub searches: HashMap<String, SearchSpec>,
     /// Grade words in expected points lost, mildest first: a move losing less
     /// than a line's value gets its word.
@@ -298,7 +298,7 @@ fn search(
 
 /// What hint, review and grade read with the network: the `steady` search's
 /// scored moves, highest mean first. The steady search both names the best move
-/// and gives every number (Brian, 2026-12-07: "any EV related task must use
+/// and gives every number (the owner, 2026-12-07: "any EV related task must use
 /// steady"), so the best move is the one the grade lines were measured against
 /// (`docs/study-results/grading-template.md` §5.3). The `expert` search plays
 /// the expert level only. `extra` moves are always scored: a played move
@@ -340,7 +340,7 @@ mod tests {
     fn grades_follow_the_thresholds() {
         assert_eq!(grade_for(true, 5.0), "best");
         assert_eq!(grade_for(false, 0.0), "great");
-        // Brian, 2026-12-06, after the swap to the steady picker: option (e),
+        // The owner, 2026-12-06, after the swap to the steady picker: option (e),
         // 0.5 / 2 / 6 / 9 points (grading-template.md §5.3). A line's own value
         // takes the next word.
         assert_eq!(grade_for(false, 0.3), "great");
@@ -397,7 +397,7 @@ mod tests {
         let expert = search_spec("expert");
         assert_eq!((expert.candidates, expert.samples), (2, 64));
         assert_eq!((expert.rollout.as_str(), expert.leaf_depth), ("fast", None));
-        // Brian, 2026-12-07: "any EV related task must use steady": `k3-n64-fast-d4`.
+        // The owner, 2026-12-07: "any EV related task must use steady": `k3-n64-fast-d4`.
         let steady = search_spec("steady");
         assert_eq!((steady.candidates, steady.samples), (3, 64));
         assert_eq!(

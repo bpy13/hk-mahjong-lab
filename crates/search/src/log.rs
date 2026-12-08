@@ -18,7 +18,7 @@
 //! row's `view`: besides the observer's own decisions ([`capture`]), layout 3
 //! logs rows from a seat that is **not** to act ([`capture_for`]): right after
 //! its discard, after the claim window on it closed without a claim, and after
-//! an opponent claimed it, so the network can be read there (Brian, 2026-11-20:
+//! an opponent claimed it, so the network can be read there (the owner, 2026-11-20:
 //! "the solver needs to be able to re-evaluate the win-rate after hitting the
 //! tile, whether it leads to no action or it gets claimed").
 //!

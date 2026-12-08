@@ -110,7 +110,7 @@ fn position_2_deals_into_the_small_hand_to_stop_the_big_self_draw() {
     // 10-faan floor lifts every safe tile's offence from about 2 to 16.5 points,
     // so the bot keeps the safe tile (2p) instead of dealing in: the doc's
     // expected answer does not hold. Not asserted; reported in docs/ev-bot.md §10
-    // as a question for Brian.
+    // as a question for the owner.
     let d = bot(beliefs).decide(&state);
     print(&d);
     assert!(state.legal_actions_vec().contains(&d.action));

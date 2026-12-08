@@ -1,7 +1,7 @@
 """A visible-only value head taught to match the oracle critic's averaged value (plan
 2026-11-16 Task 40e).
 
-Brian, 2026-12-02, on the draw-luck page: "oracle is clearly better than heads". The hour-72
+The owner, 2026-12-02, on the draw-luck page: "oracle is clearly better than heads". The hour-72
 run (``runs/luckless48``) trained its value head with an oracle input (opponents' hands and
 the next wall tiles); the exported ``final.mjnn`` drops that input, so the head the phone runs
 (**old head**) works without an input it was trained with. The **oracle** value, the

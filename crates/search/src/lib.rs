@@ -6,7 +6,7 @@
 //! * [`bots`]: rule-based players (random, efficiency, value, defensive, fast).
 //! * [`cnn`]: the suit-shared 1-D CNN (MJNN v3, plan Task 14).
 //! * [`danger`]: a deal-in danger model fitted to simulated games ([`danger_tables`]).
-//! * [`ev`]: Brian's explicit EV bot (B15, `docs/ev-bot.md`) and the [`ev::Belief`]
+//! * [`ev`]: the owner's explicit EV bot (B15, `docs/ev-bot.md`) and the [`ev::Belief`]
 //!   interface for opponent models.
 //! * [`features`]: the observation encoding for learning.
 //! * [`labels`]: search-labelled decisions for distillation (plan Task 13).
@@ -23,7 +23,7 @@
 //! * [`risk_net`]: the risk network in place of the danger tables (plan 2026-11-16
 //!   Task 15).
 //! * [`reasons`]: reason keys (no text) for the `ev` bot and the network path.
-//! * [`route`]: the route-first bots `chain` and `route` (Brian's design, 2026-11-15).
+//! * [`route`]: the route-first bots `chain` and `route` (the owner's design, 2026-11-15).
 //! * [`stage`]: the three-stage bot `stage` (2026-11-16).
 //! * [`solo`]: offense-only estimates for each discard.
 //! * [`target_value`]: P(win), P(self-draw | win) and points by target plan

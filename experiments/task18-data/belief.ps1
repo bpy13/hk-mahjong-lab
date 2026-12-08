@@ -2,10 +2,10 @@
 # with the passed-tile block (--passed). Writes models\belief-v2.pt / .mjnn (the current
 # models\belief.* stay untouched), then the hold-out evaluation. GPU lane; about 6 GPU minutes.
 # Queue:  powershell -NoProfile -File <jobq.ps1> add -Lane gpu -Script <this file> -Label task18-belief
-# Check:  Get-Content C:\Users\brian\OneDrive\Documents\workspace\repo\hk-mahjong-lab\runs\belief-v2\train.log -Tail 3
+# Check:  Get-Content $env:USERPROFILE\OneDrive\Documents\workspace\repo\hk-mahjong-lab\runs\belief-v2\train.log -Tail 3
 (Get-Process -Id $PID).ProcessorAffinity = [IntPtr]0xFFFF0
-$repo = 'C:\Users\brian\OneDrive\Documents\workspace\repo\hk-mahjong-lab'
-$python = 'C:\Users\brian\miniconda3\envs\mahjong\python.exe'
+$repo = "$env:USERPROFILE\OneDrive\Documents\workspace\repo\hk-mahjong-lab"
+$python = "$env:USERPROFILE\miniconda3\envs\mahjong\python.exe"
 $env:PYTHONIOENCODING = 'utf-8'
 $env:PYTHONPATH = Join-Path $repo 'python'
 Set-Location $repo

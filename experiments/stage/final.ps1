@@ -9,7 +9,7 @@
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 Set-Location $root
-$py = 'C:\Users\brian\miniconda3\envs\mahjong\python.exe'
+$py = "$env:USERPROFILE\miniconda3\envs\mahjong\python.exe"
 $env:PYTHONPATH = Join-Path $root 'python'
 $where = & $py -c "import mahjong, mahjong._core; print(mahjong.__file__)"
 Write-Output "mahjong.__file__ = $where"

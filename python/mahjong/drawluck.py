@@ -1,6 +1,6 @@
 """Draw luck: every tile that could have been drawn, ranked by the network's value.
 
-Plan 2026-11-16 Task 40b (Brian, 2026-12-02: "just lay out all the possible alternatives to
+Plan 2026-11-16 Task 40b (the owner, 2026-12-02: "just lay out all the possible alternatives to
 the one drawn or claimed, and rank them among the possible options"). At a wall draw (front
 or replacement), the tiles the drawer could have drawn are the tiles hidden from them just
 before it: :meth:`HkState.observation`'s ``unseen`` counts plus the tile drawn. Bonus tiles

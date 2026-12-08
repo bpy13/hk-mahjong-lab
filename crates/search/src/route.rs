@@ -1,4 +1,4 @@
-//! The route-first bots (Brian's design, 2026-11-15).
+//! The route-first bots (the owner's design, 2026-11-15).
 //!
 //! The `value` bot heads for the *nearest* plan. These bots instead weigh every
 //! **route** (a family of finished hands: all pungs, a half flush, a value-pung
@@ -139,7 +139,7 @@ impl Route {
         )
     }
 
-    /// How the helping tiles shrink with each hit ([`chain`]). Brian's starter
+    /// How the helping tiles shrink with each hit ([`chain`]). The owner's starter
     /// guess: 0.75 for routes with chows, 0.65 for the rest (all pungs, and the
     /// limit hands, which have no chows either). A fitted table replaces it.
     fn decay(self) -> f64 {
@@ -151,7 +151,7 @@ impl Route {
     }
 }
 
-/// Brian's starting assumptions for "where can the tile come from": the share
+/// The owner's starting assumptions for "where can the tile come from": the share
 /// of an opponent's copies of a suited tile they keep (1/3) and of an honour
 /// (2/3); the rest they throw sooner or later.
 pub const SUITED_KEEP: f32 = 1.0 / 3.0;
@@ -221,7 +221,7 @@ fn completes_chow(hand: &TileCounts, t: Tile) -> bool {
 }
 
 /// How many places a helping tile `t` can come from (see the module docs and
-/// Brian's rule): own draw counts 1; a tile that wins or completes a held pair
+/// The owner's rule): own draw counts 1; a tile that wins or completes a held pair
 /// can come from any of the three opponents' throws; a chow only from the left
 /// player's.
 fn places(route: Route, hand: &TileCounts, t: Tile, wins: bool) -> f32 {

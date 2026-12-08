@@ -6,7 +6,7 @@
 # Once, before queueing (freezes the code so later edits to the tree do not change the job):
 #   powershell -NoProfile -File <this file> -Freeze
 # Queue:
-#   powershell -NoProfile -File C:\Users\brian\OneDrive\Documents\workspace\repo\.claude\job-queue\jobq.ps1 add -Lane gpu -Script <this file>
+#   powershell -NoProfile -File $env:USERPROFILE\OneDrive\Documents\workspace\repo\.claude\job-queue\jobq.ps1 add -Lane gpu -Script <this file>
 # Resume (after a restart or a failure): add the same job again. Logs resume by chunk,
 # training from its newest epoch checkpoint, matches by chunk; finished steps are skipped.
 # A finished loop (runs\race\done.json) exits at once.
@@ -16,7 +16,7 @@
 # -Repo: the checkout the job runs in (Task 20 reruns it from a worker clone, so the code that
 # is frozen is the worker's, not the standalone checkout's).
 param([string]$Root = 'runs\race', [switch]$Freeze, [switch]$Smoke,
-    [string]$Repo = 'C:\Users\brian\OneDrive\Documents\workspace\repo\hk-mahjong-lab')
+    [string]$Repo = "$env:USERPROFILE\OneDrive\Documents\workspace\repo\hk-mahjong-lab")
 
 # CPUs 0-3 stay free for the desktop; children inherit the mask. Normal priority.
 (Get-Process -Id $PID).ProcessorAffinity = [IntPtr]0xFFFF0
@@ -26,7 +26,7 @@ $job = Join-Path $repo $Root
 $pkg = Join-Path $job 'pkg'
 $log = Join-Path $job 'run.log'
 $lock = Join-Path $job 'job.pid'
-$python = 'C:\Users\brian\miniconda3\envs\mahjong\python.exe'
+$python = "$env:USERPROFILE\miniconda3\envs\mahjong\python.exe"
 New-Item -ItemType Directory -Force -Path $job | Out-Null
 
 function Log([string]$msg) {

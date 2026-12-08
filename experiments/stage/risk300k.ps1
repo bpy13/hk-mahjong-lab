@@ -36,7 +36,7 @@ param(
     [string[]]$After = @(),
     [int]$MaxGpuMinutes = 180,
     [int]$MinFreeGb = 200,
-    [string]$Bin = 'C:\Users\brian\.cache\hk-mahjong-t16\release\examples'
+    [string]$Bin = "$env:USERPROFILE\.cache\hk-mahjong-t16\release\examples"
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
@@ -44,7 +44,7 @@ Set-Location $root
 $threads = if ($env:HKQ_THREADS) { [int]$env:HKQ_THREADS } else { 8 }
 
 # The shared conda env may import another checkout's package: insist on this one.
-$py = 'C:\Users\brian\miniconda3\envs\mahjong\python.exe'
+$py = "$env:USERPROFILE\miniconda3\envs\mahjong\python.exe"
 $env:PYTHONPATH = Join-Path $root 'python'
 $where = & $py -c "import mahjong; print(mahjong.__file__)"
 Write-Output "mahjong.__file__ = $where"

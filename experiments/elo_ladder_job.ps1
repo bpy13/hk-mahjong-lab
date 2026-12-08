@@ -18,7 +18,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $repo = Split-Path -Parent $PSScriptRoot
-$python = "C:\Users\brian\miniconda3\envs\mahjong\python.exe"
+$python = "$env:USERPROFILE\miniconda3\envs\mahjong\python.exe"
 $out = Join-Path $repo "runs\p13_ladder"
 if ($Quick) { $out = Join-Path $repo "runs\p13_ladder_quick" }
 $pkg = Join-Path $out "pkg"

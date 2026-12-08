@@ -10,14 +10,14 @@
 # 1. Freeze the labeller once (a build, outside the queue):
 #      powershell -NoProfile -File <this file> -Freeze
 # 2. Queue it on the cpu lane (resumable: add it again after a failure or restart):
-#      powershell -NoProfile -File C:\Users\brian\OneDrive\Documents\workspace\repo\.claude\job-queue\jobq.ps1 add -Lane cpu -Script <this file> -Label task18-labels -ScriptArgs "-Belief 'models/belief.mjnn'"
+#      powershell -NoProfile -File $env:USERPROFILE\OneDrive\Documents\workspace\repo\.claude\job-queue\jobq.ps1 add -Lane cpu -Script <this file> -Label task18-labels -ScriptArgs "-Belief 'models/belief.mjnn'"
 #
 # Output: runs\labels-v2 (chunks, meta.json, progress.txt). A rerun with a different
 # -Belief into the same folder is refused by the labeller (one teacher per folder).
-# Check:  Get-Content C:\Users\brian\OneDrive\Documents\workspace\repo\hk-mahjong-lab\runs\labels-v2\progress.txt
+# Check:  Get-Content $env:USERPROFILE\OneDrive\Documents\workspace\repo\hk-mahjong-lab\runs\labels-v2\progress.txt
 param([switch]$Freeze, [string]$Belief = 'models/belief.mjnn', [int]$Decisions = 1000000)
 (Get-Process -Id $PID).ProcessorAffinity = [IntPtr]0xFFFF0
-$repo = 'C:\Users\brian\OneDrive\Documents\workspace\repo\hk-mahjong-lab'
+$repo = "$env:USERPROFILE\OneDrive\Documents\workspace\repo\hk-mahjong-lab"
 $job = Join-Path $repo 'runs\labels-v2-job'
 $out = Join-Path $repo 'runs\labels-v2'
 $exe = Join-Path $job 'bin\label.exe'
@@ -28,7 +28,7 @@ Set-Location $repo
 function Log([string]$msg) { Add-Content -Path $log -Value "$(Get-Date -Format s) $msg" -Encoding utf8 }
 
 if ($Freeze) {
-    $env:PATH = "C:\Users\brian\.cargo\bin;" + $env:PATH
+    $env:PATH = "$env:USERPROFILE\.cargo\bin;" + $env:PATH
     $env:CARGO_BUILD_JOBS = '8'
     & cargo build --release -p mahjong-search --example label
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

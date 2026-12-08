@@ -104,7 +104,7 @@ def new_game(body: NewGame) -> dict[str, Any]:
 
 @app.post("/api/benchmark/next")
 def benchmark_next() -> dict[str, Any]:
-    """Brian's benchmark (plan Task 12): the next unplayed wall, hints disabled,
+    """The owner's benchmark (plan Task 12): the next unplayed wall, hints disabled,
     tagged ``benchmark``. An interrupted hand comes back where it stopped."""
     try:
         s = store.benchmark_next()

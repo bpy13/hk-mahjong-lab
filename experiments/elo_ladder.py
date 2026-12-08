@@ -29,7 +29,7 @@ Two fits, both game-agnostic (``mahjong.teach.grading``, copied from Big 2):
   score = points - luck weight x luck; a session of ``--session`` walls; a 400-point gap = a
   10 : 1 session favourite; random pinned at ``--zero-rating``; ratings by weighted least
   squares over every pairing. The shared config (Big 2 Task 68b, big2 615bc3a): luck weight 1
-  at every table (Brian, 2026-12-02: "should subtract as much luck as possible"), random at
+  at every table (the owner, 2026-12-02: "should subtract as much luck as possible"), random at
   -750, sessions of 265; the Big 2 Task 68 rule ``min(1, 0.25 + R / 4000)`` and no adjustment
   are reported beside it. Session length and the zero stay flags.
 
@@ -58,7 +58,7 @@ sys.path.insert(0, str(ROOT / "python"))
 from mahjong.teach.grading import chess, elo  # noqa: E402
 
 NET = "runs/luckless48/final.mjnn"
-"""The reference network (hour 72; Brian, 2026-12-02), relative to the checkout."""
+"""The reference network (hour 72; the owner, 2026-12-02), relative to the checkout."""
 NET_H24 = "runs/luckless/final.mjnn"
 """The hour-24 network the app plays today (hk-games D137)."""
 BELIEF = "models/belief.mjnn"
@@ -757,11 +757,11 @@ KNEE_SPEC = (
 )
 """Task 39's expert, ``k2-n64-fast-full`` (phone 326 ms a move, 546 at p95)."""
 TOP_SESSION = 411
-"""Task 43c's session length (walls, Brian 2026-12-06): it puts the analysis bot at 3,000 at luck
+"""Task 43c's session length (walls, the owner 2026-12-06): it puts the analysis bot at 3,000 at luck
 weight :data:`TOP_WEIGHT`. Job 893 played the probe rounds on the earlier 443-wall, weight 1 scale;
 ``top --refit`` refits its recorded hands on this one."""
 TOP_WEIGHT = 2.2
-"""Mahjong's luck weight (Brian, 2026-12-06): score = points - weight x luck."""
+"""Mahjong's luck weight (the owner, 2026-12-06): score = points - weight x luck."""
 TOP_LEVELS = 5
 TOP_NEIGHBOURS = 3
 TOP_MAX_ROUNDS = 4
@@ -963,7 +963,7 @@ def top_report(
 
 #: The four levels kept from Task 41 (app level -> rung), weakest first.
 TEN_KEPT = {"easy": "net-t6.91", "medium": "net-t4.94", "hard": "net-t3.41", "expert": KNEE}
-#: The new levels in each gap above a kept level (Brian, 2026-12-08: one between easy and medium,
+#: The new levels in each gap above a kept level (the owner, 2026-12-08: one between easy and medium,
 #: three between medium and hard, two between hard and expert), each gap cut into equal steps.
 #: Stable app names; the four old names keep working for old rated deals.
 TEN_NEW = {

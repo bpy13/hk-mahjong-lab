@@ -1,7 +1,7 @@
 # Plan Task 18 as one queued job (detached, headless), in plan order:
 #   main 48 h, seed 2 24 h, ablation without the paired reward 6 h, ablation without the
 #   target head 6 h, then the AC8 matches (phase4_build.py --stage ppo-eval).
-# Normal priority: Brian has not allowed above-normal (docs/open-items.md).
+# Normal priority: the owner has not allowed above-normal (docs/open-items.md).
 # The Python code and extension are frozen in runs\task18\pkg\ at queue time
 # (experiments\task18_job.ps1 -Freeze), so later edits to the tree do not change the job.
 # Resume: rerun the same Invoke-CimMethod command. A finished run (final.pt) is skipped,
@@ -14,12 +14,12 @@ param([switch]$Freeze)
 # CPUs 0-3 stay free for the desktop; children inherit the mask.
 (Get-Process -Id $PID).ProcessorAffinity = [IntPtr]0xFFFF0
 
-$repo = "C:\Users\brian\OneDrive\Documents\workspace\repo\hk-mahjong-lab"
+$repo = "$env:USERPROFILE\OneDrive\Documents\workspace\repo\hk-mahjong-lab"
 $job = Join-Path $repo "runs\task18"
 $pkg = Join-Path $job "pkg"
 $log = Join-Path $job "run.log"
 $lock = Join-Path $job "job.pid"
-$python = "C:\Users\brian\miniconda3\envs\mahjong\python.exe"
+$python = "$env:USERPROFILE\miniconda3\envs\mahjong\python.exe"
 New-Item -ItemType Directory -Force -Path $job | Out-Null
 
 function Log([string]$msg) {

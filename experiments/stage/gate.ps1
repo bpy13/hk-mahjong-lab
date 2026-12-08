@@ -10,7 +10,7 @@ param(
     [string]$A, [string]$B, [string]$C, [string]$D,
     [int]$Deals = 40000,
     [int]$Seed = 1,
-    [string]$Bin = 'C:\Users\brian\.cache\hk-mahjong-t9\bin'
+    [string]$Bin = "$env:USERPROFILE\.cache\hk-mahjong-t9\bin"
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)

@@ -27,14 +27,14 @@ param(
     [string]$Device = 'cpu',
     [double]$Lr = 0.001,
     [string]$FitDir = 'runs\risk\fit',
-    [string]$Bin = 'C:\Users\brian\.cache\hk-mahjong-t15\release\examples'
+    [string]$Bin = "$env:USERPROFILE\.cache\hk-mahjong-t15\release\examples"
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 Set-Location $root
 
 # The shared conda env may import another checkout's package: insist on this one.
-$py = 'C:\Users\brian\miniconda3\envs\mahjong\python.exe'
+$py = "$env:USERPROFILE\miniconda3\envs\mahjong\python.exe"
 $env:PYTHONPATH = Join-Path $root 'python'
 $where = & $py -c "import mahjong; print(mahjong.__file__)"
 Write-Output "mahjong.__file__ = $where"

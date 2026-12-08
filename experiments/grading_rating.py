@@ -16,11 +16,11 @@ term (the mean points a seat over 4 self-play hands of the hour-72 network at te
 the same wall) into ``<out>/oldluck/<a>__<b>.json`` for the comparison. ``report``: the
 chess-style rating (:mod:`mahjong.teach.grading.chess`: random pinned at -750, the new term at
 ``--luck-weight``, default :data:`LUCK_WEIGHT`) with raw points, the old term and the new term;
-the session length that puts the best bot near 3,000 (Brian, 2026-12-02); 95 % ranges by a
+the session length that puts the best bot near 3,000 (the owner, 2026-12-02); 95 % ranges by a
 bootstrap over walls; the variance cut; the
 seats-swapped check; hands for +-100; how a player's rating moves hand by hand under
 ``deal_update``. Writes ``report.md``, ``report.json`` and ``proposal.json`` (the rating part;
-the grade lines wait on Brian's loss question of 2026-12-05).
+the grade lines wait on the owner's loss question of 2026-12-05).
 
 Resumable: a hand already in its file is not replayed; a hand with a luck line is not valued
 again. Worker processes come from ``HKQ_THREADS`` (default 8), one search thread each.
@@ -53,16 +53,16 @@ LUCK_SEATINGS = 4  # Task 40's old term: self-play hands a wall
 TOP_RATING = 3000.0
 RESAMPLES = 200
 LUCK_WEIGHT = 2.2
-"""Mahjong's luck weight (Brian, 2026-12-06, Task 43 inbox: "b, same rule but can have adjustable
+"""Mahjong's luck weight (the owner, 2026-12-06, Task 43 inbox: "b, same rule but can have adjustable
 config based on nature of the game"): the least-squares weight of job 859's hands, because the
 distilled head reads about half of a draw's real swing. The shared config's weight is 1."""
 K = 100.0
 K_PROVISIONAL = 400.0
 PROVISIONAL_HANDS = 200
-"""The hand-by-hand update (Brian, 2026-12-06, Task 43 inbox, option a): wins and losses on the
+"""The hand-by-hand update (the owner, 2026-12-06, Task 43 inbox, option a): wins and losses on the
 luck-adjusted result against each other seat, k = 100, k = 400 for a player's first 200 hands."""
 
-#: The app's bots (Task 43: "rate every app bot"); the new expert is Brian's Task 39 choice.
+#: The app's bots (Task 43: "rate every app bot"); the new expert is the owner's Task 39 choice.
 BOTS: dict[str, str] = {
     "random": "random",
     "easy": "efficiency",
@@ -721,11 +721,11 @@ def stage_report(out: Path, bots: list[str], resamples: int, weight: float = LUC
     proposal = {
         "task": 43,
         "status": {
-            "rating": "decided (Brian, 2026-12-06, Task 43 inbox): option b, the session that "
+            "rating": "decided (the owner, 2026-12-06, Task 43 inbox): option b, the session that "
             "puts the best bot at 3,000 with mahjong's own luck weight (the rule shared by every "
             "game, its settings per game); option a, wins and losses on the luck-adjusted result "
             "against each seat, k 100, k 400 for the first 200 hands",
-            "lines": "Task 43b (Brian's rule of 2026-12-05: the best bot picks, the stable "
+            "lines": "Task 43b (the owner's rule of 2026-12-05: the best bot picks, the stable "
             "search prices, loss never below 0)",
         },
         "trivial": None,

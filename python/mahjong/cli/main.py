@@ -335,7 +335,7 @@ def analyze_cmd(
 
 
 bench = typer.Typer(
-    help="Brian's 400-hand benchmark (B21): walls, progress, replay, labels.",
+    help="the owner's 400-hand benchmark (B21): walls, progress, replay, labels.",
     no_args_is_help=True,
 )
 hk.add_typer(bench, name="benchmark")
@@ -358,18 +358,18 @@ def bench_progress() -> None:
 
 @bench.command("replay")
 def bench_replay(
-    agent: Annotated[str, typer.Option(help="The agent spec to put in Brian's seat.")],
+    agent: Annotated[str, typer.Option(help="The agent spec to put in the owner's seat.")],
     out: Annotated[Path | None, typer.Option(help="Write the replay report as JSON.")] = None,
 ) -> None:
-    """Replay every finished benchmark hand with AGENT in Brian's seat; print the
-    paired margin (agent minus Brian, points per hand) with a 95% interval."""
+    """Replay every finished benchmark hand with AGENT in the owner's seat; print the
+    paired margin (agent minus the owner, points per hand) with a 95% interval."""
     res = benchmark.replay(agent)
     m = res["margin"]
     if not m["n"]:
         typer.echo("no finished benchmark hands yet")
     else:
         typer.echo(
-            f"{m['n']} hands: Brian {res['human_mean']:+.2f}, {agent} {res['agent_mean']:+.2f}, "
+            f"{m['n']} hands: the owner {res['human_mean']:+.2f}, {agent} {res['agent_mean']:+.2f}, "
             f"margin {m['mean']:+.2f} ± {m['ci95']:.2f} points/hand (95%)"
         )
     if out:
@@ -386,7 +386,7 @@ def bench_labels(
         "value"
     ),
 ) -> None:
-    """Export the positions where Brian's move and the agent's first choice differ."""
+    """Export the positions where the owner's move and the agent's first choice differ."""
     res = benchmark.labels(agent)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(res, ensure_ascii=False), "utf-8")

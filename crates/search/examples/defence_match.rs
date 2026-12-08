@@ -11,7 +11,7 @@
 //! `bot − old bot`, `bot − plain stage` and `old bot − plain stage` (plain stage
 //! is the seat's score in the all-`stage` game of the same deal).
 //!
-//! `defence_match scenario <bot spec with belief=>`: Brian's scenario (one
+//! `defence_match scenario <bot spec with belief=>`: the owner's scenario (one
 //! opponent on a 萬子 full flush, two on 筒子, my hand hopeless): every candidate
 //! discard's terms from [`mahjong_search::defence::evaluate`].
 use mahjong_games::{Game, Policy};
@@ -171,7 +171,7 @@ mod scenario {
         TileCounts::from_tiles(&parse_tiles(s).unwrap())
     }
 
-    /// Brian's scenario (2026-11-20): next seat (1) on a 萬子 full flush with
+    /// The owner's scenario (2026-11-20): next seat (1) on a 萬子 full flush with
     /// three exposed 萬子 melds and ready; across (2) and previous (3) collecting
     /// 筒子 with two melds each; me (seat 0) on turn with a scattered hand. No
     /// 萬子 in seat 1's discards, no 筒子 in seats 2 and 3's.
@@ -258,7 +258,7 @@ mod scenario {
         let candidates: Vec<Tile> = view.concealed.tiles();
         let out = model.run_for(&state, 0);
         println!(
-            "Brian's scenario: wall {} tiles, my hand {}",
+            "The owner's scenario: wall {} tiles, my hand {}",
             state.wall_remaining(),
             view.concealed
         );

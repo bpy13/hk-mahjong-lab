@@ -10,14 +10,14 @@
 #      the retrained belief model; fit_passed --belief models\belief-v2.mjnn (8,000 hands)
 # Output: runs\task18-refit\*.txt. The tables file is left changed for review (git diff).
 # Queue:  powershell -NoProfile -File <jobq.ps1> add -Lane cpu -Script <this file> -Label task18-refit
-# Check:  Get-ChildItem C:\Users\brian\OneDrive\Documents\workspace\repo\hk-mahjong-lab\runs\task18-refit
+# Check:  Get-ChildItem $env:USERPROFILE\OneDrive\Documents\workspace\repo\hk-mahjong-lab\runs\task18-refit
 (Get-Process -Id $PID).ProcessorAffinity = [IntPtr]0xFFFF0
-$repo = 'C:\Users\brian\OneDrive\Documents\workspace\repo\hk-mahjong-lab'
+$repo = "$env:USERPROFILE\OneDrive\Documents\workspace\repo\hk-mahjong-lab"
 $out = Join-Path $repo 'runs\task18-refit'
 $bin = Join-Path $out 'bin'
 New-Item -ItemType Directory -Force $bin | Out-Null
 Set-Location $repo
-$env:PATH = "C:\Users\brian\.cargo\bin;" + $env:PATH
+$env:PATH = "$env:USERPROFILE\.cargo\bin;" + $env:PATH
 $env:CARGO_BUILD_JOBS = '8'
 $env:RAYON_NUM_THREADS = if ($env:HKQ_THREADS) { $env:HKQ_THREADS } else { '8' }
 $examples = Join-Path $repo 'target\release\examples'

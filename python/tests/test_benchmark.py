@@ -1,6 +1,6 @@
-"""Brian's benchmark (plan Task 12): fixed walls, the API, replay, label export.
+"""The owner's benchmark (plan Task 12): fixed walls, the API, replay, label export.
 
-`value` plays 20 hands in Brian's seat through the API, so the replay of `value`
+`value` plays 20 hands in the owner's seat through the API, so the replay of `value`
 must reproduce every hand exactly (margin 0), while `defensive` gives a margin
 with an interval and disagreements to label.
 """
@@ -26,7 +26,7 @@ HANDS = 20
 
 
 def play_benchmark_hand(agent: str) -> dict[str, Any]:
-    """Starts the next benchmark hand and plays Brian's seat with ``agent``,
+    """Starts the next benchmark hand and plays the owner's seat with ``agent``,
     seeded exactly as the replay seeds it."""
     g: dict[str, Any] = client.post("/api/benchmark/next").json()
     for _ in range(2000):
@@ -47,7 +47,7 @@ def play_benchmark_hand(agent: str) -> dict[str, Any]:
 @pytest.fixture(scope="module")
 def hands_dir(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
     """20 hands played by `value` through the API, logged in a temporary folder
-    (never Brian's runs/benchmark/hands)."""
+    (never the owner's runs/benchmark/hands)."""
     d = tmp_path_factory.mktemp("hands")
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("MAHJONG_BENCHMARK_HANDS_DIR", str(d))
@@ -148,7 +148,7 @@ def test_replay_defensive_prints_a_margin_with_an_interval(
     res = json.loads(out.read_text("utf-8"))
     assert res["margin"]["n"] == HANDS
     assert math.isfinite(res["margin"]["ci95"]) and res["margin"]["ci95"] > 0
-    # Bots meet the same moves until the agent first differs from Brian.
+    # Bots meet the same moves until the agent first differs from the owner.
     assert any(h["diverged_at"] is not None for h in res["hands"])
 
 

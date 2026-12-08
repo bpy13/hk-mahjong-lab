@@ -3,7 +3,7 @@
 //!
 //! Task 11's rule ([`crate::giveup`]) compared a formula for the value of staying
 //! ready with the expected loss of the chosen tile, and lost 0.63 ± 0.17 points a
-//! hand. Brian, 2026-11-19: "you compared offensive EV to the deal-in EV.
+//! hand. The owner, 2026-11-19: "you compared offensive EV to the deal-in EV.
 //! realistically the opponent if ready also should have their own offensive EV
 //! ... overestimating the deal-in EV as it should only be the difference between
 //! the deal-in EV and the opponent offensive EV." Here nothing is a formula: at a
@@ -24,7 +24,7 @@
 //! opponents' hands would throw away the hands they built, so the label would not
 //! be the real cost of the tile; averaged over positions that look alike from the
 //! seat, labels from true hands are the expected result given what the seat sees.
-//! Brian: "The probability you feed is not the probability of losing with that
+//! The owner: "The probability you feed is not the probability of losing with that
 //! tile"). All four seats play `stage` after the discard; the folded hand keeps
 //! throwing its smallest-loss tile ([`crate::giveup::fold_tile`]) until a stage 3
 //! discard leaves it ready again, then plays `stage` as before (Task 11's

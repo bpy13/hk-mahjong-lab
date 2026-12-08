@@ -2,8 +2,8 @@
 #
 # Start detached (rerun the same command to resume; finished chunks are kept):
 #   Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
-#     CommandLine = 'conhost.exe --headless powershell.exe -NoProfile -File "C:\Users\brian\OneDrive\Documents\workspace\repo\hk-mahjong-lab\experiments\task13_label.ps1"';
-#     CurrentDirectory = 'C:\Users\brian\OneDrive\Documents\workspace\repo\hk-mahjong-lab' }
+#     CommandLine = 'conhost.exe --headless powershell.exe -NoProfile -File "$env:USERPROFILE\OneDrive\Documents\workspace\repo\hk-mahjong-lab\experiments\task13_label.ps1"';
+#     CurrentDirectory = "$env:USERPROFILE\OneDrive\Documents\workspace\repo\hk-mahjong-lab" }
 #
 # What it does:
 # 1. Keeps logical CPUs 0-3 free for the desktop (affinity 0xFFFF0, inherited by the
@@ -22,7 +22,7 @@
 param([switch]$DryRun)
 (Get-Process -Id $PID).ProcessorAffinity = [IntPtr]0xFFFF0
 
-$repo = "C:\Users\brian\OneDrive\Documents\workspace\repo\hk-mahjong-lab"
+$repo = "$env:USERPROFILE\OneDrive\Documents\workspace\repo\hk-mahjong-lab"
 $job = Join-Path $repo "runs\labels-job"
 $out = Join-Path $repo "runs\labels"
 $log = Join-Path $job "run.log"

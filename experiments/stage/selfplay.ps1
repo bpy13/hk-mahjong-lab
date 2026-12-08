@@ -17,7 +17,7 @@
 # build mahjong._core into this checkout first):
 #   powershell -NoProfile -File experiments\stage\selfplay.ps1 -Freeze
 # Queue (Init: Task 4's imitation network, by default models\stage-imitation.pt; a SuitCNN .pt):
-#   powershell -NoProfile -File C:\Users\brian\OneDrive\Documents\workspace\repo\.claude\job-queue\jobq.ps1 add -Lane gpu -Label rl-stage -Script "<full path of this file>" -ScriptArgs "-Init <full path of the .pt>"
+#   powershell -NoProfile -File $env:USERPROFILE\OneDrive\Documents\workspace\repo\.claude\job-queue\jobq.ps1 add -Lane gpu -Label rl-stage -Script "<full path of this file>" -ScriptArgs "-Init <full path of the .pt>"
 # Check:  Get-Content runs\rl-stage\progress.txt ; runs\rl-stage\log.json ; runs\rl-stage\stopped.txt
 #
 # -DryRun: the Task 5 check on the cpu (4 threads), times scaled down (save every 2 min, a result
@@ -26,7 +26,7 @@
 param([string]$Init = 'models\stage-imitation.pt', [switch]$Freeze, [switch]$DryRun)
 
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
-$python = 'C:\Users\brian\miniconda3\envs\mahjong\python.exe'
+$python = "$env:USERPROFILE\miniconda3\envs\mahjong\python.exe"
 $runs = Join-Path $repo 'runs\rl-stage'
 $pkg = Join-Path $runs 'pkg'
 

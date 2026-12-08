@@ -1,4 +1,4 @@
-// Brian's 400-hand benchmark (plan Task 12): labels for the 基準測試 button.
+// The owner's 400-hand benchmark (plan Task 12): labels for the 基準測試 button.
 import type { BenchmarkProgress, GameView } from './api'
 
 export const BENCHMARK_TAG = 'benchmark'

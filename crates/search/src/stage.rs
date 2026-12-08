@@ -1,4 +1,4 @@
-//! The three-stage bot `stage` (plan agreed with Brian, 2026-11-16). No table.
+//! The three-stage bot `stage` (plan agreed with the owner, 2026-11-16). No table.
 //!
 //! Four lines of play: half flush (with full flush and its all-pungs forms),
 //! all pungs, thirteen orphans, all chows. The line with the lowest distance
@@ -51,7 +51,7 @@ const LINES: [Line; 4] = [Line::Flush, Line::Pungs, Line::Orphans, Line::Chows];
 /// Distance of a line with no feasible target.
 const FAR: i8 = 99;
 /// All chows leads only when it is this many tiles closer than every other line
-/// (Brian chose 4 on 2026-11-16 after the 40,000-deal matches; his first plan said 2; the env var `STAGE_CHOWS_LEAD` overrides it for test matches).
+/// (The owner chose 4 on 2026-11-16 after the 40,000-deal matches; his first plan said 2; the env var `STAGE_CHOWS_LEAD` overrides it for test matches).
 fn chows_lead() -> i8 {
     static LEAD: std::sync::OnceLock<i8> = std::sync::OnceLock::new();
     *LEAD.get_or_init(|| {
@@ -195,7 +195,7 @@ fn connection(hand: &TileCounts, t: Tile) -> i32 {
     n
 }
 
-/// An edge pair (Brian, 2026-11-16: "lone-pair is é‚Šå¼µ, 1 or 9, 2 or 8 when 1 or 9
+/// An edge pair (the owner, 2026-11-16: "lone-pair is é‚Šå¼µ, 1 or 9, 2 or 8 when 1 or 9
 /// absent respectively"): a pair of 1s or 9s, or of 2s with no 1 in the hand, or of 8s
 /// with no 9 in the hand. "Absent" is read as absent from the own hand (my reading).
 fn edge_pair(hand: &TileCounts, t: Tile) -> bool {
@@ -315,7 +315,7 @@ impl Neighbours {
 /// A seat's flush suit read from public facts only (plan Task 21): the suit of
 /// its open suited sets when they are all of one suit (mixed suits: unknown);
 /// with no open suited set, the one suit it has thrown no tile of while it has
-/// thrown at least one tile of each of the other two (Brian, 2026-11-21: "If
+/// thrown at least one tile of each of the other two (the owner, 2026-11-21: "If
 /// never discarded while others discarded (so thrown least by 1 at minimum)
 /// then that is good enough indication"); otherwise unknown. Concealed kongs do
 /// not count as open sets.
@@ -386,7 +386,7 @@ pub type Memo = RefCell<HashMap<(TileCounts, TileCounts), f64>>;
 /// goes one step further: every draw that brings the hand to one from ready,
 /// weighted by its chance, times the best one-from-ready value after a discard
 /// that keeps it there. That reading of "stage 3 from two from ready" is the
-/// builder's, not Brian's (Brian said only "2 from ready", 2026-11-16).
+/// builder's, not the owner's (the owner said only "2 from ready", 2026-11-16).
 /// Every other hand gets [`near_value`] (unchanged from the one-from-ready bot).
 pub fn stage3_value(view: &SeatView, reach: i8, memo: &Memo) -> f64 {
     if reach < 2 || faan_dist(view) != 2 {
@@ -502,14 +502,14 @@ pub struct DiscardFigures {
 /// The three-stage bot. The number is the version of the stage 1 pung rule for a
 /// suited tile while the half flush leads:
 /// 1 = a pair with no tile of the hand within two steps (my first reading);
-/// 2 = an edge pair (Brian's correction, 2026-11-16);
+/// 2 = an edge pair (the owner's correction, 2026-11-16);
 /// 3 = an edge pair, or a tile of the flush suit when the hand holds three pairs or
-///     triplets of flush-suit tiles and honours (Brian, 2026-11-16: "there should be 3
+///     triplets of flush-suit tiles and honours (the owner, 2026-11-16: "there should be 3
 ///     pair/trip ready for the half-suit"). The claimed pair counts as one of the three
 ///     (my reading).
 ///
 /// `ready` is the faan distance at which stage 3 starts: 1 = one from ready (the
-/// first build; default), 2 = two from ready (Brian, 2026-11-16: "I mean 2 from
+/// first build; default), 2 = two from ready (the owner, 2026-11-16: "I mean 2 from
 /// ready, not 2 from winning"; the scoring there is the builder's reading, see
 /// [`stage3_value`]).
 ///
@@ -518,12 +518,12 @@ pub struct DiscardFigures {
 /// of stage 2):
 /// 0 = it may (the first build, measured at +2.54 against three value bots; bot
 ///     `stage-gate0`);
-/// 1 = it may not, even when ready: it plays stage 1 (Brian, 2026-11-16: "make
+/// 1 = it may not, even when ready: it plays stage 1 (the owner, 2026-11-16: "make
 ///     phase 3 the extra requirement that is found in phase 2 as well, no
 ///     irrelevant tile for top priority route"; and "use strict version as
 ///     default": the default, set by [`StageBot::new`]);
 /// 2 = like 1, but a ready hand stays in stage 3 (the watch session's variant, for
-///     comparison; not Brian's words).
+///     comparison; not the owner's words).
 ///
 /// Leads other than the flush have no outside tile, so stage 3 starts there as
 /// with gate 0 (the watch session's reading).
@@ -554,12 +554,12 @@ pub struct DiscardFigures {
 /// without `reading`.
 ///
 /// `neighbour` switches on the flush suit chosen by the neighbours' suits
-/// (plan Task 21; Brian, 2026-11-21: "if top two choices were close (within 1
+/// (plan Task 21; the owner, 2026-11-21: "if top two choices were close (within 1
 /// tiles), then always choose: 1. The one that is different from your 上家 2.
 /// The one that is the same as your 下家"; "Prefer 1 over 2, and choose both if
 /// possible"): 0 = off (the default); 1 = close means flush distances at most 1
 /// apart (bot `stage-neighbour`); 2 = close means tile counts at most 1 apart
-/// (bot `stage-neighbour-tiles`; Brian's rule, 2026-11-21); 3 = every suit
+/// (bot `stage-neighbour-tiles`; the owner's rule, 2026-11-21); 3 = every suit
 /// within 1 tile of the suit with most tiles is a candidate (bot
 /// `stage-neighbour-three`); 4 = rule 2 alone, close by tile count as in 2,
 /// 上家's suit plays no part (bot `stage-neighbour-next`, plan Task 22). Stage 1
@@ -574,12 +574,12 @@ pub struct DiscardFigures {
 /// the threshold; no such tile, no change. 0 (the default) is off; nothing
 /// without `reading`.
 ///
-/// `early` switches on the early-game fixes of plan Task 30 (Brian,
+/// `early` switches on the early-game fixes of plan Task 30 (the owner,
 /// 2026-11-23, on deal 99000316: "The early game algorithm needs fixing"), a
 /// bit each, 0 (the default) plays exactly as before. They act only in stage 1,
 /// among the throws tied on the leading line's distance, faan and helpers:
 /// [`EARLY_SUIT`] a suited tile outside the best flush suit goes before a tile
-/// of that suit or an honour (Brian: "it's a tiebreaker for all pungs but not
+/// of that suit or an honour (the owner: "it's a tiebreaker for all pungs but not
 /// for half flush"; bot `stage-early-suit`); [`EARLY_FAR`] a far line counts
 /// for nothing in the other lines' distances: a line counts only within 1 tile
 /// of the leading line, each line read with its handicap (thirteen orphans
@@ -782,7 +782,7 @@ impl StageBot {
     /// is not 上家's and is 下家's beats one that is neither; when the two rules
     /// point to different suits, rule 1 (not 上家's) wins. Mode 4 (plan Task
     /// 22): close as in mode 2, and only rule 2 counts: 下家's suit beats the
-    /// other, 上家's suit plays no part. Mode 3 (Brian,
+    /// other, 上家's suit plays no part. Mode 3 (the owner,
     /// 2026-11-21: "The new stage 1 rules could also be split between 3
     /// flushes"; "Second and third are to be considered when only 1 less tile
     /// than the flush with most tiles"): every suit whose tile count is at most
@@ -1474,7 +1474,7 @@ mod tests {
 
     #[test]
     fn flush_throws_the_third_suit_and_keeps_honours() {
-        // Brian's hand (2026-11-16): 8p goes before West.
+        // The owner's hand (2026-11-16): 8p goes before West.
         let (tile, note) = pick("678m8p12366sWNWhWhG");
         assert_eq!(note.line, Some(Line::Flush));
         assert_eq!(note.stage, 1);
@@ -1662,7 +1662,7 @@ mod tests {
         bot.pick_discard(&v, &c, &mut rand::rngs::StdRng::seed_from_u64(1))
     }
 
-    /// Brian's example (2026-11-16): one from ready while it still holds 1m and 5p.
+    /// The owner's example (2026-11-16): one from ready while it still holds 1m and 5p.
     const OUTSIDE: &str = "11123456789s1m5p";
 
     #[test]
@@ -1850,7 +1850,7 @@ mod tests {
 
     #[test]
     fn neighbour_rules_both_and_rule_one_first() {
-        // Brian, 2026-11-21: "Prefer 1 over 2, and choose both if possible".
+        // The owner, 2026-11-21: "Prefer 1 over 2, and choose both if possible".
         // 筒 meets both rules (not 上家's, 下家's): chosen.
         assert_eq!(thrown(CLOSE, ON, "mp"), (M, true));
         // 萬 meets both: kept.

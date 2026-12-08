@@ -9,7 +9,7 @@
 
 Input: the stable relabelling of Task 42 (``runs/p13_mistakes_stable``). Task 44c: the answer is
 the steady search's best (``k3-n64-fast-d4``, distilled value head: ``stable_best``), every EV is
-its own (Brian, 2026-12-07: "any EV related task must use steady"); Task 44 took the stronger
+its own (the owner, 2026-12-07: "any EV related task must use steady"); Task 44 took the stronger
 bot's pick (``k3-n128-fast-full``). Outputs go to ``runs/p13_puzzles_steady``.
 
 ``cands``: a decision is a candidate when it is not trivial (forced or flat), the band's bot lost
@@ -107,7 +107,7 @@ def read(path: Path) -> list[dict[str, Any]]:
 
 
 def lines_of(which: str = "proposal") -> dict[str, float]:
-    """The grade lines (points): ``proposal`` is Brian's (option (e), Task 46d), ``today`` the
+    """The grade lines (points): ``proposal`` is the owner's (option (e), Task 46d), ``today`` the
     old app lines."""
     if which == "today":
         return {"great": 0.3, "good": 1.0, "inaccuracy": 3.0, "mistake": 8.0}
@@ -267,7 +267,7 @@ def knee_below_random(gp: dict[str, float]) -> bool:
 
 def rung_table() -> dict[str, dict[str, Any]]:
     """The rungs a puzzle is rated on (Task 44b): every bot of ``ladder.json``'s ``top`` scale
-    (411-wall sessions, luck weight 2.2; Brian, 2026-12-06) with spec, temperature and rating.
+    (411-wall sessions, luck weight 2.2; the owner, 2026-12-06) with spec, temperature and rating.
     ``expert`` (``k3-n128``, 3,008) is left out: Task 44 had it name the best move; since Task 44c
     the steady search does, but 16 plays of ``k3-n128`` a puzzle would cost about as much as the
     rest of the solve, and ``expert-knee`` (3,019) already tops the scale."""

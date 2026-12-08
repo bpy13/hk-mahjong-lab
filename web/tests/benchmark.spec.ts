@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test'
 // Plays one benchmark hand (plan Task 12) in the browser: the 基準測試 button shows
 // "n / 400", the hand has no study panel and no review, and the count goes up by one.
 // The server logs these hands under web/test-results/ (playwright.config.ts), never
-// in Brian's runs/benchmark/hands.
+// in the owner's runs/benchmark/hands.
 test('play one benchmark hand', async ({ page }) => {
   await page.goto('/?botDelay=0')
   const start = page.getByTestId('benchmark-start')

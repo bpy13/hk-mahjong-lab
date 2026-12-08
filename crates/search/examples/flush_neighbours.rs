@@ -5,7 +5,7 @@
 //! (default `stage-neighbour` and `stage-neighbour-tiles`; plan Task 21 added
 //! `stage-neighbour-three`), two of the test bot and two plain `stage`,
 //! seated new, new, old, old in playing order, the table rotated through the
-//! four winds on each deal (Brian, 2026-11-21: "if 2v2 and adjacent config, the
+//! four winds on each deal (the owner, 2026-11-21: "if 2v2 and adjacent config, the
 //! original version that has the new version as previous seat would have a lower
 //! EV than it's copy at its next seat"; "Can just use the second one?"). Each
 //! rotation is also played by four plain `stage` on the same wall and random
@@ -28,7 +28,7 @@
 //! where three suits were candidates at least once, and where its choice
 //! differed from the two-suit rule's at least once.
 //!
-//! `flush_neighbours one <deals> [seed] [bot...]` (plan Task 22; Brian,
+//! `flush_neighbours one <deals> [seed] [bot...]` (plan Task 22; the owner,
 //! 2026-11-21: "1v3 is good, go ahead"): for each test bot (default
 //! `stage-neighbour-tiles` and `stage-neighbour-next`) on the same deals, one
 //! test bot and three plain `stage`, the test bot rotated through the four

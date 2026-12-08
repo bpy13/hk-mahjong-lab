@@ -256,7 +256,7 @@ fn row_27_claimed_pung_is_exposed() {
     assert!(!s.has(Pattern::FourConcealedPungs) && s.has(Pattern::AllPungs));
 }
 
-/// The three rule points Brian kept on 2026-11-23 against the Association's
+/// The three rule points the owner kept on 2026-11-23 against the Association's
 /// rulebook (ADR 0005, points 2, 3 and 4): one check each, with flowers in play.
 #[test]
 fn kept_rules_adr_0005_6_and_rows_2_27() {

@@ -1,7 +1,7 @@
 # Plan 2026-11-16 Task 30: the early-game variants of the three-stage bot, each one
 # against three plain `stage`, every rotation beside its all-plain twin (cpu lane).
 # No Python. Runs a scratch build of examples\flush_neighbours.rs (outside every checkout):
-#   $env:CARGO_TARGET_DIR = 'C:\Users\brian\.cache\hk-mahjong-t30'
+#   $env:CARGO_TARGET_DIR = "$env:USERPROFILE\.cache\hk-mahjong-t30"
 #   cargo build --release -p mahjong-search --example flush_neighbours
 # Writes runs\early\<Name>.txt (UTF-8) in this checkout.
 # Usage:
@@ -11,7 +11,7 @@ param(
     [int]$Seed = 30,
     [string]$Name = '',
     [int]$Threads = 12,
-    [string]$Bin = 'C:\Users\brian\.cache\hk-mahjong-t30\release\examples'
+    [string]$Bin = "$env:USERPROFILE\.cache\hk-mahjong-t30\release\examples"
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
