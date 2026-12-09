@@ -39,6 +39,36 @@ impl Model {
         &self.agent
     }
 
+    /// The model's move for a uniform number `u` in `[0, 1)`: exactly the move
+    /// the sampling agent plays when its generator hands it `u` (a legal win
+    /// outright, a single legal move outright, otherwise the move whose stretch
+    /// of the cumulative probabilities, in the order of `legal`, contains `u`).
+    /// With the same `u`, two positions that differ a little mostly get the same
+    /// move, which is what keeps paired play-outs together.
+    pub fn choose_at(&self, state: &State, legal: &[Action], u: f64) -> Action {
+        if let Some(&w) = legal
+            .iter()
+            .find(|a| matches!(a, Action::Win | Action::SelfDrawnWin))
+        {
+            return w;
+        }
+        if legal.len() == 1 {
+            return legal[0];
+        }
+        let scores = self.net.scores(state, legal);
+        let top = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max) as f64;
+        let weights: Vec<f64> = scores.iter().map(|&x| (x as f64 - top).exp()).collect();
+        let total: f64 = weights.iter().sum();
+        let mut x = u * total;
+        for (a, w) in legal.iter().zip(&weights) {
+            if x < *w {
+                return *a;
+            }
+            x -= w;
+        }
+        legal[legal.len() - 1]
+    }
+
     /// The natural log of the model's probability of each move in `legal` (the
     /// legal moves of the player to act in `state`, in the same order): a legal
     /// win has probability 1 and every other move 0 (`-inf`); a single legal move

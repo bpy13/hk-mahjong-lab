@@ -517,6 +517,33 @@ fn the_models_probabilities_are_its_sampling_frequencies() {
         let se = (p * (1.0 - p) / n as f64).sqrt();
         assert!((*c as f64 / n as f64 - p).abs() < 4.5 * se + 1e-4);
     }
+    // `choose_at` is the agent's rule with the uniform number handed in.
+    let mut r1 = ChaCha8Rng::seed_from_u64(4);
+    let mut r2 = ChaCha8Rng::seed_from_u64(4);
+    for _ in 0..200 {
+        let a = m.agent().choose(&s, &legal, &mut r1);
+        assert_eq!(m.choose_at(&s, &legal, r2.gen::<f64>()), a);
+    }
+}
+
+#[test]
+fn paired_playouts_share_their_random_numbers() {
+    let m = model(10, 1.5);
+    let p = positions(&m, 17, 1, 0).remove(0);
+    let rec = record(&p);
+    // A play-out is a function of the state, the move and the seed alone, so two
+    // moves on one seed meet the same numbers seat by seat.
+    for &mv in rec.legal.iter().take(3) {
+        let once: Vec<i32> = (0..12)
+            .map(|k| play_move(&rec.state, rec.observer, mv, &m, k).unwrap())
+            .collect();
+        let again: Vec<i32> = (0..12)
+            .map(|k| play_move(&rec.state, rec.observer, mv, &m, k).unwrap())
+            .collect();
+        assert_eq!(once, again);
+    }
+    // An illegal first move is refused.
+    assert!(play_move(&rec.state, rec.observer, Action::Win, &m, 0).is_none());
 }
 
 #[test]
