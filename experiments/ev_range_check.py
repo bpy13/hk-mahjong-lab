@@ -2,9 +2,13 @@
 `docs/study-results/2026-12-10-hint-ev-range-check.md` from the files the `evcheck`
 program writes (`crates/evcheck`, queued by `experiments/ev_range_check_job.ps1`).
 
-    python experiments/ev_range_check.py report   --run runs/evcheck/main [--out summary.json]
-    python experiments/ev_range_check.py validate --run runs/evcheck/validate [--out validate.json]
-    python experiments/ev_range_check.py subset   --run runs/evcheck/main --big runs/evcheck/big
+    python experiments/ev_range_check.py report   --run runs/evcheck/main
+                                                  [--big runs/evcheck/big] [--out summary.json]
+    python experiments/ev_range_check.py validate --run runs/evcheck/val-sampler [--out v.json]
+    python experiments/ev_range_check.py subset   --big runs/evcheck/big [--out big.json]
+
+`report --big` adds the positions of the big run (more layouts on fewer positions), cut to
+the first `--layouts` layouts of each half so that every position has the same benchmark size.
 
 Words used below (the study explains them with examples):
 
@@ -19,12 +23,14 @@ Words used below (the study explains them with examples):
 from __future__ import annotations
 
 import argparse
+import contextlib
 import glob
 import json
 import math
 import os
 import sys
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 import numpy as np
 
@@ -38,7 +44,8 @@ CLOSE = [(0.0, 0.5), (0.5, 2.0), (2.0, 6.0), (6.0, 1e9)]
 class Pos:
     """One position of a `run`: benchmark halves, stated EVs and the hint's moves."""
 
-    def __init__(self, d: dict[str, Any]):
+    def __init__(self, d: dict[str, Any], layouts: int = 0, skip: int = 0):
+        """`layouts` > 0 keeps that many layouts of each half, after the first `skip`."""
         self.id: int = d["id"]
         self.seat: int = d["seat"]
         self.discards: int = d["discards"]
@@ -46,6 +53,9 @@ class Pos:
         self.win_legal: bool = d["win_legal"]
         self.legal: list[int] = d["legal"]
         self.points = [np.asarray(h["points"], dtype=float) for h in d["halves"]]
+        if layouts or skip:
+            self.points = [pt[skip : skip + layouts if layouts else None] for pt in self.points]
+        self.mix: dict[str, Any] | None = d.get("mix")
         self.b = [p.mean(axis=0) for p in self.points]
         self.bm = (self.b[0] + self.b[1]) / 2.0
         self.s = np.asarray([st["mean"] for st in d["stated"]], dtype=float)
@@ -63,13 +73,36 @@ class Pos:
         self.hidden_drawn: int = d.get("hidden_drawn", 0)
 
 
-def load_run(folder: str) -> list[Pos]:
-    """Every position file of a run folder, by id."""
+def load_run(folder: str, layouts: int = 0, skip: int = 0) -> list[Pos]:
+    """Every position file of a run folder, by id (see `Pos` for `layouts`, `skip`)."""
     out = []
     for f in sorted(glob.glob(os.path.join(folder, "pos-*.json"))):
         with open(f, encoding="utf-8") as fh:
-            out.append(Pos(json.load(fh)))
+            out.append(Pos(json.load(fh), layouts, skip))
     return out
+
+
+def mix_summary(ps: list[Pos]) -> dict[str, Any]:
+    """The mixing measure over positions: how far (share of the opponents' concealed
+    tiles that differ) a sample is from the real layout, and from a sample of the other
+    walk. Equal when the walks have forgotten their start; see the study, section 4."""
+    m = [p.mix for p in ps if p.mix]
+    if not m:
+        return {}
+    to_real = np.array([(x["truth_a"] + x["truth_b"]) / 2 for x in m])
+    between = np.array([x["a_b"] for x in m])
+    d = between - to_real
+    return {
+        "positions": len(m),
+        "sample_to_real": float(to_real.mean()),
+        "sample_to_sample_of_other_walk": float(between.mean()),
+        "difference": [
+            float(d.mean()),
+            float(d.std(ddof=1) / math.sqrt(len(d))) if len(d) > 1 else float("nan"),
+        ],
+        "ratio": float(between.mean() / to_real.mean()) if to_real.mean() > 0 else float("nan"),
+        "next_sample_same_walk": [float(np.mean([x["lag"][i] for x in m])) for i in range(6)],
+    }
 
 
 # ----- the estimators (one position at a time, pooled afterwards) --------------------
@@ -208,8 +241,14 @@ def bench_error_terms(p: Pos) -> dict[str, float]:
     diid = sum(float(x.var(axis=0, ddof=1).sum()) / len(x) for x in d) / 4.0
     sd_pair = float(np.mean([x.std(axis=0, ddof=1).mean() for x in d])) if others else float("nan")
     return {
-        "n": float(m), "half": half, "iid": iid, "batch": batch,
-        "dn": float(len(others)), "dhalf": dhalf, "diid": diid, "sd_pair": sd_pair,
+        "n": float(m),
+        "half": half,
+        "iid": iid,
+        "batch": batch,
+        "dn": float(len(others)),
+        "dhalf": dhalf,
+        "diid": diid,
+        "sd_pair": sd_pair,
         "sd_move": float(np.mean([pt.std(axis=0, ddof=1).mean() for pt in p.points])),
     }
 
@@ -226,7 +265,9 @@ def value_terms(p: Pos) -> dict[str, float] | None:
 # ----- pooling -----------------------------------------------------------------------
 
 
-def ratio_ci(num: np.ndarray, den: np.ndarray, rng: np.random.Generator, n: int = 2000) -> list[float]:
+def ratio_ci(
+    num: np.ndarray, den: np.ndarray, rng: np.random.Generator, n: int = 2000
+) -> list[float]:
     """Bootstrap 95 % range over positions of `1 - sum(num) / sum(den)`."""
     if len(num) < 2:
         return [float("nan"), float("nan")]
@@ -275,8 +316,14 @@ def summarise(ps: list[Pos], seed: int = 1) -> dict[str, Any]:
             "rms_total": root(mse),
             "rms_seed_noise": root(seedvar),
             "rms_systematic": root(mse - seedvar),
-            "rms_total_ci": [root(float(np.percentile(totb, 2.5))), root(float(np.percentile(totb, 97.5)))],
-            "rms_systematic_ci": [root(float(np.percentile(sysb, 2.5))), root(float(np.percentile(sysb, 97.5)))],
+            "rms_total_ci": [
+                root(float(np.percentile(totb, 2.5))),
+                root(float(np.percentile(totb, 97.5))),
+            ],
+            "rms_systematic_ci": [
+                root(float(np.percentile(sysb, 2.5))),
+                root(float(np.percentile(sysb, 97.5))),
+            ],
             "mean_stated_minus_bench": sum(x["diff"] for x in e) / n,
         }
         for name, fn in (("share", share_terms), ("share_seed_mean", share_terms_seed_mean)):
@@ -293,8 +340,19 @@ def summarise(ps: list[Pos], seed: int = 1) -> dict[str, Any]:
             }
     c = [choice_terms(p) for p in ps]
     for key in (
-        "regret_all", "regret_hint3", "regret_all_upper", "regret_hint3_upper", "regret_pick_all", "first_minus_pick", "first_is_pick",
-        "bias_first", "bias_pick", "all_agree", "flip_rate", "mode_minus_first", "meanbest_minus_first",
+        "regret_all",
+        "regret_hint3",
+        "regret_all_upper",
+        "regret_hint3_upper",
+        "regret_pick_all",
+        "first_minus_pick",
+        "first_is_pick",
+        "bias_first",
+        "bias_pick",
+        "all_agree",
+        "flip_rate",
+        "mode_minus_first",
+        "meanbest_minus_first",
     ):
         out[key] = mean_se(np.array([x[key] for x in c]))
     pairs = sum(x["flip_pairs"] for x in c)
@@ -363,7 +421,10 @@ def rng_(v: list[float], d: int = 2) -> str:
 
 
 def table(rows: list[list[str]], head: list[str]) -> str:
-    lines = ["| " + " | ".join(head) + " |", "|" + "|".join(["---"] + ["---:"] * (len(head) - 1)) + "|"]
+    lines = [
+        "| " + " | ".join(head) + " |",
+        "|" + "|".join(["---"] + ["---:"] * (len(head) - 1)) + "|",
+    ]
     lines += ["| " + " | ".join(r) + " |" for r in rows]
     return "\n".join(lines)
 
@@ -376,70 +437,174 @@ def report_tables(summaries: dict[str, dict[str, Any]]) -> str:
         if s["positions"] < 2:
             continue
         ea, eh = s["error_all"], s["error_hint3"]
-        rows.append([
-            name, str(s["positions"]),
-            fmt(eh["rms_total"]), fmt(eh["rms_seed_noise"]), fmt(eh["rms_systematic"]),
-            fmt(ea["rms_total"]), fmt(ea["rms_seed_noise"]), fmt(ea["rms_systematic"]),
-            pm(s["bias_first"]), pm(s["bias_pick"]),
-        ])
-    parts.append("EV error in points (RMS = root mean square), noise-corrected\n\n" + table(rows, [
-        "Positions", "n", "3 priced: total", "seed noise", "systematic",
-        "all moves: total", "seed noise", "systematic", "bias, hint's first move", "bias, network's move",
-    ]))
+        rows.append(
+            [
+                name,
+                str(s["positions"]),
+                fmt(eh["rms_total"]),
+                fmt(eh["rms_seed_noise"]),
+                fmt(eh["rms_systematic"]),
+                fmt(ea["rms_total"]),
+                fmt(ea["rms_seed_noise"]),
+                fmt(ea["rms_systematic"]),
+                pm(s["bias_first"]),
+                pm(s["bias_pick"]),
+            ]
+        )
+    parts.append(
+        "EV error in points (RMS = root mean square), noise-corrected\n\n"
+        + table(
+            rows,
+            [
+                "Positions",
+                "n",
+                "3 priced: total",
+                "seed noise",
+                "systematic",
+                "all moves: total",
+                "seed noise",
+                "systematic",
+                "bias, hint's first move",
+                "bias, network's move",
+            ],
+        )
+    )
     rows = []
     for name, s in summaries.items():
         if s["positions"] < 2:
             continue
         a, h = s["share_all"], s["share_hint3"]
         am, hm = s["share_seed_mean_all"], s["share_seed_mean_hint3"]
-        rows.append([
-            name, str(s["positions"]),
-            fmt(h["share"]), rng_(h["ci"]), fmt(hm["share"]), fmt(h["rms_bench_diff"]), fmt(h["rms_diff_error"]),
-            fmt(a["share"]), rng_(a["ci"]), fmt(am["share"]), fmt(a["rms_bench_diff"]), fmt(a["rms_diff_error"]),
-        ])
-    parts.append("Share of the benchmark's move-to-move differences the stated EV gets right\n\n" + table(rows, [
-        "Positions", "n", "3 priced: share", "95 % range", "seed-mean share", "RMS true diff", "RMS diff error",
-        "all moves: share", "95 % range", "seed-mean share", "RMS true diff", "RMS diff error",
-    ]))
+        rows.append(
+            [
+                name,
+                str(s["positions"]),
+                fmt(h["share"]),
+                rng_(h["ci"]),
+                fmt(hm["share"]),
+                fmt(h["rms_bench_diff"]),
+                fmt(h["rms_diff_error"]),
+                fmt(a["share"]),
+                rng_(a["ci"]),
+                fmt(am["share"]),
+                fmt(a["rms_bench_diff"]),
+                fmt(a["rms_diff_error"]),
+            ]
+        )
+    parts.append(
+        "Share of the benchmark's move-to-move differences the stated EV gets right\n\n"
+        + table(
+            rows,
+            [
+                "Positions",
+                "n",
+                "3 priced: share",
+                "95 % range",
+                "seed-mean share",
+                "RMS true diff",
+                "RMS diff error",
+                "all moves: share",
+                "95 % range",
+                "seed-mean share",
+                "RMS true diff",
+                "RMS diff error",
+            ],
+        )
+    )
     rows = []
     for name, s in summaries.items():
         if s["positions"] < 2:
             continue
-        rows.append([
-            name, str(s["positions"]),
-            pm(s["regret_all"]), fmt(s["regret_all_upper"][0]), pm(s["regret_hint3"]), fmt(s["regret_hint3_upper"][0]),
-            pm(s["regret_pick_all"]), pm(s["first_minus_pick"]),
-            fmt(100 * s["first_is_pick"][0], 1), fmt(100 * s["flip_rate"][0], 1), fmt(100 * (1 - s["all_agree"][0]), 1),
-            fmt(s["flip_gap_rms"]), fmt(s["top2_gap_rms"]), pm(s["meanbest_minus_first"]),
-        ])
-    parts.append("Benchmark EV given up by the hint's first move, and the seed flips\n\n" + table(rows, [
-        "Positions", "n", "vs benchmark-best of all moves (lower bound)", "upper bound",
-        "vs best of the 3 priced (lower bound)", "upper bound", "network's move vs best of all",
-        "hint's first minus network's move", "first = network's move %", "two seeds differ %",
-        "not all seeds agree %", "RMS true gap of a flip", "RMS true gap first to second", "lost to flips",
-    ]))
+        rows.append(
+            [
+                name,
+                str(s["positions"]),
+                pm(s["regret_all"]),
+                fmt(s["regret_all_upper"][0]),
+                pm(s["regret_hint3"]),
+                fmt(s["regret_hint3_upper"][0]),
+                pm(s["regret_pick_all"]),
+                pm(s["first_minus_pick"]),
+                fmt(100 * s["first_is_pick"][0], 1),
+                fmt(100 * s["flip_rate"][0], 1),
+                fmt(100 * (1 - s["all_agree"][0]), 1),
+                fmt(s["flip_gap_rms"]),
+                fmt(s["top2_gap_rms"]),
+                pm(s["meanbest_minus_first"]),
+            ]
+        )
+    parts.append(
+        "Benchmark EV given up by the hint's first move, and the seed flips\n\n"
+        + table(
+            rows,
+            [
+                "Positions",
+                "n",
+                "vs benchmark-best of all moves (lower bound)",
+                "upper bound",
+                "vs best of the 3 priced (lower bound)",
+                "upper bound",
+                "network's move vs best of all",
+                "hint's first minus network's move",
+                "first = network's move %",
+                "two seeds differ %",
+                "not all seeds agree %",
+                "RMS true gap of a flip",
+                "RMS true gap first to second",
+                "lost to flips",
+            ],
+        )
+    )
     rows = []
     for name, s in summaries.items():
         if s["positions"] < 2:
             continue
         b = s["bench"]
         nv = s.get("net_value")
-        rows.append([
-            name, str(s["positions"]), fmt(b["layouts"], 0),
-            fmt(b["se_move_half_vs_half"]), fmt(b["se_move_iid"]), fmt(b["se_move_batch16"]),
-            fmt(b["se_diff_half_vs_half"]), fmt(b["se_diff_iid"]), fmt(b["sd_one_playout"], 1), fmt(b["sd_paired_diff"], 1),
-            fmt(nv["rms"]) if nv else "n/a", pm(nv["bias"]) if nv else "n/a",
-        ])
-    parts.append("The benchmark's own error (standard error, points), and the plain value head\n\n" + table(rows, [
-        "Positions", "n", "layouts", "SE of a move's EV: half against half", "from the spread", "from batches of 16",
-        "SE of a difference: half against half", "from the spread", "SD of one play-out", "SD of a paired difference",
-        "value head RMS error", "value head bias",
-    ]))
+        rows.append(
+            [
+                name,
+                str(s["positions"]),
+                fmt(b["layouts"], 0),
+                fmt(b["se_move_half_vs_half"]),
+                fmt(b["se_move_iid"]),
+                fmt(b["se_move_batch16"]),
+                fmt(b["se_diff_half_vs_half"]),
+                fmt(b["se_diff_iid"]),
+                fmt(b["sd_one_playout"], 1),
+                fmt(b["sd_paired_diff"], 1),
+                fmt(nv["rms"]) if nv else "n/a",
+                pm(nv["bias"]) if nv else "n/a",
+            ]
+        )
+    parts.append(
+        "The benchmark's own error (standard error, points), and the plain value head\n\n"
+        + table(
+            rows,
+            [
+                "Positions",
+                "n",
+                "layouts",
+                "SE of a move's EV: half against half",
+                "from the spread",
+                "from batches of 16",
+                "SE of a difference: half against half",
+                "from the spread",
+                "SD of one play-out",
+                "SD of a paired difference",
+                "value head RMS error",
+                "value head bias",
+            ],
+        )
+    )
     return "\n\n".join(parts)
 
 
 def cmd_report(args: argparse.Namespace) -> None:
     ps = load_run(args.run)
+    if args.big:
+        ps += load_run(args.big, layouts=args.layouts)
+        ps.sort(key=lambda p: p.id)
     kept = [p for p in ps if not p.win_legal]
     info = {
         "positions": len(ps),
@@ -450,6 +615,11 @@ def cmd_report(args: argparse.Namespace) -> None:
             k: sum(p.seconds.get(k, 0.0) for p in ps) / 3600.0 for k in ("walk", "play", "stated")
         },
         "walk": walk_stats(ps),
+        "mix": {
+            name: mix_summary(g)
+            for name, g in groups(ps).items()
+            if name == "all" or name.startswith("stage")
+        },
         "mean_legal_moves": float(np.mean([len(p.legal) for p in kept])) if kept else 0.0,
     }
     summaries = {name: summarise(g) for name, g in groups(kept).items()}
@@ -474,9 +644,15 @@ def walk_stats(ps: list[Pos]) -> dict[str, float]:
         "accepted_share_of_steps": tot["accepted"] / tot["steps"],
         "accepted_share_of_weighed": tot["accepted"] / max(tot["weighed"], 1.0),
         "network_calls_per_step": tot["evals"] / tot["steps"],
-        "distinct_layouts_share": float(np.mean([h["distinct"] / len(h["logw"]) for p in ps for h in p.halves])),
-        "min_distinct_layouts_share": float(min(h["distinct"] / len(h["logw"]) for p in ps for h in p.halves)),
-        "mean_distance_from_real_layout": float(np.mean([np.mean(h["dist"]) for p in ps for h in p.halves])),
+        "distinct_layouts_share": float(
+            np.mean([h["distinct"] / len(h["logw"]) for p in ps for h in p.halves])
+        ),
+        "min_distinct_layouts_share": float(
+            min(h["distinct"] / len(h["logw"]) for p in ps for h in p.halves)
+        ),
+        "mean_distance_from_real_layout": float(
+            np.mean([np.mean(h["dist"]) for p in ps for h in p.halves])
+        ),
     }
 
 
@@ -493,11 +669,16 @@ def reliability(pred: np.ndarray, truth: np.ndarray, bins: int = 10) -> list[dic
         if m.sum() == 0:
             continue
         obs = float(truth[m].mean())
-        rows.append({
-            "from": float(lo), "to": float(hi), "cells": float(m.sum()),
-            "predicted": float(pred[m].mean()), "observed": obs,
-            "se": float(math.sqrt(max(obs * (1 - obs), 1e-9) / m.sum())),
-        })
+        rows.append(
+            {
+                "from": float(lo),
+                "to": float(hi),
+                "cells": float(m.sum()),
+                "predicted": float(pred[m].mean()),
+                "observed": obs,
+                "se": float(math.sqrt(max(obs * (1 - obs), 1e-9) / m.sum())),
+            }
+        )
     return rows
 
 
@@ -519,8 +700,10 @@ def agreement(a1: np.ndarray, a2: np.ndarray, b1: np.ndarray, b2: np.ndarray) ->
     ms_ab = float(np.mean(((a1 + a2) / 2 - (b1 + b2) / 2) ** 2))
     expected = (ms_a + ms_b) / 4
     return {
-        "rms_a_runs": math.sqrt(ms_a), "rms_b_runs": math.sqrt(ms_b),
-        "rms_between": math.sqrt(ms_ab), "rms_expected": math.sqrt(expected),
+        "rms_a_runs": math.sqrt(ms_a),
+        "rms_b_runs": math.sqrt(ms_b),
+        "rms_between": math.sqrt(ms_ab),
+        "rms_expected": math.sqrt(expected),
         "ratio": ms_ab / expected if expected > 0 else float("nan"),
         "excess_rms": root(ms_ab - expected),
     }
@@ -533,7 +716,8 @@ def one_against_two(c: np.ndarray, a1: np.ndarray, a2: np.ndarray) -> dict[str, 
     ms = float(np.mean((c - (a1 + a2) / 2) ** 2))
     expected = 0.75 * ms_a
     return {
-        "rms_between": math.sqrt(ms), "rms_expected": math.sqrt(expected),
+        "rms_between": math.sqrt(ms),
+        "rms_expected": math.sqrt(expected),
         "ratio": ms / expected if expected > 0 else float("nan"),
         "excess_rms": root(ms - expected),
     }
@@ -555,7 +739,7 @@ def cmd_validate(args: argparse.Namespace) -> None:
         with open(f, encoding="utf-8") as fh:
             ds.append(json.load(fh))
     out: dict[str, Any] = {"positions": len(ds)}
-    names = ["plain_a", "plain_b", "temper_a", "temper_b", "cold"]
+    names = ["plain_a", "plain_b", "temper_a", "temper_b", "mild_a", "mild_b", "cold"]
     cells = {n: [] for n in names}
     truth = []
     for d in ds:
@@ -571,27 +755,52 @@ def cmd_validate(args: argparse.Namespace) -> None:
     base = float(t.mean())
     out["brier"] = {n: float(np.mean((c[n] - t) ** 2)) for n in names}
     out["brier"]["base_rate_only"] = float(np.mean((base - t) ** 2))
-    ranks = np.array([rank_of_truth(d["true_logw"], np.asarray(d["walks"]["plain_a"]["logw"]), rng) for d in ds])
+    ranks = np.array(
+        [rank_of_truth(d["true_logw"], np.asarray(d["walks"]["plain_a"]["logw"]), rng) for d in ds]
+    )
     hist, _ = np.histogram(ranks, bins=5, range=(0, 1))
-    ks = float(np.max(np.abs(np.sort(ranks) - (np.arange(len(ranks)) + 0.5) / len(ranks)))) if len(ranks) else float("nan")
+    ks = (
+        float(np.max(np.abs(np.sort(ranks) - (np.arange(len(ranks)) + 0.5) / len(ranks))))
+        if len(ranks)
+        else float("nan")
+    )
     out["rank"] = {
-        "mean": float(ranks.mean()), "se": float(ranks.std(ddof=1) / math.sqrt(len(ranks))),
-        "fifths": hist.tolist(), "ks": ks, "ks_5pct_line": 1.36 / math.sqrt(max(len(ranks), 1)),
+        "mean": float(ranks.mean()),
+        "se": float(ranks.std(ddof=1) / math.sqrt(len(ranks))),
+        "fifths": hist.tolist(),
+        "ks": ks,
+        "ks_5pct_line": 1.36 / math.sqrt(max(len(ranks), 1)),
     }
-    cr = np.array([rank_of_truth(d["true_logw"], np.asarray(d["walks"]["cold"]["logw"]), rng) for d in ds])
+    cr = np.array(
+        [rank_of_truth(d["true_logw"], np.asarray(d["walks"]["cold"]["logw"]), rng) for d in ds]
+    )
     hist, _ = np.histogram(cr, bins=5, range=(0, 1))
-    out["rank_cold"] = {"mean": float(cr.mean()), "se": float(cr.std(ddof=1) / math.sqrt(len(cr))), "fifths": hist.tolist()}
-    out["hold_plain_vs_tempered"] = agreement(c["plain_a"], c["plain_b"], c["temper_a"], c["temper_b"])
+    out["rank_cold"] = {
+        "mean": float(cr.mean()),
+        "se": float(cr.std(ddof=1) / math.sqrt(len(cr))),
+        "fifths": hist.tolist(),
+    }
     out["hold_cold_vs_plain"] = one_against_two(c["cold"], c["plain_a"], c["plain_b"])
-    per = []
-    for i in range(len(ds)):
-        a = agreement(cells["plain_a"][i], cells["plain_b"][i], cells["temper_a"][i], cells["temper_b"][i])
-        per.append((a["rms_between"] ** 2, a["rms_expected"] ** 2))
-    out["hold_plain_vs_tempered"]["ratio_ci"] = boot_ratio(per, rng)
+    for label, ta, tb in (("tempered", "temper_a", "temper_b"), ("mild", "mild_a", "mild_b")):
+        out[f"hold_plain_vs_{label}"] = agreement(c["plain_a"], c["plain_b"], c[ta], c[tb])
+        per = []
+        for i in range(len(ds)):
+            a = agreement(cells["plain_a"][i], cells["plain_b"][i], cells[ta][i], cells[tb][i])
+            n = len(cells[ta][i])
+            per.append((a["rms_between"] ** 2 * n, a["rms_expected"] ** 2 * n))
+        out[f"hold_plain_vs_{label}"]["ratio_ci"] = boot_ratio(per, rng)
+        out[f"{label}_ess_share"] = float(
+            np.mean([d["walks"][ta]["ess"] / len(d["walks"][ta]["logw"]) for d in ds])
+        )
     per = []
     for i in range(len(ds)):
         a = one_against_two(cells["cold"][i], cells["plain_a"][i], cells["plain_b"][i])
-        per.append((a["rms_between"] ** 2, a["rms_expected"] ** 2))
+        per.append(
+            (
+                a["rms_between"] ** 2 * len(cells["cold"][i]),
+                a["rms_expected"] ** 2 * len(cells["cold"][i]),
+            )
+        )
     out["hold_cold_vs_plain"]["ratio_ci"] = boot_ratio(per, rng)
     # The same for the benchmark EV of every legal move, and for differences to the
     # position's mean over moves (what the scores use).
@@ -605,17 +814,89 @@ def cmd_validate(args: argparse.Namespace) -> None:
                     rows.append(x - x.mean() if centre else x)
                 ev[n] = rows
             cat = {n: np.concatenate(v) for n, v in ev.items()}
-            out[f"{label}_plain_vs_tempered"] = agreement(cat["plain_a"], cat["plain_b"], cat["temper_a"], cat["temper_b"])
-            out[f"{label}_cold_vs_plain"] = one_against_two(cat["cold"], cat["plain_a"], cat["plain_b"])
-            per, per2 = [], []
+            out[f"{label}_cold_vs_plain"] = one_against_two(
+                cat["cold"], cat["plain_a"], cat["plain_b"]
+            )
+            per2 = []
             for i in range(len(ds)):
-                a = agreement(ev["plain_a"][i], ev["plain_b"][i], ev["temper_a"][i], ev["temper_b"][i])
-                per.append((a["rms_between"] ** 2 * len(ev["cold"][i]), a["rms_expected"] ** 2 * len(ev["cold"][i])))
                 b = one_against_two(ev["cold"][i], ev["plain_a"][i], ev["plain_b"][i])
-                per2.append((b["rms_between"] ** 2 * len(ev["cold"][i]), b["rms_expected"] ** 2 * len(ev["cold"][i])))
-            out[f"{label}_plain_vs_tempered"]["ratio_ci"] = boot_ratio(per, rng)
+                per2.append(
+                    (
+                        b["rms_between"] ** 2 * len(ev["cold"][i]),
+                        b["rms_expected"] ** 2 * len(ev["cold"][i]),
+                    )
+                )
             out[f"{label}_cold_vs_plain"]["ratio_ci"] = boot_ratio(per2, rng)
-    out["tempered_ess_share"] = float(np.mean([d["walks"]["temper_a"]["ess"] / len(d["walks"]["temper_a"]["logw"]) for d in ds]))
+            for name, ta, tb in (
+                ("tempered", "temper_a", "temper_b"),
+                ("mild", "mild_a", "mild_b"),
+            ):
+                out[f"{label}_plain_vs_{name}"] = agreement(
+                    cat["plain_a"], cat["plain_b"], cat[ta], cat[tb]
+                )
+                per = []
+                for i in range(len(ds)):
+                    a = agreement(ev["plain_a"][i], ev["plain_b"][i], ev[ta][i], ev[tb][i])
+                    per.append(
+                        (
+                            a["rms_between"] ** 2 * len(ev[ta][i]),
+                            a["rms_expected"] ** 2 * len(ev[ta][i]),
+                        )
+                    )
+                out[f"{label}_plain_vs_{name}"]["ratio_ci"] = boot_ratio(per, rng)
+
+    # The mixing measure (see `mix_summary`), all positions and by stage.
+    def mixrow(sel: list[dict[str, Any]]) -> dict[str, Any]:
+        if not sel:
+            return {}
+        to_real = np.array([(d["mix"]["truth_a"] + d["mix"]["truth_b"]) / 2 for d in sel])
+        between = np.array([d["mix"]["a_b"] for d in sel])
+        diff = between - to_real
+        return {
+            "positions": len(sel),
+            "sample_to_real": float(to_real.mean()),
+            "sample_to_sample_of_other_walk": float(between.mean()),
+            "difference": [
+                float(diff.mean()),
+                float(diff.std(ddof=1) / math.sqrt(len(diff))) if len(diff) > 1 else float("nan"),
+            ],
+            "cold_to_plain": float(np.mean([d["cold_to_plain"] for d in sel])),
+            "cold_to_real": float(np.mean([d["walks"]["cold"]["truth_dist"] for d in sel])),
+            "mild_to_real": float(np.mean([d["walks"]["mild_a"]["truth_dist"] for d in sel])),
+            "next_sample_same_walk": [
+                float(np.mean([d["mix"]["lag"][i] for d in sel])) for i in range(6)
+            ],
+            "true_logw": float(np.mean([d["true_logw"] for d in sel])),
+            "plain_logw": float(np.mean([np.mean(d["walks"]["plain_a"]["logw"]) for d in sel])),
+            "cold_logw": float(np.mean([np.mean(d["walks"]["cold"]["logw"]) for d in sel])),
+            "tempered_ess_share": float(
+                np.mean(
+                    [
+                        d["walks"]["temper_a"]["ess"] / len(d["walks"]["temper_a"]["logw"])
+                        for d in sel
+                    ]
+                )
+            ),
+            "mild_ess_share": float(
+                np.mean(
+                    [d["walks"]["mild_a"]["ess"] / len(d["walks"]["mild_a"]["logw"]) for d in sel]
+                )
+            ),
+            "accepted_share_of_steps": float(
+                np.mean(
+                    [
+                        d["walks"]["plain_a"]["stats"]["accepted"]
+                        / d["walks"]["plain_a"]["stats"]["steps"]
+                        for d in sel
+                    ]
+                )
+            ),
+        }
+
+    out["mix"] = {"all": mixrow(ds)}
+    for lo, hi in STAGES:
+        name = f"stage {lo}-{hi}" if hi < 999 else f"stage {lo}+"
+        out["mix"][name] = mixrow([d for d in ds if lo <= d["discards"] <= hi])
     out["walks"] = {}
     for n in names:
         st = [d["walks"][n]["stats"] for d in ds]
@@ -624,7 +905,9 @@ def cmd_validate(args: argparse.Namespace) -> None:
             "accepted_share_of_steps": sum(s["accepted"] for s in st) / steps,
             "weighed_share_of_steps": sum(s["weighed"] for s in st) / steps,
             "network_calls_per_step": sum(s["evals"] for s in st) / steps,
-            "distinct_share": float(np.mean([d["walks"][n]["distinct"] / len(d["walks"][n]["logw"]) for d in ds])),
+            "distinct_share": float(
+                np.mean([d["walks"][n]["distinct"] / len(d["walks"][n]["logw"]) for d in ds])
+            ),
             "mean_distance_from_real": float(np.mean([d["walks"][n]["dist_mean"] for d in ds])),
             "seconds_per_position": float(np.mean([d["walks"][n]["seconds"] for d in ds])),
         }
@@ -642,7 +925,9 @@ def cmd_validate(args: argparse.Namespace) -> None:
             }
     out["cold_start"] = {
         "distance": float(np.mean([d["walks"]["cold"]["start_dist"] for d in ds])),
-        "logw_minus_real": float(np.mean([d["walks"]["cold"]["start_logw"] - d["true_logw"] for d in ds])),
+        "logw_minus_real": float(
+            np.mean([d["walks"]["cold"]["start_logw"] - d["true_logw"] for d in ds])
+        ),
     }
     out["true_logw_mean"] = float(np.mean([d["true_logw"] for d in ds]))
     out["thread_hours"] = sum(d["seconds"] for d in ds) / 3600.0
@@ -656,24 +941,29 @@ def cmd_validate(args: argparse.Namespace) -> None:
 
 
 def cmd_subset(args: argparse.Namespace) -> None:
-    main = {p.id: p for p in load_run(args.run)}
     big = [p for p in load_run(args.big) if not p.win_legal]
     out: dict[str, Any] = {"positions": len(big), "scores": summarise(big)}
-    # 1. Do the two runs agree within their stated errors? z = difference / its SE.
+    # 1. Are the stated errors honest? The first `--layouts` layouts of each half against
+    #    the rest of the same walks: z = difference of the two means / its standard error.
+    first = {p.id: p for p in load_run(args.big, layouts=args.layouts) if not p.win_legal}
+    rest = {p.id: p for p in load_run(args.big, skip=args.layouts) if not p.win_legal}
     z = []
-    for p in big:
-        q = main.get(p.id)
-        if q is None:
+    for pid, p in first.items():
+        q = rest[pid]
+        if any(len(pt) < 2 for pt in q.points):
             continue
         se2 = sum(pt.var(axis=0, ddof=1) / len(pt) for pt in p.points) / 4.0
         se2q = sum(pt.var(axis=0, ddof=1) / len(pt) for pt in q.points) / 4.0
         z.extend(((p.bm - q.bm) / np.sqrt(se2 + se2q)).tolist())
     if z:
         za = np.asarray(z)
-        out["main_vs_big"] = {
-            "moves": len(z), "rms_z": float(np.sqrt(np.mean(za ** 2))), "mean_z": float(za.mean()),
+        out["first_layouts_vs_rest"] = {
+            "moves": len(z),
+            "rms_z": float(np.sqrt(np.mean(za**2))),
+            "mean_z": float(za.mean()),
             "share_beyond_2": float(np.mean(np.abs(za) > 2)),
         }
+    out["scores_first_layouts"] = summarise(list(first.values()))
     # 2. Position by position: the hint's first move against each other priced move.
     rows = []
     decided = agree = 0
@@ -701,10 +991,20 @@ def cmd_subset(args: argparse.Namespace) -> None:
         "rms_z_of_stated_diff": float(np.sqrt(np.mean(((r[:, 3] - r[:, 1]) / r[:, 2]) ** 2))),
         "share_within_2se": float(np.mean(np.abs(r[:, 3] - r[:, 1]) <= 2 * r[:, 2])),
     }
-    out["thread_hours"] = {k: sum(p.seconds.get(k, 0.0) for p in big) / 3600.0 for k in ("walk", "play", "stated")}
+    out["thread_hours"] = {
+        k: sum(p.seconds.get(k, 0.0) for p in big) / 3600.0 for k in ("walk", "play", "stated")
+    }
     out["walk"] = walk_stats(big)
+    out["mix"] = mix_summary(big)
     print(json.dumps(out, indent=1))
-    print(report_tables({"big subset": out["scores"]}))
+    print(
+        report_tables(
+            {
+                "big subset": out["scores"],
+                "the same, first layouts only": out["scores_first_layouts"],
+            }
+        )
+    )
     if args.out:
         with open(args.out, "w", encoding="utf-8") as f:
             json.dump(out, f, indent=1)
@@ -712,19 +1012,19 @@ def cmd_subset(args: argparse.Namespace) -> None:
 
 def main(argv: list[str] | None = None) -> None:
     """Command line (module docs)."""
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("report", "validate", "subset"):
         sp = sub.add_parser(name)
-        sp.add_argument("--run", required=True)
+        sp.add_argument("--run", required=name != "subset", default="")
         sp.add_argument("--out", default="")
-        if name == "subset":
-            sp.add_argument("--big", required=True)
+        sp.add_argument("--big", required=name == "subset", default="")
+        sp.add_argument("--layouts", type=int, default=128)
     args = ap.parse_args(argv)
-    try:
+    with contextlib.suppress(AttributeError):
         sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
-    except AttributeError:
-        pass
     {"report": cmd_report, "validate": cmd_validate, "subset": cmd_subset}[args.cmd](args)
 
 

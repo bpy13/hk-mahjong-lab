@@ -57,17 +57,26 @@ def fake(rng: np.random.Generator, pid: int, noise: float = SD_PLAY) -> dict[str
     ]
     legal = list(range(MOVES))
     return {
-        "id": pid, "seat": pid % 4, "discards": pid % 60, "call": pid % 5 == 0, "win_legal": False,
-        "legal": legal, "halves": halves,
+        "id": pid,
+        "seat": pid % 4,
+        "discards": pid % 60,
+        "call": pid % 5 == 0,
+        "win_legal": False,
+        "legal": legal,
+        "halves": halves,
         "stated": [
             {
-                "mean": stated[k].tolist(), "complete": True,
+                "mean": stated[k].tolist(),
+                "complete": True,
                 "hint": sorted(([m, float(stated[k, m])] for m in range(3)), key=lambda x: -x[1]),
             }
             for k in range(SEEDS)
         ],
-        "net_top3": [0, 1, 2], "model_logp": np.log(np.full(MOVES, 1 / MOVES)).tolist(),
-        "net_value": float(true.mean() + 1.0), "hint_same_as_all": True, "_true": true.tolist(),
+        "net_top3": [0, 1, 2],
+        "model_logp": np.log(np.full(MOVES, 1 / MOVES)).tolist(),
+        "net_value": float(true.mean() + 1.0),
+        "hint_same_as_all": True,
+        "_true": true.tolist(),
     }
 
 
@@ -103,7 +112,9 @@ def test_share_is_noise_corrected(many: list[Any]) -> None:
     sh = s["share_all"]
     err = np.sqrt(2 * (SD_SYS**2 + SD_SEED**2))
     assert sh["rms_diff_error"] == pytest.approx(err, rel=0.12)
-    assert sh["share"] == pytest.approx(1 - sh["rms_diff_error"] ** 2 / sh["rms_bench_diff"] ** 2, abs=1e-9)
+    assert sh["share"] == pytest.approx(
+        1 - sh["rms_diff_error"] ** 2 / sh["rms_bench_diff"] ** 2, abs=1e-9
+    )
     assert 0.7 < sh["share"] < 0.9
     assert sh["ci"][0] < sh["share"] < sh["ci"][1]
     # The seed-averaged stated EV has no seed noise left: only the systematic part.

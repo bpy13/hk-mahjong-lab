@@ -414,7 +414,7 @@ fn cmd_run(args: &Args) {
         let v = run_position(p, &model, &belief, &cfg);
         write_atomic(&out.join(format!("pos-{:05}.json", p.id)), &v);
         let d = done.fetch_add(1, Ordering::Relaxed) + 1;
-        if d % 10 == 0 || d == todo.len() {
+        if d.is_multiple_of(10) || d == todo.len() {
             eprintln!(
                 "  {d}/{} positions, {:.0} s",
                 todo.len(),
@@ -624,7 +624,7 @@ fn cmd_validate(args: &Args) {
         let v = validate_position(p, &model, &cfg);
         write_atomic(&out.join(format!("pos-{:05}.json", p.id)), &v);
         let d = done.fetch_add(1, Ordering::Relaxed) + 1;
-        if d % 5 == 0 || d == todo.len() {
+        if d.is_multiple_of(5) || d == todo.len() {
             eprintln!(
                 "  {d}/{} positions, {:.0} s",
                 todo.len(),
