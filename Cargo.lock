@@ -451,6 +451,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "mahjong-evcheck"
+version = "0.1.0"
+dependencies = [
+ "mahjong-app-api",
+ "mahjong-games",
+ "mahjong-hk",
+ "mahjong-search",
+ "mahjong-tiles",
+ "rand 0.8.8",
+ "rand_chacha",
+ "serde_json",
+]
+
+[[package]]
 name = "mahjong-games"
 version = "0.1.0"
 dependencies = [

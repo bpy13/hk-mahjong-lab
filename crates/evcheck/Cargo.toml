@@ -1,0 +1,15 @@
+[package]
+name = "mahjong-evcheck"
+description = "A range-EV benchmark for the expected points the app's hint shows: layouts of the hidden tiles weighted by the other players' actions, played out by the network."
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+mahjong-tiles.workspace = true
+mahjong-games.workspace = true
+mahjong-hk.workspace = true
+mahjong-search.workspace = true
+mahjong-app-api = { path = "../app-api" }
+rand.workspace = true
+rand_chacha.workspace = true
+serde_json = "1"
