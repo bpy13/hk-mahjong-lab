@@ -4,10 +4,11 @@
 //! ```text
 //! evcheck positions net=<net.mjnn> out=<positions.jsonl> [n=1000] [seed=20261210] [call=20] [threads=T]
 //! evcheck run       net=<net.mjnn> belief=<belief.mjnn> positions=<file> out=<dir>
-//!                   [layouts=128] [halves=2] [burn=3000] [thin=300] [seeds=8] [seed=1]
+//!                   [layouts=128] [halves=2] [burn=5000] [thin=100] [seeds=8] [seed=1]
 //!                   [from=0] [to=N] [threads=T]
-//! evcheck validate  net=<net.mjnn> positions=<file> out=<dir> [samples=128] [burn=3000] [thin=300]
-//!                   [cold=6000] [beta=0.3] [ev=1] [seed=1] [from=0] [to=N] [threads=T]
+//! evcheck validate  net=<net.mjnn> positions=<file> out=<dir> [samples=128] [burn=5000] [thin=100]
+//!                   [cold=6000] [coldburn=20000] [beta=0.3] [beta2=0.7] [ev=1] [seed=1]
+//!                   [from=0] [to=N] [threads=T]
 //! ```
 //! `threads` defaults to `HKQ_THREADS`, else 1. `run` and `validate` write one
 //! file a position (`pos-00012.json`) and skip the positions already written,
@@ -182,6 +183,55 @@ fn distance(rec: &Record, wall: &[Tile]) -> f64 {
         / n
 }
 
+/// The three opponents' concealed hands (in seat order after the observer), 34
+/// counts each.
+fn opp_hands(state: &State, observer: usize) -> Vec<u8> {
+    let mut v = Vec::with_capacity(3 * 34);
+    for k in 1..4 {
+        v.extend(state.hand((observer + k) % 4).0);
+    }
+    v
+}
+
+/// The share of the opponents' concealed tiles that differ between two layouts
+/// (0: the same three hands; 1: no tile in common seat by seat).
+fn hand_distance(a: &[u8], b: &[u8]) -> f64 {
+    let total: u32 = a.iter().map(|&x| x as u32).sum();
+    let diff: u32 = a.iter().zip(b).map(|(&x, &y)| x.abs_diff(y) as u32).sum();
+    diff as f64 / (2 * total.max(1)) as f64
+}
+
+fn mean(x: impl Iterator<Item = f64>) -> f64 {
+    let (mut n, mut t) = (0usize, 0.0);
+    for v in x {
+        n += 1;
+        t += v;
+    }
+    t / n.max(1) as f64
+}
+
+/// The mixing measure of two walks from the real layout (`a`, `b`: the
+/// opponents' hands of their samples; `truth`: the real ones). On self-play the
+/// real layout is itself a draw from the posterior, so if the walks have
+/// forgotten their start, a sample is as far from the real layout as from a
+/// sample of the other walk. Walks still tied to their start are closer to the
+/// real layout than to each other.
+fn mix_json(truth: &[u8], a: &[Vec<u8>], b: &[Vec<u8>]) -> Value {
+    let lag = |x: &[Vec<u8>], l: usize| {
+        mean((0..x.len().saturating_sub(l)).map(|k| hand_distance(&x[k], &x[k + l])))
+    };
+    let lags: Vec<f64> = [1usize, 2, 4, 8, 16, 32]
+        .iter()
+        .map(|&l| (lag(a, l) + lag(b, l)) / 2.0)
+        .collect();
+    json!({
+        "truth_a": mean(a.iter().map(|h| hand_distance(truth, h))),
+        "truth_b": mean(b.iter().map(|h| hand_distance(truth, h))),
+        "a_b": mean(a.iter().zip(b).map(|(x, y)| hand_distance(x, y))),
+        "lag": lags,
+    })
+}
+
 fn stats_json(w: &Walk<RecordTarget>) -> Value {
     json!({
         "steps": w.stats.steps,
@@ -225,6 +275,7 @@ fn run_position(p: &Position, model: &Model, belief: &Arc<BeliefModel>, cfg: &Ru
     let true_logw = rec.log_weight(model, &rec.wall);
 
     let mut halves = Vec::new();
+    let mut half_hands: Vec<Vec<Vec<u8>>> = Vec::new();
     let (mut walk_s, mut play_s) = (0.0f64, 0.0f64);
     for half in 0..cfg.halves {
         let mut rng = ChaCha8Rng::seed_from_u64(keyed(cfg.seed, p.id as u64, half as u64, 11));
@@ -236,6 +287,7 @@ fn run_position(p: &Position, model: &Model, belief: &Arc<BeliefModel>, cfg: &Ru
         let mut logw = Vec::with_capacity(cfg.layouts);
         let mut dist = Vec::with_capacity(cfg.layouts);
         let mut distinct: HashSet<Vec<u8>> = HashSet::new();
+        let mut hands = Vec::with_capacity(cfg.layouts);
         for l in 0..cfg.layouts {
             let t = Instant::now();
             walk.steps(cfg.thin, &mut rng);
@@ -244,6 +296,7 @@ fn run_position(p: &Position, model: &Model, belief: &Arc<BeliefModel>, cfg: &Ru
             let state = rec
                 .state_in(&walk.wall)
                 .expect("a kept layout is consistent");
+            hands.push(opp_hands(&state, obs));
             let t = Instant::now();
             let seed = keyed(cfg.seed, p.id as u64, half as u64, 1000 + l as u64);
             points.push(play_all(&state, &rec, model, seed));
@@ -252,6 +305,7 @@ fn run_position(p: &Position, model: &Model, belief: &Arc<BeliefModel>, cfg: &Ru
             dist.push((distance(&rec, &walk.wall) * 1000.0).round() / 1000.0);
             distinct.insert(drawn_part(&rec, &walk.wall));
         }
+        half_hands.push(hands);
         halves.push(json!({
             "stats": stats_json(&walk),
             "distinct": distinct.len(),
@@ -309,6 +363,11 @@ fn run_position(p: &Position, model: &Model, belief: &Arc<BeliefModel>, cfg: &Ru
         "hidden_drawn": rec.hidden_drawn.len(),
         "undrawn": rec.undrawn.len(),
         "halves": halves,
+        "mix": if half_hands.len() >= 2 {
+            mix_json(&opp_hands(&rec.state, obs), &half_hands[0], &half_hands[1])
+        } else {
+            Value::Null
+        },
         "stated": stated,
         "hint_same_as_all": hint_same,
         "seconds": { "walk": walk_s, "play": play_s, "stated": stated_s },
@@ -326,8 +385,8 @@ fn cmd_run(args: &Args) {
     let cfg = RunCfg {
         layouts: args.num("layouts", 128),
         halves: args.num("halves", 2),
-        burn: args.num("burn", 3000),
-        thin: args.num("thin", 300),
+        burn: args.num("burn", 5000),
+        thin: args.num("thin", 100),
         seeds: args.num("seeds", 8),
         seed: args.num("seed", 1),
     };
@@ -403,12 +462,10 @@ fn tally_json(t: &Tally, power: f64) -> Value {
 /// Per opponent (in seat order after the observer) and tile kind: 1 if the seat
 /// holds at least one tile of the kind in its concealed hand.
 fn hold_cells(state: &State, observer: usize) -> Vec<f64> {
-    let mut v = Vec::with_capacity(3 * 34);
-    for k in 1..4 {
-        let h = state.hand((observer + k) % 4);
-        v.extend(h.0.iter().map(|&c| (c > 0) as u8 as f64));
-    }
-    v
+    opp_hands(state, observer)
+        .iter()
+        .map(|&c| (c > 0) as u8 as f64)
+        .collect()
 }
 
 struct ValCfg {
@@ -416,7 +473,9 @@ struct ValCfg {
     burn: usize,
     thin: usize,
     cold: usize,
+    cold_burn: usize,
     beta: f64,
+    beta2: f64,
     ev: bool,
     seed: u64,
 }
@@ -433,13 +492,17 @@ fn validate_position(p: &Position, model: &Model, cfg: &ValCfg) -> Value {
     let open: Vec<bool> = (0..3 * 34).map(|c| unseen.0[c % 34] > 0).collect();
 
     // (name, exponent of the target, steps at exponent 0 first)
-    let plans: [(&str, f64, usize); 5] = [
+    let plans: [(&str, f64, usize); 7] = [
         ("plain_a", 1.0, 0),
         ("plain_b", 1.0, 0),
         ("temper_a", cfg.beta, 0),
         ("temper_b", cfg.beta, 0),
+        ("mild_a", cfg.beta2, 0),
+        ("mild_b", cfg.beta2, 0),
         ("cold", 1.0, cfg.cold),
     ];
+    let real = opp_hands(&rec.state, obs);
+    let mut kept_hands: Vec<Vec<Vec<u8>>> = Vec::new();
     let mut out = serde_json::Map::new();
     let mut seconds = 0.0;
     for (w, &(name, beta, cold)) in plans.iter().enumerate() {
@@ -458,7 +521,7 @@ fn validate_position(p: &Position, model: &Model, cfg: &ValCfg) -> Value {
         walk.set_beta(beta);
         // The path of the burn-in, every `thin` steps.
         let mut burn_path = Vec::new();
-        let mut left = cfg.burn;
+        let mut left = if cold > 0 { cfg.cold_burn } else { cfg.burn };
         while left > 0 {
             let n = left.min(cfg.thin);
             walk.steps(n, &mut rng);
@@ -471,6 +534,7 @@ fn validate_position(p: &Position, model: &Model, cfg: &ValCfg) -> Value {
             points: Vec::new(),
         };
         let mut dist = Vec::new();
+        let mut hands = Vec::new();
         let mut distinct: HashSet<Vec<u8>> = HashSet::new();
         for l in 0..cfg.samples {
             walk.steps(cfg.thin, &mut rng);
@@ -478,6 +542,7 @@ fn validate_position(p: &Position, model: &Model, cfg: &ValCfg) -> Value {
             let state = rec.state_in(&walk.wall).expect("consistent");
             tally.logw.push(walk.logw);
             tally.hold.push(hold_cells(&state, obs));
+            hands.push(opp_hands(&state, obs));
             if cfg.ev {
                 // Play-out seeds of its own for every walk, so the walks' EVs are independent.
                 let seed = keyed(cfg.seed, p.id as u64, l as u64, 5000 + w as u64);
@@ -498,8 +563,18 @@ fn validate_position(p: &Position, model: &Model, cfg: &ValCfg) -> Value {
         let s = t0.elapsed().as_secs_f64();
         v["seconds"] = json!(s);
         seconds += s;
+        v["truth_dist"] = json!(mean(hands.iter().map(|h| hand_distance(&real, h))));
+        kept_hands.push(hands);
         out.insert(name.to_string(), v);
     }
+    let mix = mix_json(&real, &kept_hands[0], &kept_hands[1]);
+    // The cold walk against the two plain ones, sample to sample.
+    let cold_plain = mean(
+        kept_hands[6]
+            .iter()
+            .zip(kept_hands[0].iter().zip(&kept_hands[1]))
+            .map(|(c, (a, b))| (hand_distance(c, a) + hand_distance(c, b)) / 2.0),
+    );
     json!({
         "id": p.id, "seat": p.seat, "discards": p.discards, "call": p.call,
         "legal": codes(&rec.legal),
@@ -508,6 +583,8 @@ fn validate_position(p: &Position, model: &Model, cfg: &ValCfg) -> Value {
         "true_logw": true_logw,
         "truth": truth,
         "open": open,
+        "mix": mix,
+        "cold_to_plain": cold_plain,
         "walks": out,
         "seconds": seconds,
     })
@@ -520,10 +597,12 @@ fn cmd_validate(args: &Args) {
     std::fs::create_dir_all(&out).expect("out dir");
     let cfg = ValCfg {
         samples: args.num("samples", 128),
-        burn: args.num("burn", 3000),
-        thin: args.num("thin", 300),
+        burn: args.num("burn", 5000),
+        thin: args.num("thin", 100),
         cold: args.num("cold", 6000),
+        cold_burn: args.num("coldburn", 20000),
         beta: args.num("beta", 0.3),
+        beta2: args.num("beta2", 0.7),
         ev: args.num("ev", 1u8) != 0,
         seed: args.num("seed", 1),
     };
