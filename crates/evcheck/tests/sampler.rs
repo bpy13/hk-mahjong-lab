@@ -1,5 +1,5 @@
 //! The layout weight and the Metropolis walk of the range-EV check
-//! (`docs/study-results/2026-12-10-hint-ev-range-check.md` §4).
+//! (`docs/study-results/2026-12-12-ev-accuracy.md` §4).
 //!
 //! The tests run on a small random policy network built in memory, so they need
 //! no model file. The full-size checks on the real network are the `validate`

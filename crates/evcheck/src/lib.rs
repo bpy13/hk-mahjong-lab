@@ -1,5 +1,5 @@
 //! A range-EV benchmark for the expected points the app's hint shows
-//! (`docs/study-results/2026-12-10-hint-ev-range-check.md`).
+//! (`docs/study-results/2026-12-12-ev-accuracy.md`).
 //!
 //! The hint prices a move by the `steady` search. This crate builds the number
 //! to check it against: a move's average result over many **layouts** of
