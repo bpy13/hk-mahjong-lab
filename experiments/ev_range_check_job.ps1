@@ -1,5 +1,5 @@
 # The range-EV check of the hint's EV as cpu-lane queue jobs
-# (docs/study-results/2026-12-10-hint-ev-range-check.md, "How to reproduce").
+# (docs/study-results/2026-12-12-ev-accuracy.md, "How to reproduce").
 #
 # Build once, with the CPU's own vector instructions (same numbers, about 1.5x faster):
 #   $env:PATH = "$env:USERPROFILE\.cargo\bin;" + $env:PATH

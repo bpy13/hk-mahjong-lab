@@ -1,5 +1,5 @@
 """The range-EV check of the hint's EV: the tables of
-`docs/study-results/2026-12-10-hint-ev-range-check.md` from the files the `evcheck`
+`docs/study-results/2026-12-12-ev-accuracy.md` from the files the `evcheck`
 program writes (`crates/evcheck`, queued by `experiments/ev_range_check_job.ps1`).
 
     python experiments/ev_range_check.py report   --run runs/evcheck/main

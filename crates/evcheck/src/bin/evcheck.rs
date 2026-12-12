@@ -1,5 +1,5 @@
 //! The range-EV check's command line
-//! (`docs/study-results/2026-12-10-hint-ev-range-check.md`, "How to reproduce").
+//! (`docs/study-results/2026-12-12-ev-accuracy.md`, "How to reproduce").
 //!
 //! ```text
 //! evcheck positions net=<net.mjnn> out=<positions.jsonl> [n=1000] [seed=20261210] [call=20] [threads=T]

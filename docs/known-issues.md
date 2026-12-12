@@ -37,6 +37,12 @@ Limits and traps found so far, newest first within each section.
 
 ## Tests
 
+- **`ev_range_check.py accuracy` takes about 10 minutes, `report` several.** Each group's
+  scores bootstrap 2,000 times per estimator; a call with a 2-minute tool timeout gets moved to
+  the background. Run them in the background and read the output file. Run `subset`/`report`
+  only after the evcheck run has finished writing (2026-12-10: `subset` on an empty folder
+  crashed; fixed 2026-12-12).
+
 - **Two app-api budget tests fail under outside CPU load.**
   `rule_based_bots_and_expert_answer_within_budget` and
   `review_has_one_item_per_decision_of_the_seat` (`crates/app-api/tests/api.rs`) check wall-clock

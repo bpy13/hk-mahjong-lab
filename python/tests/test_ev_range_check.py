@@ -1,5 +1,5 @@
 """The estimators of `experiments/ev_range_check.py` (the range-EV check of the hint's
-EV, `docs/study-results/2026-12-10-hint-ev-range-check.md`) on made-up positions whose
+EV, `docs/study-results/2026-12-12-ev-accuracy.md`) on made-up positions whose
 true numbers are known."""
 
 from __future__ import annotations
