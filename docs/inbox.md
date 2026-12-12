@@ -192,6 +192,7 @@ Example, Why it matters, Options with the Default marked. The orchestrator turns
   - Options: (a) keep the steady search as it is: no cost; the numbers stay at 0.42. (b) train an EV network on careful labels as Dou Dizhu did: hundreds of CPU hours, and Dou Dizhu's result suggests a small gain. (c) first measure the cause: run the steady search on the benchmark's own deals (right deals instead of guessed ones), and once with the network playing the play-outs, about 2-4 CPU hours, no GPU; then fix the part that misses (the belief model, or the play-out bots). The app stays on steady meanwhile. (d) switch hint, review and grade to the one-round look-ahead: same accuracy, half the phone time; the grade lines would need re-deriving.
   - Default: (c): it is cheap and tells which fix is worth building; (a) holds until it reports.
   - Asked by the Task 50 worker (slot 1), 2026-12-12; figures from queue job 1576 (`hk-evcheck-score`) and `runs/evcheck/accuracy.txt`.
+  - Card sent 2026-12-12 (orchestrator, in chat; its pick: measure the cause first).
 ## Answered
 
 - **Mahjong expert bot: keep `k3-n128-fast-full` (your 2026-12-03 "stronger") or switch to `k2-n64-fast-full`, which the ladder rates level and is three times faster?**
