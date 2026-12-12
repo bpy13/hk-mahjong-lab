@@ -37,6 +37,10 @@ Limits and traps found so far, newest first within each section.
 
 ## Tests
 
+- **The pre-push hook runs the Linux CI jobs in WSL and needs Rust there.** Installed once on
+  2026-12-12 (`wsl -d Ubuntu-24.04 -- bash .../.claude/tools/ci-wsl-setup.sh --rust stable`,
+  Rust 1.100.1). Without it the hook refuses every push.
+
 - **`ev_range_check.py accuracy` takes about 10 minutes, `report` several.** Each group's
   scores bootstrap 2,000 times per estimator; a call with a 2-minute tool timeout gets moved to
   the background. Run them in the background and read the output file. Run `subset`/`report`
