@@ -15,6 +15,10 @@
 #       -Dir <c> -ScriptArgs "-Stage validate -Name validate -Extra 'samples=128 burn=3000 thin=100 to=60'"
 #   jobq.ps1 add -Lane cpu -Threads 12 -Label hk-evcheck-main -Script <c>\experiments\ev_range_check_job.ps1 `
 #       -Dir <c> -ScriptArgs "-Stage run -Name main -Extra 'layouts=128 halves=2 burn=3000 thin=100 seeds=8'"
+# The EV accuracy study (docs/study-results/2026-12-12-ev-accuracy.md) prices the same positions
+# with the app's other searches (positions 0-859: the big run's 60 and the main run's 800):
+#   jobq.ps1 add -Lane cpu -Threads 12 -Label hk-evcheck-score -Script <c>\experiments\ev_range_check_job.ps1 `
+#       -Dir <c> -ScriptArgs "-Stage score -Name score -Extra 'seeds=2 vsamples=32 to=860'"
 # Resumable: one file a position in runs\evcheck\<Name>; positions already written are skipped,
 # so the same command continues a stopped job. Memory: under 1 GB (the network once, one
 # cache of at most 400,000 factors a thread).
@@ -48,6 +52,8 @@ if ($Freeze) {
     Copy-Item (Join-Path $repo "target\native\release\evcheck.exe") (Join-Path $pkg "evcheck.exe")
     Copy-Item (Join-Path $repo "runs\p13_distill\value-distilled.mjnn") (Join-Path $pkg "value-distilled.mjnn")
     Copy-Item (Join-Path $repo "models\belief.mjnn") (Join-Path $pkg "belief.mjnn")
+    # The hour-72 network's own value head (before the distillation), for `score`.
+    Copy-Item (Join-Path $repo "runs\luckless48\final.mjnn") (Join-Path $pkg "old.mjnn")
     $head = (& git -C $repo rev-parse --short HEAD)
     $hashes = Get-ChildItem $pkg -File | ForEach-Object { "$($_.Name) $((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())" }
     Set-Content -Path (Join-Path $pkg "FROZEN.txt") -Value (@("frozen $(Get-Date -Format s) from $head") + $hashes) -Encoding utf8
@@ -73,6 +79,7 @@ $ErrorActionPreference = "Continue"
 switch ($Stage) {
     "positions" { & $exe positions "net=$net" "out=$pos" "threads=$threads" @more 2>&1 | ForEach-Object { "$_"; Add-Content -Path $log -Value "$_" -Encoding utf8 } }
     "run" { & $exe run "net=$net" "belief=$belief" "positions=$pos" "out=$(Join-Path $root $Name)" "threads=$threads" @more 2>&1 | ForEach-Object { "$_"; Add-Content -Path $log -Value "$_" -Encoding utf8 } }
+    "score" { & $exe score "net=$net" "old=$(Join-Path $pkg 'old.mjnn')" "belief=$belief" "positions=$pos" "out=$(Join-Path $root $Name)" "threads=$threads" @more 2>&1 | ForEach-Object { "$_"; Add-Content -Path $log -Value "$_" -Encoding utf8 } }
     "validate" { & $exe validate "net=$net" "positions=$pos" "out=$(Join-Path $root $Name)" "threads=$threads" @more 2>&1 | ForEach-Object { "$_"; Add-Content -Path $log -Value "$_" -Encoding utf8 } }
     default { Write-Output "unknown stage $Stage"; exit 2 }
 }

@@ -9,12 +9,19 @@
 //! evcheck validate  net=<net.mjnn> positions=<file> out=<dir> [samples=128] [burn=5000] [thin=100]
 //!                   [cold=6000] [coldburn=20000] [beta=0.3] [beta2=0.7] [ev=1] [seed=1]
 //!                   [from=0] [to=N] [threads=T]
+//! evcheck score     net=<net.mjnn> old=<old.mjnn> belief=<belief.mjnn> positions=<file> out=<dir>
+//!                   [seeds=2] [vsamples=32] [seed=1] [from=0] [to=N] [threads=T]
 //! ```
+//! `score` prices the same positions with the app's other searches, for the EV
+//! accuracy study (`docs/study-results/2026-12-12-ev-accuracy.md`): the `expert`
+//! search, and a one-round look-ahead read by the value head of `net` (the
+//! distilled head) and of `old` (the network's own head); it times one plain
+//! decision of each, and of the `steady` search, on one thread.
 //! `threads` defaults to `HKQ_THREADS`, else 1. `run` and `validate` write one
 //! file a position (`pos-00012.json`) and skip the positions already written,
 //! so the same command resumes a stopped run.
 
-use mahjong_app_api::solver::ranked;
+use mahjong_app_api::solver::{ranked, ranked_with, search_spec, SearchSpec};
 use mahjong_evcheck::playout::play_move;
 use mahjong_evcheck::positions::{draw_position, Position};
 use mahjong_evcheck::{keyed, record_walk, Model, Record, RecordTarget, Walk};
@@ -424,6 +431,145 @@ fn cmd_run(args: &Args) {
     });
 }
 
+// ----- score --------------------------------------------------------------------
+
+/// The value-head look-ahead: every move's samples played to the player's next
+/// decision and read there by the value head (`leaf_depth` 0).
+fn lookahead_spec(samples: usize) -> SearchSpec {
+    SearchSpec {
+        candidates: 3,
+        samples,
+        rollout: "fast".into(),
+        leaf_depth: Some(0),
+        z: 2.0,
+    }
+}
+
+struct ScoreCfg {
+    seeds: usize,
+    seed: u64,
+    lookahead: SearchSpec,
+}
+
+/// One position: per search, its mean for every legal move on `seeds` seeds (every
+/// legal move forced in, as the labels' stated EV) and the seconds of one plain
+/// decision (no move forced in: what the app runs).
+fn score_position(
+    p: &Position,
+    app: &Arc<Mlp>,
+    old: &Arc<Mlp>,
+    belief: &Arc<BeliefModel>,
+    cfg: &ScoreCfg,
+) -> Value {
+    let rec = record_of(p);
+    let legal = rec.legal.clone();
+    let stop = Arc::new(AtomicBool::new(false));
+    let searches: [(&str, &Arc<Mlp>, &SearchSpec, u64); 4] = [
+        ("expert", app, search_spec("expert"), 81),
+        ("look_distilled", app, &cfg.lookahead, 82),
+        ("look_old", old, &cfg.lookahead, 83),
+        ("steady", app, search_spec("steady"), 84),
+    ];
+    let mut out = serde_json::Map::new();
+    for (name, net, spec, tag) in searches {
+        let mut means = Vec::new();
+        // The steady search's numbers are the labels' own; only time it.
+        let seeds = if name == "steady" { 0 } else { cfg.seeds };
+        for k in 0..seeds {
+            let seed = keyed(cfg.seed, p.id as u64, k as u64, tag);
+            let r = ranked_with(
+                spec,
+                net,
+                Some(belief),
+                &rec.state,
+                seed,
+                None,
+                &legal,
+                &stop,
+            );
+            let row: Vec<f64> = legal
+                .iter()
+                .map(|&a| {
+                    r.analysis
+                        .moves
+                        .iter()
+                        .find(|m| m.action == a)
+                        .map_or(f64::NAN, |m| m.mean)
+                })
+                .collect();
+            means.push(row);
+        }
+        let t = Instant::now();
+        let seed = keyed(cfg.seed, p.id as u64, 99, tag);
+        let plain = ranked_with(spec, net, Some(belief), &rec.state, seed, None, &[], &stop);
+        let secs = t.elapsed().as_secs_f64();
+        out.insert(
+            name.into(),
+            json!({
+                "mean": means,
+                "decision_seconds": secs,
+                "listed": plain.analysis.moves.iter().map(|m| m.action.code()).collect::<Vec<_>>(),
+            }),
+        );
+    }
+    let t = Instant::now();
+    let value_old = LeafValue::new(Arc::clone(old), 0)
+        .map(|l| l.points(&rec.state, rec.observer))
+        .ok();
+    let value_secs = t.elapsed().as_secs_f64();
+    json!({
+        "id": p.id,
+        "legal": codes(&legal),
+        "searches": out,
+        "value_old": value_old,
+        "value_seconds": value_secs,
+    })
+}
+
+fn cmd_score(args: &Args) {
+    let app = load_net(&args.text("net"));
+    let old = load_net(&args.text("old"));
+    let belief = Arc::new(
+        BeliefModel::load(args.text("belief")).unwrap_or_else(|e| fail(&format!("belief: {e}"))),
+    );
+    let positions = load_positions(&args.text("positions"));
+    let out = PathBuf::from(args.text("out"));
+    std::fs::create_dir_all(&out).expect("out dir");
+    let cfg = ScoreCfg {
+        seeds: args.num("seeds", 2),
+        seed: args.num("seed", 1),
+        lookahead: lookahead_spec(args.num("vsamples", 32)),
+    };
+    let from: usize = args.num("from", 0);
+    let to: usize = args.num("to", positions.len()).min(positions.len());
+    let todo: Vec<&Position> = positions[from..to]
+        .iter()
+        .filter(|p| !out.join(format!("score-{:05}.json", p.id)).exists())
+        .collect();
+    eprintln!(
+        "score: {} of {} positions to do; {} seeds, {} threads",
+        todo.len(),
+        to - from,
+        cfg.seeds,
+        args.threads()
+    );
+    let done = AtomicUsize::new(0);
+    let start = Instant::now();
+    parallel(todo.len(), args.threads(), |i| {
+        let p = todo[i];
+        let v = score_position(p, &app, &old, &belief, &cfg);
+        write_atomic(&out.join(format!("score-{:05}.json", p.id)), &v);
+        let d = done.fetch_add(1, Ordering::Relaxed) + 1;
+        if d.is_multiple_of(20) || d == todo.len() {
+            eprintln!(
+                "  {d}/{} positions, {:.0} s",
+                todo.len(),
+                start.elapsed().as_secs_f64()
+            );
+        }
+    });
+}
+
 // ----- validate -----------------------------------------------------------------
 
 /// Sums over the samples of one walk: per opponent seat and tile kind, the
@@ -640,6 +786,9 @@ fn main() {
         "positions" => cmd_positions(&args),
         "run" => cmd_run(&args),
         "validate" => cmd_validate(&args),
-        _ => fail("usage: evcheck positions|run|validate key=value ... (see the file's header)"),
+        "score" => cmd_score(&args),
+        _ => fail(
+            "usage: evcheck positions|run|validate|score key=value ... (see the file's header)",
+        ),
     }
 }

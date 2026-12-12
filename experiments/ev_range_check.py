@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import copy
 import glob
 import json
 import math
@@ -981,16 +982,20 @@ def cmd_subset(args: argparse.Namespace) -> None:
             if abs(bd) > 2 * se:
                 decided += 1
                 agree += bd < 0
-    r = np.asarray(rows)
-    out["per_position"] = {
-        "pairs": len(rows),
-        "mean_se_of_bench_diff": float(r[:, 2].mean()),
-        "pairs_bench_decides": decided,
-        "of_those_hint_first_is_better": agree,
-        "corr_stated_bench_diff": float(np.corrcoef(r[:, 1], r[:, 3])[0, 1]),
-        "rms_z_of_stated_diff": float(np.sqrt(np.mean(((r[:, 3] - r[:, 1]) / r[:, 2]) ** 2))),
-        "share_within_2se": float(np.mean(np.abs(r[:, 3] - r[:, 1]) <= 2 * r[:, 2])),
-    }
+    r = np.asarray(rows).reshape(-1, 4)
+    out["per_position"] = (
+        {"pairs": 0}
+        if not rows
+        else {
+            "pairs": len(rows),
+            "mean_se_of_bench_diff": float(r[:, 2].mean()),
+            "pairs_bench_decides": decided,
+            "of_those_hint_first_is_better": agree,
+            "corr_stated_bench_diff": float(np.corrcoef(r[:, 1], r[:, 3])[0, 1]),
+            "rms_z_of_stated_diff": float(np.sqrt(np.mean(((r[:, 3] - r[:, 1]) / r[:, 2]) ** 2))),
+            "share_within_2se": float(np.mean(np.abs(r[:, 3] - r[:, 1]) <= 2 * r[:, 2])),
+        }
+    )
     out["thread_hours"] = {
         k: sum(p.seconds.get(k, 0.0) for p in big) / 3600.0 for k in ("walk", "play", "stated")
     }
@@ -1010,22 +1015,261 @@ def cmd_subset(args: argparse.Namespace) -> None:
             json.dump(out, f, indent=1)
 
 
+# ----- the EV accuracy study: every EV the app shows or could show ------------------
+
+# Phone time = native one-thread seconds x the Node/native factor of the same kind of
+# work x 3 for a phone (`docs/study-results/expert-search-budget.md` §2 and
+# `value-distill.md` §5): full play-outs 1.16, a value-head leaf 3.09, network calls 3.7
+# (one play-out plays the network at every seat, so it costs network calls).
+PHONE = {"full": 1.16 * 3, "leaf": 3.09 * 3, "call": 3.7 * 3}
+
+ESTIMATORS = {
+    "steady": ("the app's hint, review and grade: steady search k3-n64-fast-d4", "leaf"),
+    "expert": ("the expert level's search k2-n64-fast-full", "full"),
+    "look_distilled": ("one-round look-ahead read by the distilled value head", "leaf"),
+    "look_old": ("one-round look-ahead read by the network's own value head", "leaf"),
+    "playout": ("one network play-out a move on one sampled layout", "call"),
+}
+
+PHASES = {"early (0-23 discards)": (0, 23), "middle (24-47)": (24, 47), "late (48+)": (48, 999)}
+
+
+def with_estimate(p: Pos, s: np.ndarray) -> Pos:
+    """`p` with another estimator's EVs (`s`: seeds x legal moves). Each seed's first
+    move is that estimator's best of the moves the app lists (`hint3`), so the share
+    compares the same move set for every estimator."""
+    q = copy.copy(p)
+    q.s = np.asarray(s, dtype=float)
+    q.first = np.asarray([max(p.hint3, key=lambda m: row[m]) for row in q.s])
+    return q
+
+
+def playout_estimate(p: Pos, seeds: int = 8) -> Pos:
+    """One play-out as the estimate: each of `seeds` layouts of half 1 is one seed's
+    EV for every move (paired play-outs). The benchmark is then half 2 cut into two
+    halves, which keeps it independent of the estimate."""
+    q = with_estimate(p, p.points[0][:seeds])
+    rest = p.points[1]
+    k = len(rest) // 2
+    q.points = [rest[:k], rest[k:]]
+    q.b = [x.mean(axis=0) for x in q.points]
+    q.bm = (q.b[0] + q.b[1]) / 2.0
+    return q
+
+
+def load_scores(folder: str) -> dict[int, dict[str, Any]]:
+    """The `evcheck score` files of a folder, by position id."""
+    out = {}
+    for f in glob.glob(os.path.join(folder, "score-*.json")):
+        with open(f, encoding="utf-8") as fh:
+            d = json.load(fh)
+        out[d["id"]] = d
+    return out
+
+
+def estimates(p: Pos, sc: dict[str, Any] | None) -> dict[str, Pos]:
+    """Every estimator's version of position `p` (those `sc` has)."""
+    out = {"steady": p}
+    if sc is not None:
+        assert sc["legal"] == p.legal, f"position {p.id}: legal moves differ"
+        for name in ("expert", "look_distilled", "look_old"):
+            m = sc["searches"][name]["mean"]
+            if len(m) and not np.isnan(np.asarray(m, dtype=float)).any():
+                out[name] = with_estimate(p, np.asarray(m, dtype=float))
+    out["playout"] = playout_estimate(p)
+    return out
+
+
+def accuracy_groups(ps: list[Pos]) -> dict[str, list[Pos]]:
+    """The cuts the study reports: dealer or not, early, middle and late hand."""
+    g: dict[str, list[Pos]] = {"all": ps}
+    g["dealer"] = [p for p in ps if p.seat == 0]
+    g["not dealer"] = [p for p in ps if p.seat != 0]
+    for name, (lo, hi) in PHASES.items():
+        g[name] = [p for p in ps if lo <= p.discards <= hi]
+    g["turn decisions"] = [p for p in ps if not p.call]
+    g["call decisions"] = [p for p in ps if p.call]
+    return g
+
+
+def position_value_terms(value: float, p: Pos) -> dict[str, float]:
+    """A value of the whole position against the benchmark EV of the network's own
+    (policy-weighted) move, noise-corrected (as `value_terms`)."""
+    t1, t2 = float(p.prob @ p.b[0]), float(p.prob @ p.b[1])
+    return {"sq": (value - t1) * (value - t2), "diff": value - (t1 + t2) / 2.0}
+
+
+def timing(ps: list[Pos], scores: dict[int, dict[str, Any]]) -> dict[str, dict[str, float]]:
+    """Native seconds of one plain decision of each estimator (median, 95th
+    percentile) and the phone estimate."""
+    out = {}
+    for name, (_, kind) in ESTIMATORS.items():
+        if name == "playout":
+            # One play-out of every legal move: the labels' play-out seconds a move.
+            t = np.array(
+                [
+                    p.seconds.get("play", 0.0) / max(sum(len(h["points"]) for h in p.halves), 1)
+                    for p in ps
+                ]
+            )
+        else:
+            t = np.array(
+                [scores[p.id]["searches"][name]["decision_seconds"] for p in ps if p.id in scores]
+            )
+        if len(t) == 0:
+            continue
+        med, p95 = float(np.median(t)), float(np.percentile(t, 95))
+        out[name] = {
+            "native_median_ms": 1000 * med,
+            "native_p95_ms": 1000 * p95,
+            "phone_median_ms": 1000 * med * PHONE[kind],
+            "phone_p95_ms": 1000 * p95 * PHONE[kind],
+        }
+    v = np.array([scores[p.id]["value_seconds"] for p in ps if p.id in scores])
+    if len(v):
+        out["value"] = {
+            "native_median_ms": 1000 * float(np.median(v)),
+            "native_p95_ms": 1000 * float(np.percentile(v, 95)),
+            "phone_median_ms": 1000 * float(np.median(v)) * PHONE["call"],
+            "phone_p95_ms": 1000 * float(np.percentile(v, 95)) * PHONE["call"],
+        }
+    return out
+
+
+def accuracy_tables(res: dict[str, Any]) -> str:
+    """The study's Markdown tables from `cmd_accuracy`'s result."""
+    parts = []
+    names = [n for n in ESTIMATORS if n in res["groups"]["all"]]
+    head = ["EV", "positions", "EV error (RMS)", "systematic", "seed noise", "bias"]
+    rows = []
+    for n in names:
+        s = res["groups"]["all"][n]
+        e = s["error_all"]
+        rows.append(
+            [
+                ESTIMATORS[n][0],
+                str(s["positions"]),
+                fmt(e["rms_total"]),
+                fmt(e["rms_systematic"]),
+                fmt(e["rms_seed_noise"]),
+                fmt(e["mean_stated_minus_bench"]),
+            ]
+        )
+    parts.append(
+        "EV error per move, every legal move (points, noise-corrected)\n\n" + table(rows, head)
+    )
+    for scope, label in (("hint3", "the moves the app lists"), ("all", "every legal move")):
+        rows = []
+        for g, by in res["groups"].items():
+            row = [g, str(by["steady"]["positions"])]
+            for n in names:
+                sh = by.get(n, {}).get(f"share_{scope}")
+                row.append(f"{fmt(sh['share'])} ({rng_(sh['ci'])})" if sh else "n/a")
+            rows.append(row)
+        parts.append(
+            f"Share of the benchmark's EV differences it gets right, {label} (1 = all, 0 = "
+            "no better than calling every move equal; 95 % range)\n\n"
+            + table(rows, ["Positions", "n"] + names)
+        )
+    rows = []
+    for g, by in res["groups"].items():
+        row = [g]
+        for n in names:
+            s = by.get(n)
+            row.append(pm(s["regret_all"]) if s else "n/a")
+        rows.append(row)
+    parts.append(
+        "Benchmark EV given up by each estimator's best move (points a decision; "
+        "one benchmark half picks the best, the other values it)\n\n"
+        + table(rows, ["Positions"] + names)
+    )
+    rows = []
+    for g, by in res["groups"].items():
+        row = [g]
+        for n in names:
+            e = by.get(n, {}).get("error_all")
+            row.append(fmt(e["rms_total"]) if e else "n/a")
+        rows.append(row)
+    parts.append("EV error per move by group (RMS points)\n\n" + table(rows, ["Positions"] + names))
+    rows = [[name, fmt(v["rms"]), pm(v["bias"])] for name, v in res["position_value"].items()]
+    parts.append(
+        "The value of the whole position against the benchmark EV of the network's move\n\n"
+        + table(rows, ["Value", "RMS error", "bias"])
+    )
+    rows = [
+        [
+            n,
+            fmt(t["native_median_ms"], 1),
+            fmt(t["native_p95_ms"], 1),
+            fmt(t["phone_median_ms"], 0),
+            fmt(t["phone_p95_ms"], 0),
+        ]
+        for n, t in res["timing"].items()
+    ]
+    parts.append(
+        "Time per decision (one thread; phone = estimate)\n\n"
+        + table(rows, ["EV", "native ms median", "native p95", "phone ms median", "phone p95"])
+    )
+    return "\n\n".join(parts)
+
+
+def cmd_accuracy(args: argparse.Namespace) -> None:
+    ps = load_run(args.run)
+    if args.big:
+        ps += load_run(args.big, layouts=args.layouts)
+    ps = sorted((p for p in ps if not p.win_legal), key=lambda p: p.id)
+    scores = load_scores(args.scores) if args.scores else {}
+    per = {p.id: estimates(p, scores.get(p.id)) for p in ps}
+    res: dict[str, Any] = {"positions": len(ps), "scored": sum(p.id in scores for p in ps)}
+    res["groups"] = {}
+    for g, members in accuracy_groups(ps).items():
+        res["groups"][g] = {}
+        for n in ESTIMATORS:
+            est = [per[p.id][n] for p in members if n in per[p.id]]
+            if len(est) >= 2:
+                res["groups"][g][n] = summarise(est)
+    res["position_value"] = {}
+    for name, get in (
+        ("distilled head", lambda p: p.value),
+        ("network's own head", lambda p: scores.get(p.id, {}).get("value_old")),
+    ):
+        t = [position_value_terms(v, p) for p in ps if (v := get(p)) is not None]
+        if t:
+            res["position_value"][name] = {
+                "positions": len(t),
+                "rms": root(float(np.mean([x["sq"] for x in t]))),
+                "bias": mean_se(np.array([x["diff"] for x in t])),
+            }
+    res["timing"] = timing(ps, scores)
+    text = accuracy_tables(res)
+    print(text)
+    if args.out:
+        with open(args.out, "w", encoding="utf-8") as f:
+            json.dump(res, f, indent=1)
+
+
 def main(argv: list[str] | None = None) -> None:
     """Command line (module docs)."""
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("report", "validate", "subset"):
+    for name in ("report", "validate", "subset", "accuracy"):
         sp = sub.add_parser(name)
         sp.add_argument("--run", required=name != "subset", default="")
+        sp.add_argument("--scores", default="")
         sp.add_argument("--out", default="")
         sp.add_argument("--big", required=name == "subset", default="")
         sp.add_argument("--layouts", type=int, default=128)
     args = ap.parse_args(argv)
     with contextlib.suppress(AttributeError):
         sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
-    {"report": cmd_report, "validate": cmd_validate, "subset": cmd_subset}[args.cmd](args)
+    {
+        "report": cmd_report,
+        "validate": cmd_validate,
+        "subset": cmd_subset,
+        "accuracy": cmd_accuracy,
+    }[args.cmd](args)
 
 
 if __name__ == "__main__":

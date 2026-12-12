@@ -320,7 +320,31 @@ pub fn ranked(
     extra: &[Action],
     stop: &Arc<AtomicBool>,
 ) -> Ranked {
-    let spec = search_spec("steady");
+    ranked_with(
+        search_spec("steady"),
+        net,
+        belief,
+        state,
+        seed,
+        time_limit,
+        extra,
+        stop,
+    )
+}
+
+/// [`ranked`] with another search `spec` (the EV accuracy study scores the
+/// `expert` search and value-head searches the same way).
+#[allow(clippy::too_many_arguments)]
+pub fn ranked_with(
+    spec: &SearchSpec,
+    net: &Arc<Mlp>,
+    belief: Option<&Arc<BeliefModel>>,
+    state: &State,
+    seed: u64,
+    time_limit: Option<Duration>,
+    extra: &[Action],
+    stop: &Arc<AtomicBool>,
+) -> Ranked {
     let scored =
         search(net, spec, belief, seed ^ 0x5EED, time_limit, Some(stop)).analyse(state, extra);
     let mut analysis = scored.to_analysis();

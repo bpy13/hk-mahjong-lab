@@ -209,3 +209,34 @@ def test_groups_cover_the_positions(many: list[Any]) -> None:
     assert len(g["turn decisions"]) + len(g["call decisions"]) == len(many)
     text = erc.report_tables({k: erc.summarise(v[:60]) for k, v in list(g.items())[:3]})
     assert "3 priced: share" in text and "| all |" in text
+
+
+def test_subset_on_a_run_with_no_positions_yet(tmp_path: Path) -> None:
+    # 2026-12-10: `subset` ran before the big run had written a position and crashed on
+    # the empty table (`IndexError: too many indices for array`).
+    out = tmp_path / "big.json"
+    erc.main(["subset", "--big", str(tmp_path), "--out", str(out)])
+    assert '"pairs": 0' in out.read_text(encoding="utf-8")
+
+
+def test_other_estimators_are_scored_on_the_same_benchmark() -> None:
+    rng = np.random.default_rng(5)
+    raw = [fake(rng, i) for i in range(400)]
+    ps = [erc.Pos(d) for d in raw]
+    # The true EV as another estimator: no error, every difference right.
+    exact = [
+        erc.with_estimate(p, np.tile(np.asarray(d["_true"]), (2, 1)))
+        for p, d in zip(ps, raw, strict=True)
+    ]
+    s = erc.summarise(exact)
+    # Noise-corrected: the mean square is 0 within the benchmark noise (about 0.3 here).
+    assert abs(s["error_all"]["rms_total"]) ** 2 < 1.0
+    assert s["share_hint3"]["share"] == pytest.approx(1.0, abs=0.1)
+    # Each seed's first move is the estimator's own best of the listed moves.
+    p, d = exact[0], raw[0]
+    assert int(p.first[0]) == max(p.hint3, key=lambda m: d["_true"][m])
+    # One play-out: its error is the play-out's spread, measured against a benchmark
+    # it does not share layouts with.
+    one = erc.summarise([erc.playout_estimate(p) for p in ps])
+    assert one["error_all"]["rms_total"] == pytest.approx(SD_PLAY, rel=0.1)
+    assert one["error_all"]["rms_seed_noise"] == pytest.approx(SD_PLAY, rel=0.1)
