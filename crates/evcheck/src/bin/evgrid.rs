@@ -1,0 +1,1144 @@
+//! Values every legal move of a benchmark position at several look-ahead
+//! depths on one set of play-outs, in the app's own guess of the hidden tiles
+//! and in walks over the benchmark's range. For the review after a game: which
+//! valuation and which guess of the tiles rate a move well at a cost a phone
+//! can pay in the background (study of 2026-12-13).
+//!
+//! ```text
+//! evgrid net=<value net .mjnn> belief=<belief .mjnn> positions=<positions.jsonl> out=<dir>
+//!        [depths=4,8,12] [layouts=256] [net_layouts=64] [net_full=0] [top=0]
+//!        [walks=post:0:3000:100:64] [seed=1] [from=0] [to=N] [step=1] [offset=0]
+//!        [only=all|window|other] [threads=T]
+//! ```
+//!
+//! For every position `i` with `from <= i < to` and `(i - from) % step == offset`,
+//! every legal move (`top=K`: the network's top `K` only) is valued in each
+//! **source** of layouts of the hidden tiles:
+//!
+//! * `belief`: `layouts` worlds of the app's steady search (the belief sampler
+//!   with importance weights, generator keyed as `NetSearch::sample`), with each
+//!   world's log weight. World `l` is the same for every `layouts`, so the first
+//!   64 are the steady search's own.
+//! * one source per entry `name:cold:burn:thin:layouts` of `walks`: a Metropolis
+//!   walk over the benchmark's posterior, started at the real wall. `cold` steps
+//!   are first made with the weight switched off (`beta = 0`: the walk moves
+//!   freely among the consistent layouts and forgets the real one), then `burn`
+//!   steps with it, then `thin` steps and a reshuffle of the undrawn wall a
+//!   layout. `post:0:3000:100:64` is the walk of `evsplit` and, but for its
+//!   generator stream, of `evcheck run`. Walk `w` (from 0) uses stream
+//!   `keyed(seed, id, w, 12)`.
+//!
+//! **One play-out, several readings.** A play-out after a move is read at each
+//! depth `D` of `depths` and at its end. The reading at `D` is the value head's
+//! points the first time the observer is to act after at least `D` discards
+//! (`LeafValue::run_to_leaf`), or the real points if the hand ends first. Reading
+//! the value head draws no random number, so the readings at 4, 8 and 12 of one
+//! play-out are exactly what three play-outs stopped at those depths would give.
+//!
+//! * `fast`: the fast rule bots (`Rollout::for_seat`), generator keyed as
+//!   `NetSearch::sample` keys it with `i` the layout index: `fast.d4` of the
+//!   belief source is the steady search's own sample, `fast.full` the expert
+//!   search's.
+//! * `net`: the network at temperature 1 in every seat, its uniform numbers
+//!   keyed as `playout::play_move` keys them (`keyed(seed, id, source, 2000 + l)`
+//!   for all the moves of layout `l`, source 0 = belief, 1 + w = walk `w`).
+//!   Valued in the first `net_layouts` layouts of a source only, and stopped at
+//!   the deepest reading unless `net_full=1` (then `net.full` is the benchmark's
+//!   own play-out).
+//!
+//! A decision inside a claim window is valued from where the observer is to act,
+//! as in `evsplit` (its module docs): seats asked first declare as in
+//! `play_move`.
+//!
+//! **Cost.** Each source carries, for `fast` and for `net`, the play-outs made,
+//! the choices made (bot moves for `fast`, network calls for `net`) up to each
+//! reading and in all, the value-head readings, and the seconds spent choosing
+//! and reading. A method's cost at any size follows from these counts.
+//!
+//! `steady` is the app's own call on the same moves (`ranked_with`, 64 samples,
+//! seed `keyed(seed, id, 0, 77)`, the benchmark's first stated seed) and
+//! `steady_check` the largest difference between it and the clipped-weight mean
+//! of the first 64 `fast.d<steady depth>` rows of the belief source: 0 when this
+//! program's play-outs are the app's (absent when `depths` lacks that depth or
+//! `layouts < 64`).
+//!
+//! One file a position (`grid-00012.json`); files already written are skipped,
+//! so the same command resumes a stopped run. A position where a win is legal is
+//! written as `{"id", "win_legal": true}` only. `threads` defaults to
+//! `HKQ_THREADS`, else 1. A position that panics is reported and left out, the
+//! others still run, and the program then ends with exit code 3.
+
+use mahjong_app_api::solver::{ranked_with, search_spec, SearchSpec};
+use mahjong_evcheck::positions::Position;
+use mahjong_evcheck::{keyed, mix, record_walk, Model, Record, RecordTarget, Walk};
+use mahjong_games::{Game, Policy};
+use mahjong_hk::{Action, RuleSet, State};
+use mahjong_search::net::top_actions;
+use mahjong_search::world::sample_world_from;
+use mahjong_search::{BeliefModel, LeafValue, Mlp, Rollout, WorldSampler};
+use mahjong_tiles::Tile;
+use rand::SeedableRng;
+use rand_chacha::ChaCha8Rng;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Instant;
+
+// ----- command line and helpers (copied from `src/bin/evsplit.rs`) ----------------------
+
+struct Args(HashMap<String, String>);
+
+impl Args {
+    fn parse() -> Args {
+        let mut m = HashMap::new();
+        for a in std::env::args().skip(1) {
+            match a.split_once('=') {
+                Some((k, v)) => {
+                    m.insert(k.to_string(), v.to_string());
+                }
+                None => fail(&format!("argument {a:?} is not key=value")),
+            }
+        }
+        Args(m)
+    }
+    fn text(&self, k: &str) -> String {
+        self.0
+            .get(k)
+            .cloned()
+            .unwrap_or_else(|| fail(&format!("missing {k}=")))
+    }
+    fn num<T: std::str::FromStr>(&self, k: &str, default: T) -> T {
+        match self.0.get(k) {
+            Some(v) => v.parse().unwrap_or_else(|_| fail(&format!("bad {k}={v}"))),
+            None => default,
+        }
+    }
+    fn threads(&self) -> usize {
+        let env = std::env::var("HKQ_THREADS")
+            .ok()
+            .and_then(|s| s.parse().ok());
+        self.num("threads", env.unwrap_or(1usize)).max(1)
+    }
+}
+
+fn fail(msg: &str) -> ! {
+    eprintln!("evgrid: {msg}");
+    std::process::exit(2);
+}
+
+fn load_net(path: &str) -> Arc<Mlp> {
+    Arc::new(Mlp::load(path).unwrap_or_else(|e| fail(&format!("network {path}: {e}"))))
+}
+
+fn load_positions(path: &str) -> Vec<Position> {
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| fail(&format!("{path}: {e}")));
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| {
+            let v: Value =
+                serde_json::from_str(l).unwrap_or_else(|e| fail(&format!("{path}: {e}")));
+            Position::from_json(&v).unwrap_or_else(|e| fail(&format!("{path}: {e}")))
+        })
+        .collect()
+}
+
+/// Runs `work` on every index of `0..n` over `threads` threads.
+fn parallel(n: usize, threads: usize, work: impl Fn(usize) + Sync) {
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..threads.min(n.max(1)) {
+            scope.spawn(|| loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                if i >= n {
+                    break;
+                }
+                work(i);
+            });
+        }
+    });
+}
+
+fn write_atomic(path: &Path, v: &Value) {
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, serde_json::to_string(v).expect("json")).expect("write");
+    std::fs::rename(&tmp, path).expect("rename");
+}
+
+fn codes(actions: &[Action]) -> Vec<u16> {
+    actions.iter().map(|a| a.code()).collect()
+}
+
+fn record_of(p: &Position) -> Record {
+    Record::new(RuleSet::default(), &p.wall, &p.actions)
+        .unwrap_or_else(|e| fail(&format!("position {}: {e}", p.id)))
+}
+
+/// The tiles at the positions any seat has drawn.
+fn drawn_part(rec: &Record, wall: &[Tile]) -> Vec<u8> {
+    (0..wall.len())
+        .filter(|&i| rec.owner[i].is_some())
+        .map(|i| wall[i].index())
+        .collect()
+}
+
+/// The share of hidden drawn positions whose tile differs from the real wall's.
+fn distance(rec: &Record, wall: &[Tile]) -> f64 {
+    let n = rec.hidden_drawn.len().max(1) as f64;
+    rec.hidden_drawn
+        .iter()
+        .filter(|&&i| wall[i] != rec.wall[i])
+        .count() as f64
+        / n
+}
+
+fn stats_json(w: &Walk<RecordTarget>) -> Value {
+    json!({
+        "steps": w.stats.steps,
+        "noops": w.stats.noops,
+        "bonus": w.stats.bonus,
+        "weighed": w.stats.weighed,
+        "accepted": w.stats.accepted,
+        "evals": w.target.evals,
+    })
+}
+
+/// A uniform number in `[0, 1)` from 64 hashed bits (copy of the private `unit`
+/// of `crates/evcheck/src/playout.rs`).
+fn unit(bits: u64) -> f64 {
+    (bits >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// The seed `ranked_with` hands the search (`crates/app-api/src/solver.rs`,
+/// `search(.., seed ^ 0x5EED, ..)`).
+fn search_seed(seed: u64) -> u64 {
+    seed ^ 0x5EED
+}
+
+/// The world generator of determinization `i` (`NetSearch::sample`,
+/// `crates/search/src/netsearch.rs`).
+fn world_rng(seed: u64, i: usize) -> ChaCha8Rng {
+    ChaCha8Rng::seed_from_u64(seed ^ (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+}
+
+/// The rollout generator after move `a` in determinization `i`
+/// (`NetSearch::sample`; its private `mix` is the same function as
+/// `mahjong_evcheck::mix`).
+fn rollout_rng(seed: u64, i: usize, a: Action) -> ChaCha8Rng {
+    ChaCha8Rng::seed_from_u64(mix(seed ^ mix(i as u64) ^ mix(0x1_0000 + a.code() as u64)))
+}
+
+/// Whether `only` (all, window or other) takes a position whose decision is
+/// (`call`) or is not inside a claim window.
+fn wanted(only: &str, call: bool) -> bool {
+    match only {
+        "window" => call,
+        "other" => !call,
+        _ => true,
+    }
+}
+
+/// The indices `i` of `0..n` with `from <= i < to` and `(i - from) % step == offset`.
+fn selected(n: usize, from: usize, to: usize, step: usize, offset: usize) -> Vec<usize> {
+    let step = step.max(1);
+    (from..to.min(n))
+        .filter(|i| (i - from) % step == offset)
+        .collect()
+}
+
+/// The state where the observer is to act, reached from `state` as
+/// `playout::play_move` reaches the observer's first decision, with each seat's
+/// count of choices so far (copy of `to_observer` of `src/bin/evsplit.rs`).
+fn to_observer(state: &State, observer: usize, model: &Model, seed: u64) -> (State, [u64; 4]) {
+    let mut s = state.clone();
+    let mut legal = Vec::new();
+    let mut choices = [0u64; 4];
+    loop {
+        let p = s
+            .current_player()
+            .expect("the hand goes on to the observer's decision");
+        if p == observer {
+            return (s, choices);
+        }
+        s.legal_actions(&mut legal);
+        let a = if legal.len() == 1 {
+            legal[0]
+        } else {
+            let u = unit(keyed(seed, p as u64, choices[p], 31));
+            choices[p] += 1;
+            model.choose_at(&s, &legal, u)
+        };
+        s.apply(a);
+    }
+}
+
+// ----- one play-out, read at every depth -------------------------------------------------
+
+/// What a family of play-outs cost.
+#[derive(Clone, Debug, Default)]
+struct Cost {
+    /// Play-outs made.
+    playouts: u64,
+    /// Choices made in all (bot moves for `fast`, network calls for `net`).
+    choices: u64,
+    /// Per depth: the choices made before its reading (or before the hand's end).
+    choices_to: Vec<u64>,
+    /// Value-head readings made.
+    reads: u64,
+    /// Per depth: the play-outs whose hand ended before the reading.
+    ended: Vec<u64>,
+    /// Seconds spent choosing and moving.
+    play_s: f64,
+    /// Seconds spent reading the value head.
+    read_s: f64,
+}
+
+impl Cost {
+    fn new(depths: usize) -> Cost {
+        Cost {
+            choices_to: vec![0; depths],
+            ended: vec![0; depths],
+            ..Cost::default()
+        }
+    }
+    fn json(&self) -> Value {
+        json!({
+            "playouts": self.playouts, "choices": self.choices, "choices_to": self.choices_to,
+            "reads": self.reads, "ended": self.ended,
+            "play_s": self.play_s, "read_s": self.read_s,
+        })
+    }
+}
+
+/// The readings of one play-out under way.
+struct Marks<'a> {
+    leaf: &'a LeafValue,
+    depths: &'a [usize],
+    seat: usize,
+    values: Vec<f64>,
+    /// The last reading and the choice count it was made at: two depths met in
+    /// the same state share one reading.
+    last: Option<(u64, f64)>,
+    read_s: f64,
+}
+
+impl<'a> Marks<'a> {
+    fn new(leaf: &'a LeafValue, depths: &'a [usize], seat: usize) -> Marks<'a> {
+        Marks {
+            leaf,
+            depths,
+            seat,
+            values: Vec::with_capacity(depths.len()),
+            last: None,
+            read_s: 0.0,
+        }
+    }
+
+    fn done(&self) -> bool {
+        self.values.len() == self.depths.len()
+    }
+
+    /// Reads every depth that `state` (with `player` to act after `discards`
+    /// discards and `choices` choices) is the leaf of.
+    fn read(
+        &mut self,
+        state: &State,
+        player: usize,
+        discards: usize,
+        choices: u64,
+        cost: &mut Cost,
+    ) {
+        while !self.done() && discards >= self.depths[self.values.len()] && player == self.seat {
+            let v = match self.last {
+                Some((at, v)) if at == choices => v,
+                _ => {
+                    let t = Instant::now();
+                    let v = self.leaf.points(state, self.seat);
+                    self.read_s += t.elapsed().as_secs_f64();
+                    cost.reads += 1;
+                    self.last = Some((choices, v));
+                    v
+                }
+            };
+            cost.choices_to[self.values.len()] += choices;
+            self.values.push(v);
+        }
+    }
+
+    /// The hand ended after `choices` choices with `points` for the seat: every
+    /// depth not yet read takes the real points.
+    fn end(&mut self, points: f64, choices: u64, cost: &mut Cost) {
+        while !self.done() {
+            cost.choices_to[self.values.len()] += choices;
+            cost.ended[self.values.len()] += 1;
+            self.values.push(points);
+        }
+    }
+}
+
+/// The fast bots' play-out after `mv`: its reading at each of `depths`
+/// (increasing) and the hand's real points. The same hand, move for move, as
+/// `LeafValue::run_to_leaf` and `play_out` make with this generator.
+fn fast_marks(
+    world: &State,
+    mv: Action,
+    seat: usize,
+    leaf: &LeafValue,
+    depths: &[usize],
+    rng: &mut ChaCha8Rng,
+    cost: &mut Cost,
+) -> (Vec<f64>, f64) {
+    assert_eq!(world.current_player(), Some(seat), "the observer acts");
+    let t0 = Instant::now();
+    let fast = Rollout::for_seat(seat);
+    let mut marks = Marks::new(leaf, depths, seat);
+    let mut s = world.clone();
+    s.apply(mv);
+    let mut legal = Vec::new();
+    let (mut discards, mut choices) = (0usize, 0u64);
+    while let Some(player) = s.current_player() {
+        marks.read(&s, player, discards, choices, cost);
+        s.legal_actions(&mut legal);
+        let a = fast.choose(&s, &legal, rng);
+        choices += 1;
+        if matches!(a, Action::Discard(_)) {
+            discards += 1;
+        }
+        s.apply(a);
+    }
+    let end = s.result().expect("the hand is over").deltas[seat] as f64;
+    marks.end(end, choices, cost);
+    cost.playouts += 1;
+    cost.choices += choices;
+    cost.read_s += marks.read_s;
+    cost.play_s += t0.elapsed().as_secs_f64() - marks.read_s;
+    (marks.values, end)
+}
+
+/// The network's play-out after `mv` (`playout::play_move`'s keyed uniform
+/// numbers; `choices` as [`to_observer`] returned them with `state`): its
+/// reading at each of `depths` and, with `full`, the hand's real points
+/// (otherwise the play-out stops at the deepest reading).
+#[allow(clippy::too_many_arguments)]
+fn net_marks(
+    state: &State,
+    mut seat_choices: [u64; 4],
+    observer: usize,
+    mv: Action,
+    model: &Model,
+    leaf: &LeafValue,
+    seed: u64,
+    depths: &[usize],
+    full: bool,
+    cost: &mut Cost,
+) -> (Vec<f64>, Option<f64>) {
+    assert_eq!(state.current_player(), Some(observer), "the observer acts");
+    let t0 = Instant::now();
+    let mut marks = Marks::new(leaf, depths, observer);
+    let mut s = state.clone();
+    s.apply(mv);
+    let mut legal = Vec::new();
+    let (mut discards, mut choices) = (0usize, 0u64);
+    while let Some(p) = s.current_player() {
+        marks.read(&s, p, discards, choices, cost);
+        if marks.done() && !full {
+            break;
+        }
+        s.legal_actions(&mut legal);
+        let a = if legal.len() == 1 {
+            legal[0]
+        } else {
+            let u = unit(keyed(seed, p as u64, seat_choices[p], 31));
+            seat_choices[p] += 1;
+            choices += 1;
+            model.choose_at(&s, &legal, u)
+        };
+        if matches!(a, Action::Discard(_)) {
+            discards += 1;
+        }
+        s.apply(a);
+    }
+    let end = s.result().map(|r| r.deltas[observer] as f64);
+    if let Some(points) = end {
+        marks.end(points, choices, cost);
+    }
+    cost.playouts += 1;
+    cost.choices += choices;
+    cost.read_s += marks.read_s;
+    cost.play_s += t0.elapsed().as_secs_f64() - marks.read_s;
+    (marks.values, if full { end } else { None })
+}
+
+// ----- one source of layouts -------------------------------------------------------------
+
+struct WalkSpec {
+    name: String,
+    cold: usize,
+    burn: usize,
+    thin: usize,
+    layouts: usize,
+}
+
+/// `name:cold:burn:thin:layouts`, comma-separated; `none` or empty for no walk.
+fn parse_walks(text: &str) -> Result<Vec<WalkSpec>, String> {
+    let mut out: Vec<WalkSpec> = Vec::new();
+    for part in text.split(',').filter(|p| !p.is_empty() && *p != "none") {
+        let f: Vec<&str> = part.split(':').collect();
+        let n = |i: usize| -> Result<usize, String> {
+            f.get(i)
+                .and_then(|x| x.parse().ok())
+                .ok_or_else(|| format!("bad walk {part:?}: name:cold:burn:thin:layouts"))
+        };
+        if f.len() != 5 || f[0].is_empty() || f[0] == "belief" {
+            return Err(format!("bad walk {part:?}: name:cold:burn:thin:layouts"));
+        }
+        if out.iter().any(|w| w.name == f[0]) {
+            return Err(format!("walk name {:?} used twice", f[0]));
+        }
+        out.push(WalkSpec {
+            name: f[0].to_string(),
+            cold: n(1)?,
+            burn: n(2)?,
+            thin: n(3)?,
+            layouts: n(4)?.max(1),
+        });
+    }
+    Ok(out)
+}
+
+/// Increasing, distinct depths from `4,8,12`.
+fn parse_depths(text: &str) -> Result<Vec<usize>, String> {
+    let d: Result<Vec<usize>, _> = text.split(',').map(|x| x.trim().parse::<usize>()).collect();
+    match d {
+        Ok(d) if !d.is_empty() && d.windows(2).all(|w| w[0] < w[1]) => Ok(d),
+        _ => Err(format!(
+            "bad depths={text}: increasing whole numbers, as 4,8,12"
+        )),
+    }
+}
+
+struct Cfg {
+    depths: Vec<usize>,
+    layouts: usize,
+    net_layouts: usize,
+    net_full: bool,
+    top: usize,
+    walks: Vec<WalkSpec>,
+    seed: u64,
+}
+
+fn round3(x: f64) -> f64 {
+    (x * 1000.0).round() / 1000.0
+}
+
+/// `rows[layout][move]` of one reading out of `all[layout][move] = (readings, end)`.
+fn column(all: &[Vec<(Vec<f64>, Option<f64>)>], k: Option<usize>) -> Value {
+    json!(all
+        .iter()
+        .map(|row| row
+            .iter()
+            .map(|(marks, end)| round3(match k {
+                Some(k) => marks[k],
+                None => end.expect("a play-out to the end"),
+            }))
+            .collect::<Vec<f64>>())
+        .collect::<Vec<_>>())
+}
+
+fn readings_json(all: &[Vec<(Vec<f64>, Option<f64>)>], depths: &[usize], full: bool) -> Value {
+    let mut obj = serde_json::Map::new();
+    for (k, d) in depths.iter().enumerate() {
+        obj.insert(format!("d{d}"), column(all, Some(k)));
+    }
+    if full {
+        obj.insert("full".into(), column(all, None));
+    }
+    Value::Object(obj)
+}
+
+/// Values `moves` in every layout of source `source` (0 belief, 1 + w walk `w`):
+/// the fields `fast`, `net`, `cost`, `ahead` and the seconds of each family.
+/// Returns the fast play-outs' readings, `[layout][move][depth]`, unrounded.
+#[allow(clippy::too_many_arguments)]
+fn value_source(
+    obj: &mut serde_json::Map<String, Value>,
+    layouts: &[State],
+    moves: &[Action],
+    obs: usize,
+    model: &Model,
+    leaf: &LeafValue,
+    cfg: &Cfg,
+    id: u64,
+    source: u64,
+    seed_k: u64,
+) -> Vec<Vec<Vec<f64>>> {
+    let mut fast_cost = Cost::new(cfg.depths.len());
+    let mut net_cost = Cost::new(cfg.depths.len());
+    let mut fast = Vec::with_capacity(layouts.len());
+    let mut net = Vec::new();
+    let mut ahead = 0usize;
+    let (mut fast_s, mut net_s) = (0.0f64, 0.0f64);
+    for (l, world) in layouts.iter().enumerate() {
+        let net_seed = keyed(cfg.seed, id, source, 2000 + l as u64);
+        let (start, choices) = to_observer(world, obs, model, net_seed);
+        if world.current_player() != Some(obs) {
+            ahead += 1;
+        }
+        let t = Instant::now();
+        fast.push(
+            moves
+                .iter()
+                .map(|&a| {
+                    let mut rng = rollout_rng(search_seed(seed_k), l, a);
+                    let (m, end) =
+                        fast_marks(&start, a, obs, leaf, &cfg.depths, &mut rng, &mut fast_cost);
+                    (m, Some(end))
+                })
+                .collect::<Vec<_>>(),
+        );
+        fast_s += t.elapsed().as_secs_f64();
+        if l < cfg.net_layouts {
+            let t = Instant::now();
+            net.push(
+                moves
+                    .iter()
+                    .map(|&a| {
+                        net_marks(
+                            &start,
+                            choices,
+                            obs,
+                            a,
+                            model,
+                            leaf,
+                            net_seed,
+                            &cfg.depths,
+                            cfg.net_full,
+                            &mut net_cost,
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            );
+            net_s += t.elapsed().as_secs_f64();
+        }
+    }
+    obj.insert("fast".into(), readings_json(&fast, &cfg.depths, true));
+    obj.insert("net".into(), readings_json(&net, &cfg.depths, cfg.net_full));
+    obj.insert(
+        "cost".into(),
+        json!({ "fast": fast_cost.json(), "net": net_cost.json() }),
+    );
+    obj.insert("ahead".into(), json!(ahead));
+    obj.insert("fast_s".into(), json!(fast_s));
+    obj.insert("net_s".into(), json!(net_s));
+    fast.into_iter()
+        .map(|row| row.into_iter().map(|(marks, _)| marks).collect())
+        .collect()
+}
+
+/// The belief worlds of the steady search with steady seed `seed_k` and their log
+/// weights (`NetSearch::sample`).
+fn belief_worlds(
+    state: &State,
+    seat: usize,
+    sampler: &WorldSampler,
+    seed_k: u64,
+    n: usize,
+) -> (Vec<State>, Vec<f64>) {
+    let seed = search_seed(seed_k);
+    (0..n)
+        .map(|i| sample_world_from(state, seat, sampler, &mut world_rng(seed, i)))
+        .unzip()
+}
+
+/// The steady spec with `samples` determinizations.
+fn steady_spec(samples: usize) -> SearchSpec {
+    SearchSpec {
+        samples,
+        ..search_spec("steady").clone()
+    }
+}
+
+/// The samples the steady check compares.
+const CHECK: usize = 64;
+
+/// The app's own mean and standard error of each of `moves` (64 samples).
+fn steady_numbers(
+    net: &Arc<Mlp>,
+    belief: Option<&Arc<BeliefModel>>,
+    state: &State,
+    seed_k: u64,
+    moves: &[Action],
+    samples: usize,
+) -> (Vec<f64>, Vec<f64>) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let spec = steady_spec(samples);
+    let r = ranked_with(&spec, net, belief, state, seed_k, None, moves, &stop);
+    let find = |a: Action| r.analysis.moves.iter().find(|m| m.action == a);
+    moves
+        .iter()
+        .map(|&a| find(a).map_or((f64::NAN, f64::NAN), |m| (m.mean, m.ci95 / 1.96)))
+        .unzip()
+}
+
+/// The clipped-weight mean of each move over `rows[layout][move]` (the mean of
+/// `NetSearch::run`; equal weights when the sampler is unweighted).
+fn clipped_mean(rows: &[Vec<f64>], logw: &[f64], weighted: bool) -> Vec<f64> {
+    let w = if weighted {
+        mahjong_search::pimc::clipped_weights(logw)
+    } else {
+        vec![1.0; rows.len()]
+    };
+    let total: f64 = w.iter().sum();
+    let moves = rows.first().map_or(0, |r| r.len());
+    (0..moves)
+        .map(|c| rows.iter().zip(&w).map(|(r, w)| r[c] * w).sum::<f64>() / total)
+        .collect()
+}
+
+// ----- one position ----------------------------------------------------------------------
+
+/// The version of this program's records.
+const TOOL: u32 = 3;
+
+fn grid_position(p: &Position, model: &Model, belief: &Arc<BeliefModel>, cfg: &Cfg) -> Value {
+    let rec = record_of(p);
+    let legal = rec.legal.clone();
+    if legal
+        .iter()
+        .any(|a| matches!(a, Action::Win | Action::SelfDrawnWin))
+    {
+        return json!({ "id": p.id, "win_legal": true });
+    }
+    let net = model.net();
+    let obs = rec.observer;
+    assert_eq!(
+        rec.state.current_player(),
+        Some(obs),
+        "the observer is to act"
+    );
+    let id = p.id as u64;
+    let moves = if cfg.top == 0 {
+        legal.clone()
+    } else {
+        top_actions(net, &rec.state, cfg.top)
+    };
+    let seed_k = keyed(cfg.seed, id, 0, 77);
+    let leaf = LeafValue::new(Arc::clone(net), cfg.depths[0])
+        .unwrap_or_else(|e| fail(&format!("the network has no value head: {e}")));
+    let mut out = serde_json::Map::new();
+    let mut seconds = serde_json::Map::new();
+
+    // Source 0: the steady search's worlds.
+    let t = Instant::now();
+    let sampler = WorldSampler::belief(Arc::clone(belief), true);
+    let (worlds, belief_logw) = belief_worlds(&rec.state, obs, &sampler, seed_k, cfg.layouts);
+    seconds.insert("belief".into(), json!(t.elapsed().as_secs_f64()));
+    let mut a = serde_json::Map::new();
+    a.insert("logw".into(), json!(belief_logw));
+    let fast = value_source(
+        &mut a, &worlds, &moves, obs, model, &leaf, cfg, id, 0, seed_k,
+    );
+
+    // The app's own call on the same moves, against the first 64 worlds.
+    let steady_depth = search_spec("steady").leaf_depth;
+    let t = Instant::now();
+    let (s_mean, s_se) = steady_numbers(net, Some(belief), &rec.state, seed_k, &moves, CHECK);
+    seconds.insert("steady".into(), json!(t.elapsed().as_secs_f64()));
+    let at = steady_depth.and_then(|d| cfg.depths.iter().position(|&x| x == d));
+    let check = match at {
+        Some(k) if cfg.layouts >= CHECK => {
+            let rows: Vec<Vec<f64>> = fast[..CHECK]
+                .iter()
+                .map(|row| row.iter().map(|marks| marks[k]).collect())
+                .collect();
+            let copy = clipped_mean(&rows, &belief_logw[..CHECK], sampler.weighted());
+            let worst = s_mean
+                .iter()
+                .zip(&copy)
+                .map(|(x, y)| (x - y).abs())
+                .fold(0.0f64, f64::max);
+            json!(worst)
+        }
+        _ => Value::Null,
+    };
+    out.insert("belief".into(), Value::Object(a));
+
+    // One source a walk.
+    for (w, spec) in cfg.walks.iter().enumerate() {
+        let mut rng = ChaCha8Rng::seed_from_u64(keyed(cfg.seed, id, w as u64, 12));
+        let mut walk = record_walk(&rec, model);
+        let t = Instant::now();
+        if spec.cold > 0 {
+            walk.set_beta(0.0);
+            walk.steps(spec.cold, &mut rng);
+            walk.set_beta(1.0);
+        }
+        let cold_evals = walk.target.evals;
+        walk.steps(spec.burn, &mut rng);
+        let mut walls = Vec::with_capacity(spec.layouts);
+        let mut logw = Vec::with_capacity(spec.layouts);
+        let mut dist = Vec::with_capacity(spec.layouts);
+        let mut distinct: HashSet<Vec<u8>> = HashSet::new();
+        for _ in 0..spec.layouts {
+            walk.steps(spec.thin, &mut rng);
+            walk.reshuffle(&mut rng);
+            walls.push(
+                rec.state_in(&walk.wall)
+                    .expect("a kept layout is consistent"),
+            );
+            logw.push(if walk.logw.is_finite() {
+                walk.logw
+            } else {
+                -1e9
+            });
+            dist.push(round3(distance(&rec, &walk.wall)));
+            distinct.insert(drawn_part(&rec, &walk.wall));
+        }
+        let walk_s = t.elapsed().as_secs_f64();
+        let mut b = serde_json::Map::new();
+        b.insert("cold".into(), json!(spec.cold));
+        b.insert("burn".into(), json!(spec.burn));
+        b.insert("thin".into(), json!(spec.thin));
+        b.insert("layouts".into(), json!(spec.layouts));
+        b.insert("logw".into(), json!(logw));
+        b.insert("dist".into(), json!(dist));
+        b.insert("distinct".into(), json!(distinct.len()));
+        b.insert("stats".into(), stats_json(&walk));
+        b.insert("cold_evals".into(), json!(cold_evals));
+        b.insert("walk_s".into(), json!(walk_s));
+        value_source(
+            &mut b,
+            &walls,
+            &moves,
+            obs,
+            model,
+            &leaf,
+            cfg,
+            id,
+            1 + w as u64,
+            seed_k,
+        );
+        out.insert(spec.name.clone(), Value::Object(b));
+    }
+
+    json!({
+        "id": p.id, "hand": p.hand, "seat": p.seat, "discards": p.discards, "call": p.call,
+        "tool": TOOL,
+        "open": rec.items.last().is_some_and(|it| it.open),
+        "legal": codes(&legal),
+        "win_legal": false,
+        "moves": codes(&moves),
+        "depths": cfg.depths,
+        "layouts": cfg.layouts, "net_layouts": cfg.net_layouts, "net_full": cfg.net_full,
+        "seed": cfg.seed, "steady_seed": seed_k,
+        "sources": out,
+        "steady": { "mean": s_mean, "se": s_se },
+        "steady_check": check,
+        "seconds": seconds,
+    })
+}
+
+fn main() {
+    let args = Args::parse();
+    let model = Model::new(load_net(&args.text("net")));
+    let belief = Arc::new(
+        BeliefModel::load(args.text("belief")).unwrap_or_else(|e| fail(&format!("belief: {e}"))),
+    );
+    let positions = load_positions(&args.text("positions"));
+    let out = PathBuf::from(args.text("out"));
+    std::fs::create_dir_all(&out).expect("out dir");
+    let walks = args
+        .0
+        .get("walks")
+        .map_or("post:0:3000:100:64", |s| s.as_str());
+    let depths = args.0.get("depths").map_or("4,8,12", |s| s.as_str());
+    let cfg = Cfg {
+        depths: parse_depths(depths).unwrap_or_else(|e| fail(&e)),
+        layouts: args.num("layouts", 256usize).max(1),
+        net_layouts: args.num("net_layouts", 64usize),
+        net_full: args.num("net_full", 0u8) != 0,
+        top: args.num("top", 0usize),
+        walks: parse_walks(walks).unwrap_or_else(|e| fail(&e)),
+        seed: args.num("seed", 1),
+    };
+    // Fail early, not in a worker thread.
+    if let Err(e) = LeafValue::new(Arc::clone(model.net()), cfg.depths[0]) {
+        fail(&format!("the network has no value head: {e}"));
+    }
+    let from: usize = args.num("from", 0);
+    let to: usize = args.num("to", positions.len());
+    let step: usize = args.num("step", 1);
+    let offset: usize = args.num("offset", 0);
+    let only = args.0.get("only").map_or("all", |s| s.as_str());
+    if !matches!(only, "all" | "window" | "other") {
+        fail(&format!("bad only={only}: all, window or other"));
+    }
+    let picked: Vec<usize> = selected(positions.len(), from, to, step, offset)
+        .into_iter()
+        .filter(|&i| wanted(only, positions[i].call))
+        .collect();
+    let file = |p: &Position| out.join(format!("grid-{:05}.json", p.id));
+    let todo: Vec<&Position> = picked
+        .iter()
+        .map(|&i| &positions[i])
+        .filter(|p| !file(p).exists())
+        .collect();
+    let threads = args.threads();
+    eprintln!(
+        "evgrid: {} of {} positions to do; depths {:?}, {} layouts ({} with the network), {} walks, {} threads",
+        todo.len(),
+        picked.len(),
+        cfg.depths,
+        cfg.layouts,
+        cfg.net_layouts,
+        cfg.walks.len(),
+        threads
+    );
+    let done = AtomicUsize::new(0);
+    let failed = AtomicUsize::new(0);
+    let start = Instant::now();
+    parallel(todo.len(), threads, |i| {
+        let p = todo[i];
+        // One position that panics must not take its thread's other positions with it.
+        let run = std::panic::AssertUnwindSafe(|| grid_position(p, &model, &belief, &cfg));
+        match std::panic::catch_unwind(run) {
+            Ok(v) => write_atomic(&file(p), &v),
+            Err(_) => {
+                failed.fetch_add(1, Ordering::Relaxed);
+                eprintln!("  position {} panicked (above): left out", p.id);
+            }
+        }
+        let d = done.fetch_add(1, Ordering::Relaxed) + 1;
+        if d.is_multiple_of(5) || d == todo.len() {
+            eprintln!(
+                "  {d}/{} positions, {:.0} s",
+                todo.len(),
+                start.elapsed().as_secs_f64()
+            );
+        }
+    });
+    let failed = failed.into_inner();
+    if failed > 0 {
+        eprintln!("evgrid: {failed} positions panicked and were left out");
+        std::process::exit(3);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mahjong_evcheck::playout::play_move;
+    use mahjong_evcheck::positions::draw_position;
+    use mahjong_games::play_out;
+    use mahjong_hk::NUM_ACTION_CODES;
+    use mahjong_search::features::STATE_LEN;
+
+    /// A small MJNN v2 network with `policy` and a 4-wide `value` output (copy of
+    /// `tiny_model` of `src/bin/evsplit.rs`).
+    fn tiny_model() -> Model {
+        let mut b = b"MJNN".to_vec();
+        b.extend(2u32.to_le_bytes());
+        let slices = |b: &mut Vec<u8>, s: &[(&str, usize, usize)]| {
+            b.extend((s.len() as u32).to_le_bytes());
+            for &(name, off, len) in s {
+                b.extend((name.len() as u32).to_le_bytes());
+                b.extend(name.as_bytes());
+                b.extend((off as u32).to_le_bytes());
+                b.extend((len as u32).to_le_bytes());
+            }
+        };
+        slices(&mut b, &[("features", 0, STATE_LEN)]);
+        slices(
+            &mut b,
+            &[
+                ("policy", 0, NUM_ACTION_CODES),
+                ("value", NUM_ACTION_CODES, 4),
+            ],
+        );
+        let layers = [(16usize, STATE_LEN), (NUM_ACTION_CODES + 4, 16)];
+        b.extend((layers.len() as u32).to_le_bytes());
+        let mut x = 12345u64;
+        for (out, inp) in layers {
+            b.extend((out as u32).to_le_bytes());
+            b.extend((inp as u32).to_le_bytes());
+            for _ in 0..out * inp + out {
+                x = mix(x);
+                let v = ((x >> 40) as f32 / (1u64 << 24) as f32 - 0.5) * 0.4;
+                b.extend(v.to_le_bytes());
+            }
+        }
+        Model::new(Arc::new(Mlp::from_bytes(&b).expect("tiny network")))
+    }
+
+    /// Self-play decisions of the tiny model with no legal win.
+    fn records(model: &Model, n: usize) -> Vec<Record> {
+        (0u64..)
+            .filter_map(|h| draw_position(model, 5, h, 30))
+            .map(|p| record_of(&p))
+            .filter(|r| {
+                r.legal.len() >= 3
+                    && !r
+                        .legal
+                        .iter()
+                        .any(|a| matches!(a, Action::Win | Action::SelfDrawnWin))
+            })
+            .take(n)
+            .collect()
+    }
+
+    #[test]
+    fn walks_and_depths_parse() {
+        let w = parse_walks("post:0:3000:100:64,cold:2000:300:10:32").unwrap();
+        assert_eq!(w.len(), 2);
+        assert_eq!(
+            (w[0].name.as_str(), w[0].cold, w[0].burn),
+            ("post", 0, 3000)
+        );
+        assert_eq!((w[1].thin, w[1].layouts), (10, 32));
+        assert!(parse_walks("none").unwrap().is_empty());
+        assert!(parse_walks("").unwrap().is_empty());
+        assert!(parse_walks("post:0:3000:100").is_err());
+        assert!(parse_walks("belief:0:1:1:1").is_err());
+        assert!(parse_walks("a:0:1:1:1,a:0:1:1:1").is_err());
+        assert_eq!(parse_depths("4,8,12").unwrap(), vec![4, 8, 12]);
+        assert!(parse_depths("8,4").is_err());
+        assert!(parse_depths("4,4").is_err());
+        assert!(parse_depths("x").is_err());
+    }
+
+    #[test]
+    fn the_fast_readings_are_the_stopped_play_outs() {
+        // One play-out read at 4, 8 and 12 gives what `run_to_leaf` gives at
+        // each depth on a play-out of its own, and `play_out`'s end. No hand
+        // has 400 discards, so the last depth is always the hand's end.
+        let model = tiny_model();
+        let net = model.net();
+        let depths = [4usize, 8, 12, 400];
+        let leaf = LeafValue::new(Arc::clone(net), 4).unwrap();
+        let mut ended_early = 0;
+        for (k, rec) in records(&model, 6).iter().enumerate() {
+            let obs = rec.observer;
+            let fast = Rollout::for_seat(obs);
+            for (j, &mv) in rec.legal.iter().take(4).enumerate() {
+                let seed = 77 + 13 * k as u64;
+                let mut cost = Cost::new(depths.len());
+                let mut rng = rollout_rng(seed, j, mv);
+                let (marks, end) =
+                    fast_marks(&rec.state, mv, obs, &leaf, &depths, &mut rng, &mut cost);
+                for (i, &d) in depths.iter().enumerate() {
+                    let one = LeafValue::new(Arc::clone(net), d).unwrap();
+                    let mut s = rec.state.clone();
+                    s.apply(mv);
+                    let mut rng = rollout_rng(seed, j, mv);
+                    let want = if one.run_to_leaf(&mut s, &fast, &mut rng, obs) {
+                        one.points(&s, obs)
+                    } else {
+                        ended_early += 1;
+                        s.result().unwrap().deltas[obs] as f64
+                    };
+                    assert_eq!(marks[i], want, "depth {d}");
+                }
+                let mut s = rec.state.clone();
+                s.apply(mv);
+                let mut rng = rollout_rng(seed, j, mv);
+                play_out(&mut s, &fast, &mut rng);
+                assert_eq!(end, s.result().unwrap().deltas[obs] as f64);
+                assert_eq!(cost.playouts, 1);
+                assert!(cost.choices_to.windows(2).all(|w| w[0] <= w[1]));
+                assert_eq!(cost.choices_to[3], cost.choices);
+                assert_eq!(cost.ended[3], 1);
+                assert_eq!(marks[3], end);
+                assert!(cost.reads <= 3);
+            }
+        }
+        // Every play-out ends before the last depth at least.
+        assert!(
+            ended_early >= 18,
+            "{ended_early} play-outs ended before a reading"
+        );
+    }
+
+    #[test]
+    fn the_network_readings_follow_play_move() {
+        let model = tiny_model();
+        let net = model.net();
+        let leaf = LeafValue::new(Arc::clone(net), 4).unwrap();
+        for rec in records(&model, 4) {
+            let obs = rec.observer;
+            for &mv in rec.legal.iter().take(3) {
+                for seed in [3u64, 99] {
+                    // To the end: the benchmark's own play-out.
+                    let mut cost = Cost::new(3);
+                    let (marks, end) = net_marks(
+                        &rec.state,
+                        [0; 4],
+                        obs,
+                        mv,
+                        &model,
+                        &leaf,
+                        seed,
+                        &[4, 8, usize::MAX],
+                        true,
+                        &mut cost,
+                    );
+                    let full = play_move(&rec.state, obs, mv, &model, seed).unwrap() as f64;
+                    assert_eq!(end, Some(full));
+                    // A depth never reached takes the real points.
+                    assert_eq!(marks[2], full);
+                    // Stopped at the deepest reading: the same readings, no end.
+                    let mut cost2 = Cost::new(2);
+                    let (cut, none) = net_marks(
+                        &rec.state,
+                        [0; 4],
+                        obs,
+                        mv,
+                        &model,
+                        &leaf,
+                        seed,
+                        &[4, 8],
+                        false,
+                        &mut cost2,
+                    );
+                    assert_eq!(cut, marks[..2].to_vec());
+                    assert!(none.is_none());
+                    assert!(cost2.choices <= cost.choices);
+                    // One depth alone reads the same state.
+                    let mut cost3 = Cost::new(1);
+                    let (one, _) = net_marks(
+                        &rec.state,
+                        [0; 4],
+                        obs,
+                        mv,
+                        &model,
+                        &leaf,
+                        seed,
+                        &[8],
+                        false,
+                        &mut cost3,
+                    );
+                    assert_eq!(one[0], marks[1]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_clipped_mean_matches_a_hand_computed_case() {
+        let rows = vec![vec![10.0, -2.0], vec![4.0, 0.0], vec![-6.0, 8.0]];
+        let logw = [0.0, -1.0, -2.0];
+        let w = [1.0, (-1.0f64).exp(), (-2.0f64).exp()];
+        let total: f64 = w.iter().sum();
+        let want0 = (10.0 * w[0] + 4.0 * w[1] - 6.0 * w[2]) / total;
+        let got = clipped_mean(&rows, &logw, true);
+        assert!((got[0] - want0).abs() < 1e-12);
+        let got = clipped_mean(&rows, &logw, false);
+        assert!((got[0] - 8.0 / 3.0).abs() < 1e-12 && (got[1] - 2.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn selection_and_windows() {
+        assert_eq!(selected(10, 2, 9, 3, 1), vec![3, 6]);
+        assert!(wanted("window", true) && !wanted("other", true) && wanted("all", false));
+    }
+}
