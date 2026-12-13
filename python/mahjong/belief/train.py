@@ -6,7 +6,7 @@
         [--holdout runs/logs/holdout] [--discards] [--passed] [--resume] [--ckpt-dir runs/belief]
         [--log runs/belief/train.log] [--race] [--init models/belief.pt]
         [--order] [--no-counts] [--task19] [--weight tenpai=10 ...] [--hours 1.5]
-        [--dropout 0.2] [--weight-decay 1e-4] [--suits]
+        [--dropout 0.2] [--weight-decay 1e-4] [--suits] [--late-weight 4]
 
 ``--race`` adds the race bot's ``state`` and ``mode`` heads (the log must come from the
 ``race_log`` example); ``--init`` warm-starts from an earlier model (``warm_start``).
@@ -14,7 +14,8 @@ Plan 2026-11-16 Task 19: ``--order`` feeds the discard and claim order (a layout
 log), ``--no-counts`` drops the copies head, ``--task19`` adds the ``state``, ``winner``,
 ``claim``, ``dealin`` and ``points`` heads, ``--weight head=w`` scales a head's loss,
 ``--hours`` stops after the epoch that passes the limit; ``--dropout`` and
-``--weight-decay`` (AdamW) regularise the fit.
+``--weight-decay`` (AdamW) regularise the fit. ``--late-weight`` scales the ``counts`` loss
+on rows from the 48th discard on (Task 52b).
 
 Each epoch visits every chunk once, in a fresh random order, loading ``--group``
 chunks at a time and shuffling the rows inside the group (a chunk is 500 hands,
@@ -109,6 +110,7 @@ def train(args: argparse.Namespace) -> BeliefNet:
         task19=args.task19,
         weights=weights,
         dropout=args.dropout,
+        late_weight=args.late_weight,
     )
     net = BeliefNet(cfg)
     if args.init:
@@ -261,6 +263,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--hours", type=float, default=0.0, help="stop after the epoch past this limit")
     p.add_argument("--dropout", type=float, default=0.0, help="dropout after each hidden layer")
     p.add_argument("--weight-decay", type=float, default=0.0, help="AdamW weight decay")
+    p.add_argument(
+        "--late-weight",
+        type=float,
+        default=1.0,
+        help="counts loss weight of rows from the 48th discard on (layout 3 logs; Task 52b)",
+    )
     p.add_argument("--group", type=int, default=4, help="chunks loaded and shuffled together")
     p.add_argument(
         "--max-chunks", type=int, default=0, help="use only the first N chunks (smoke runs)"

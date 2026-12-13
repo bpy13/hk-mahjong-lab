@@ -318,3 +318,36 @@ def test_suits_block_matches_the_rust_summary() -> None:
     seat2 = out[2 * SUITS_PER_SEAT : 3 * SUITS_PER_SEAT].tolist()
     assert seat2[0] == 0.0
     assert seat2[7:10] == [1.0, 1.0, 1.0]
+
+
+def test_late_weight_scales_the_counts_loss_of_late_rows() -> None:
+    """Plan 2026-11-16 Task 52b: ``hand_discards`` counts every seat's filled slots plus its
+    overflow, and ``late_weight`` turns the counts loss into a weighted mean in which rows from
+    the 48th discard on count ``late_weight`` times; the other heads are unchanged."""
+    from mahjong.belief.model import LATE_FROM, ORDER_BYTES, ORDER_DEPTH, ORDER_SLOTS, hand_discards
+
+    b = fake_batch(4, seed=2)
+    order = torch.zeros((4, ORDER_BYTES), dtype=torch.uint8)
+    order[0, :5] = 1  # 5 discards: early
+    order[1, :ORDER_SLOTS] = 1  # 4 x 24 = 96: late
+    order[2, : 2 * ORDER_DEPTH] = 1  # 48 discards: late from here
+    order[3, :ORDER_DEPTH] = 1
+    order[3, ORDER_SLOTS] = 23  # 24 + an overflow of 23 = 47: still early
+    b.order = order
+    assert hand_discards(order).tolist() == [5, 96, 48, 47]
+    assert LATE_FROM == 48
+
+    torch.manual_seed(0)
+    plain = BeliefNet(BeliefConfig(hidden=(32,)))
+    heavy = BeliefNet(BeliefConfig(hidden=(32,), late_weight=3.0))
+    heavy.load_state_dict(plain.state_dict())
+    out = plain(plain.inputs_of(b))
+    p, h = losses(plain, out, b), losses(heavy, out, b)
+    # The per-row counts loss, rebuilt from four one-row batches.
+    rows = [
+        float(losses(plain, out[i : i + 1], b.index(torch.tensor([i])))["counts"]) for i in range(4)
+    ]
+    assert float(p["counts"]) == pytest.approx(sum(rows) / 4, rel=1e-5)
+    want = (rows[0] + 3 * rows[1] + 3 * rows[2] + rows[3]) / 8
+    assert float(h["counts"]) == pytest.approx(want, rel=1e-5)
+    assert float(h["tenpai"]) == pytest.approx(float(p["tenpai"]), rel=1e-6)

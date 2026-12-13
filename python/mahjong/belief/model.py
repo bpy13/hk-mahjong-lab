@@ -73,6 +73,9 @@ ORDER_SLOTS = 4 * ORDER_DEPTH
 ORDER_LEN = ORDER_SLOTS * NUM_KINDS + 2 * ORDER_SLOTS + 4
 #: Bytes of the log's packed ``order`` field (``log::pack_order``).
 ORDER_BYTES = ORDER_SLOTS + 4
+#: The hand's discard count from which a row counts as late (``BeliefConfig.late_weight``;
+#: the evcheck benchmark's late positions start here).
+LATE_FROM = 48
 #: Values per seat in ``features::encode_suits`` (see :func:`suits_block`).
 SUITS_PER_SEAT = 14
 #: Length of ``features::encode_suits``.
@@ -160,6 +163,10 @@ class BeliefConfig:
     #: order model overfits its 40,000 hands without it); 0 = none. The exported
     #: file holds the linear layers only, so inference is unchanged.
     dropout: float = 0.0
+    #: Weight of the ``counts`` loss on rows from the ``LATE_FROM``-th discard of the hand on
+    #: (plan 2026-11-16 Task 52b: the app samples hidden hands from this head and its late
+    #: guess is far from the real hands); 1 = every row alike. Needs the ``order`` field.
+    late_weight: float = 1.0
 
     @property
     def input_len(self) -> int:
@@ -326,6 +333,7 @@ def config_from_dict(c: dict[str, Any]) -> BeliefConfig:
         task19=c.get("task19", False),
         weights=dict(c.get("weights", {})),
         dropout=float(c.get("dropout", 0.0)),
+        late_weight=float(c.get("late_weight", 1.0)),
     )
 
 
@@ -372,6 +380,13 @@ def order_block(packed: torch.Tensor) -> torch.Tensor:
     scalars = torch.stack([filled.float(), claimed], dim=-1).reshape(n, 2 * ORDER_SLOTS)
     over = (packed[:, ORDER_SLOTS:].float() / 4.0).clamp(max=1.0)
     return torch.cat([planes.reshape(n, ORDER_SLOTS * NUM_KINDS), scalars, over], dim=1)
+
+
+def hand_discards(packed: torch.Tensor) -> torch.Tensor:
+    """The hand's discards so far ``(n,)``, every seat's filled order slots plus its
+    overflow count, from the log's packed ``order`` bytes."""
+    filled = (packed[:, :ORDER_SLOTS] > 0).sum(-1)
+    return filled + packed[:, ORDER_SLOTS:].long().sum(-1)
 
 
 def suits_block(packed: torch.Tensor) -> torch.Tensor:
@@ -539,7 +554,15 @@ def losses(net: BeliefNet, out: torch.Tensor, b: Batch) -> dict[str, torch.Tenso
     if "counts" in p:
         counts_logits = mask_counts(p["counts"], b.unseen).reshape(-1, MAX_COPIES)
         nll_counts = F.cross_entropy(counts_logits, b.counts.reshape(-1), reduction="none")
-        parts["counts"] = nll_counts.reshape(n, N_OPP, NUM_KINDS).sum(-1).mean()
+        per_row = nll_counts.reshape(n, N_OPP, NUM_KINDS).sum(-1).mean(-1)
+        if net.cfg.late_weight != 1.0:
+            if b.order is None:
+                raise ValueError("late_weight needs the order field (a layout 3 log)")
+            late = hand_discards(b.order) >= LATE_FROM
+            w = torch.where(late, net.cfg.late_weight, 1.0)
+            parts["counts"] = (per_row * w).sum() / w.sum()
+        else:
+            parts["counts"] = per_row.mean()
     parts["tenpai"] = F.binary_cross_entropy_with_logits(p["tenpai"], b.tenpai)
     weight = b.tenpai
     denom = weight.sum().clamp(min=1.0)

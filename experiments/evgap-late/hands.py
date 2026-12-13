@@ -1,4 +1,7 @@
-"""hands.py <grid dirs, comma list> <benchmark dirs, comma list> [reading=d4]
+"""hands.py <grid dirs, comma list> <benchmark dirs, comma list> [reading=d4] [stages]
+
+A grid dir written `dir=name` contributes only its app source, read as `name` (a candidate hand
+reading, plan Task 52b).
 
 Late mahjong positions: each source of layouts read against two yardsticks, over every legal move
 (values centred on the position's mean over its legal moves, summed over position x move cells):
@@ -31,6 +34,9 @@ rng = np.random.default_rng(7)
 
 pos = {}
 for d in gdirs:
+    # `dir=name` reads that dir's app source ("belief") as `name`: a candidate hand reading run
+    # through evgrid with `belief=<candidate> walks=none` (plan Task 52b).
+    d, _, rename = d.partition("=")
     for fn in sorted(os.listdir(d)):
         if not (fn.startswith("grid-") and fn.endswith(".json")):
             continue
@@ -41,6 +47,10 @@ for d in gdirs:
         if e["moves"] != r["moves"]:
             continue
         for k, v in r["sources"].items():
+            if rename:
+                if k != "belief":
+                    continue
+                k = rename
             if "fast" in v and reading in v["fast"]:
                 e["s"].setdefault(k, np.array(v["fast"][reading], float))
 

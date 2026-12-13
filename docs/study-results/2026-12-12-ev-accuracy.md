@@ -292,6 +292,45 @@ of the `late-hands` run; 12 positions make its ranges wide and a single position
 So the caution above stands unproven but unrefuted: the benchmark's late EVs were not made again,
 and the study's late figures are not re-scored.
 
+## 7. A better hand reading for the late guess (Task 52b, 2026-12-14)
+
+The app's guess of the hidden tiles is its hand reading (`models/belief.mjnn`, frozen in
+`runs/evcheck/pkg`). The guess reads only its copies-per-kind head (`counts`); a shanten tilt then
+favours hands close to ready (`crates/search/src/world.rs`). So a better late guess needs a
+`counts` head that is better late. Inputs that tell a drawn tile from a hand tile stay out (the
+owner, 2026-11-20).
+
+**Candidate 1: the reading already trained on the discard order** (`models/belief-order.mjnn`,
+Task 19's fit E: order and suit summary inputs, 40,000 hands of four three-stage bots). Held out
+(2 chunks, 154,844 rows; 38,192 from the 48th discard on; `experiments/belief-late/late_nll.py`):
+
+| Reading | counts, all rows | counts, late rows | ready, all rows | ready, late rows |
+|---|---|---|---|---|
+| the app's (`belief.pt`) | 19.589 | 13.780 | 0.1570 | 0.4401 |
+| fit E (`order-suits.pt`) | 18.983 | 13.298 | 0.1329 | 0.3709 |
+| fit F (E with dropout) | 19.225 | 13.484 | 0.1380 | 0.3866 |
+
+(nats; `counts` summed over the 34 kinds, a mean over opponents.) Fit E reads late hands 0.48
+nats a row better and the ready state much better. Its 4-discard reading on the 170 late
+positions (evgrid, 64 layouts, `walks=none`, run `runs/evgap/cand-order`), scored by `hands.py`
+against R:
+
+| Stage | positions | squared distance to R | less the app's [90 % range] |
+|---|---|---|---|
+| 48 to 59 discards | 122 | 152.1 | -0.3 [-2.9, +2.2] |
+| from the 60th discard | 48 | 124.6 | -2.2 [-4.9, +0.3] |
+| from the 48th discard | 170 | 145.6 | -0.7 [-2.7, +1.5] |
+
+(Sourced: the run and the script.) **Level.** A clearly better late `counts` head moved the
+reading by under 1 % of its distance to R. My inference: the distance is set less by the head
+than by what the sampler keeps of it (each kind's expected count, then the tilt), so a better
+reading alone may not close the gap.
+
+**Candidate 2: fit E's settings with late rows weighted 4 times in the `counts` loss**
+(`python -m mahjong.belief.train ... --late-weight 4`, `experiments/belief-late/train_job.ps1`):
+queued on the GPU lane as job 1713 behind another project's job. Its held-out table and evgrid
+score are not yet in (follow-up in the plan, Task 52b).
+
 ## How to reproduce
 
 From the checkout (`experiments/ev_range_check_job.ps1` header for the queue commands):
@@ -320,4 +359,14 @@ python experiments\evgap-late\validation.py runs\evcheck\val-sampler,runs\evchec
 # net_layouts=0 hands=1 walks=real:0:0:0:2,<name>:seq:<layouts>:2000:<steps a turn>:50[:80:<focus>]'
 # (binaries runs\evgap\evgrid-seq.exe and evgrid-seq2.exe), then the table:
 python experiments\evgap-late\seqtable.py runs\evgap\t52-m160,runs\evgap\t52-size,runs\evgap\t52-focus,runs\evgap\t52-proto2 runs\evgap\late-hands
+```
+
+Section 7 (Task 52b):
+
+```powershell
+# Held-out losses on all and late rows:
+python experiments\belief-late\late_nll.py runs\belief-order\holdout models\belief.pt runs\belief-order\order-suits.pt runs\belief-order\order-suits-dropout.pt
+# A candidate's late reading (8 threads, about 5 minutes), then the score against R:
+experiments\evgrid_job.ps1 -Exe runs\evgap\evgrid.exe -Net runs\evcheck\pkg\value-distilled.mjnn -Belief models\belief-order.mjnn -Positions runs\evgap\late-positions.jsonl -Out runs\evgap\cand-order -Extra 'from=0 to=173 depths=4 layouts=64 net_layouts=0 walks=none'
+python experiments\evgap-late\hands.py runs\evgap\late-hands,runs\evgap\cand-order=order runs\evcheck\big,runs\evcheck\main
 ```
