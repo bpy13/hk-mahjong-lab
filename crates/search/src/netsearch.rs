@@ -32,6 +32,12 @@
 //! of `t` threads built once with the search. Without a time limit the result is
 //! the same bit for bit on any number of threads.
 //!
+//! **Parts.** Where no shared-memory threads exist (the app's WebAssembly runs
+//! each worker thread as its own instance), [`NetSearch::analyse_part`] plays
+//! one worker's share of the samples and [`NetSearch::merge_parts`] adds the
+//! shares up: the same result bit for bit as [`NetSearch::analyse`] without a
+//! time limit (plan 2026-11-16 Task 53).
+//!
 //! **No peeking.** The candidates come from the network, which sees only the
 //! acting player's view, and determinizations are drawn from the sorted hidden
 //! pool, so two positions that differ only in hidden tiles give identical output.
@@ -267,6 +273,85 @@ impl NetSearch {
     /// # Panics
     /// Panics if the hand is over.
     pub fn analyse(&self, state: &State, forced: &[Action]) -> NetAnalysis {
+        let moves = self.candidates(state, forced);
+        self.run(state, &moves)
+    }
+
+    /// One worker's share of [`NetSearch::analyse`]: the samples `i < samples`
+    /// with `i % parts == part`, on the calling thread, with neither time limit
+    /// nor stop. Returns one row a sample, flat: `[i, log weight, then for every
+    /// scored move (in the order [`NetSearch::merge_parts`] expects) its points,
+    /// win, deal-in, draw (1 or 0)]`.
+    ///
+    /// # Panics
+    /// Panics if the hand is over or `part >= parts`.
+    pub fn analyse_part(
+        &self,
+        state: &State,
+        forced: &[Action],
+        part: usize,
+        parts: usize,
+    ) -> Vec<f64> {
+        assert!(part < parts, "part {part} of {parts}");
+        let moves = self.candidates(state, forced);
+        let seat = state.current_player().expect("hand in progress");
+        let mut flat = Vec::new();
+        for i in (part..self.settings.samples).step_by(parts) {
+            let (log_w, row) = self.sample(state, seat, &moves, i);
+            flat.extend([i as f64, log_w]);
+            for x in row {
+                flat.extend([x.points, x.win.into(), x.deal_in.into(), x.draw.into()]);
+            }
+        }
+        flat
+    }
+
+    /// The analysis from every part's rows of [`NetSearch::analyse_part`]
+    /// (concatenated in any order; `elapsed` is 0: the caller times the parts).
+    /// Errors unless the rows hold each sample `0..samples` exactly once.
+    pub fn merge_parts(
+        &self,
+        state: &State,
+        forced: &[Action],
+        rows: &[f64],
+    ) -> Result<NetAnalysis, String> {
+        let moves = self.candidates(state, forced);
+        let width = 2 + 4 * moves.len();
+        if !rows.len().is_multiple_of(width) {
+            return Err(format!("{} numbers is not rows of {width}", rows.len()));
+        }
+        let mut by_index: Vec<Option<(f64, Vec<Sample>)>> = vec![None; self.settings.samples];
+        for r in rows.chunks(width) {
+            let i = r[0] as usize;
+            let slot = by_index
+                .get_mut(i)
+                .filter(|s| s.is_none())
+                .ok_or(format!("sample {i} is out of range or twice"))?;
+            let row = r[2..]
+                .chunks(4)
+                .map(|x| Sample {
+                    points: x[0],
+                    win: x[1] != 0.0,
+                    deal_in: x[2] != 0.0,
+                    draw: x[3] != 0.0,
+                })
+                .collect();
+            *slot = Some((r[1], row));
+        }
+        let (log_weights, samples): (Vec<f64>, Vec<Vec<Sample>>) = by_index
+            .into_iter()
+            .enumerate()
+            .map(|(i, s)| s.ok_or(format!("sample {i} is missing")))
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .unzip();
+        let seat = state.current_player().expect("hand in progress");
+        Ok(self.summarise(seat, &moves, &log_weights, &samples, Duration::ZERO))
+    }
+
+    /// The scored moves: the network's top `candidates` and every legal move of
+    /// `forced`, as (action, network rank, prior, forced).
+    fn candidates(&self, state: &State, forced: &[Action]) -> Vec<(Action, usize, f64, bool)> {
         let legal = state.legal_actions_vec();
         let scores = self.net.scores(state, &legal);
         let mut order: Vec<usize> = (0..legal.len()).collect();
@@ -282,7 +367,7 @@ impl NetSearch {
                 moves.push((legal[i], rank, prior, !in_top));
             }
         }
-        self.run(state, &moves)
+        moves
     }
 
     /// [`NetSearch::analyse`] with one forced move, and that move's scores.
@@ -396,11 +481,6 @@ impl NetSearch {
     fn run(&self, state: &State, moves: &[(Action, usize, f64, bool)]) -> NetAnalysis {
         let start = Instant::now();
         let seat = state.current_player().expect("hand in progress");
-        let network = moves
-            .iter()
-            .find(|m| m.1 == 0)
-            .expect("the network's move is always scored")
-            .0;
         let threads = match (self.settings.threads, &self.pool) {
             (1, _) => 1,
             (_, Some(p)) => p.current_num_threads(),
@@ -429,11 +509,28 @@ impl NetSearch {
                 break;
             }
         }
+        self.summarise(seat, moves, &log_weights, &samples, start.elapsed())
+    }
+
+    /// The analysis of the samples played, in sample order.
+    fn summarise(
+        &self,
+        seat: usize,
+        moves: &[(Action, usize, f64, bool)],
+        log_weights: &[f64],
+        samples: &[Vec<Sample>],
+        elapsed: Duration,
+    ) -> NetAnalysis {
+        let network = moves
+            .iter()
+            .find(|m| m.1 == 0)
+            .expect("the network's move is always scored")
+            .0;
         let weights = self
             .settings
             .belief
             .weighted()
-            .then(|| clipped_weights(&log_weights));
+            .then(|| clipped_weights(log_weights));
         let stat = |xs: &[f64]| match &weights {
             Some(w) => weighted_mean_se(xs, w),
             None => mean_se(xs),
@@ -498,7 +595,7 @@ impl NetSearch {
             options,
             network,
             samples: samples.len(),
-            elapsed: start.elapsed(),
+            elapsed,
         }
     }
 }
@@ -659,6 +756,34 @@ mod tests {
             let a = one.analyse(&st, &[]);
             assert!(a.options.iter().all(|o| o.mean.is_finite()));
             assert_eq!(key(&a), key(&four.analyse(&st, &[])));
+        }
+    }
+
+    #[test]
+    fn parts_merged_in_any_order_equal_the_whole_search() {
+        // Task 53: worker threads in WebAssembly each play a share of the samples.
+        for leaf_depth in [None, Some(4)] {
+            let s = search(SearchSettings {
+                samples: 10,
+                leaf_depth,
+                threads: 1,
+                seed: 9,
+                ..SearchSettings::default()
+            });
+            for st in positions(3) {
+                let forced = st.legal_actions_vec();
+                let forced = &forced[forced.len() - 1..];
+                let whole = s.analyse(&st, forced);
+                let mut rows = Vec::new();
+                for part in (0..3).rev() {
+                    rows.extend(s.analyse_part(&st, forced, part, 3));
+                }
+                let merged = s.merge_parts(&st, forced, &rows).unwrap();
+                assert_eq!(key(&whole), key(&merged));
+                // A missing part is an error, not a smaller sample.
+                let short = s.analyse_part(&st, forced, 0, 2);
+                assert!(s.merge_parts(&st, forced, &short).is_err());
+            }
         }
     }
 

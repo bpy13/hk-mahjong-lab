@@ -10,9 +10,17 @@ bench = false
 
 [dependencies]
 mahjong-search.workspace = true
+mahjong-games.workspace = true
+mahjong-hk.workspace = true
+mahjong-app-api = { path = "../app-api" }
+mahjong-evcheck = { path = "../evcheck" }
+rand.workspace = true
+rand_chacha.workspace = true
+serde_json = "1"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "0.2"
 
 [package.metadata.wasm-pack.profile.release]
-wasm-opt = ["-O", "--enable-bulk-memory", "--enable-nontrapping-float-to-int"]
+# --enable-simd lets the same line optimise the SIMD build (RUSTFLAGS "-C target-feature=+simd128").
+wasm-opt = ["-O", "--enable-bulk-memory", "--enable-nontrapping-float-to-int", "--enable-simd"]
