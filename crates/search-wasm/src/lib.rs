@@ -3,7 +3,12 @@
 //! [`mahjong_search::budget::Setting`]'s text form, and the fixed positions'
 //! `count` and `seed`; returns the JSON rows of `budget::timing_json` (one per
 //! decision, warm-up rows included: the caller drops them, as the native example
-//! does). Nothing else lives here; the app's engine is `crates/app-api`.
+//! does). The app's engine is `crates/app-api`.
+//!
+//! [`review`] (plan 2026-11-16 Task 53): the app engine's review reference split
+//! into parts for worker threads, each thread its own instance of this module
+//! (`review_*` calls below; the pool and the hand's queue are `js/review-pool.mjs`,
+//! the timing `experiments/review_phone_timing.mjs`).
 //!
 //! Build: `wasm-pack build crates/search-wasm --target nodejs --release --out-dir <dir>`;
 //! run: `node experiments/search_budget_timing.mjs <dir> <net.mjnn> <belief.mjnn|none>
@@ -11,6 +16,8 @@
 use mahjong_search::budget::{time_agent, timing_json, timing_positions, Setting};
 use mahjong_search::{BeliefModel, Mlp};
 use std::sync::Arc;
+
+pub mod review;
 
 /// Times `setting` on `count` positions from `seed`; `belief` empty means best-of-K.
 /// Returns the JSON rows, or a JSON object with an `error` key.
@@ -43,4 +50,108 @@ pub fn time_setting_impl(
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn time_setting(net: &[u8], belief: &[u8], setting: &str, count: usize, seed: u64) -> String {
     time_setting_impl(net, belief, setting, count, seed)
+}
+
+/// The `review_*` calls: one [`review::Reviewer`] an instance (a worker thread).
+#[cfg(target_arch = "wasm32")]
+mod bindings {
+    use crate::review::{reviewed_json, spec, Decision, Reading, Reviewer};
+    use std::cell::RefCell;
+    use wasm_bindgen::prelude::*;
+
+    thread_local! {
+        static REVIEWER: RefCell<Option<Reviewer>> = const { RefCell::new(None) };
+    }
+
+    fn with<T>(f: impl FnOnce(&Reviewer) -> Result<T, String>) -> Result<T, JsError> {
+        REVIEWER.with(|r| match r.borrow().as_ref() {
+            Some(r) => f(r).map_err(|e| JsError::new(&e)),
+            None => Err(JsError::new("call review_init first")),
+        })
+    }
+
+    /// `app`: the network's top moves and one played move (as the app
+    /// reviews); else every legal move (as Task 51's gate).
+    fn decision(r: &Reviewer, position: &str, seed: u64, app: bool) -> Result<Decision, String> {
+        let d = Reviewer::decision(position, seed)?;
+        Ok(if app { r.as_in_the_app(d) } else { d })
+    }
+
+    /// Loads the value network and the hand reading (`.mjnn` bytes).
+    #[wasm_bindgen]
+    pub fn review_init(net: &[u8], belief: &[u8]) -> Result<(), JsError> {
+        let r = Reviewer::new(net, belief).map_err(|e| JsError::new(&e))?;
+        REVIEWER.with(|cell| *cell.borrow_mut() = Some(r));
+        Ok(())
+    }
+
+    /// The readings of the reference `review`: `["d4", "full"]` or `["full"]`.
+    #[wasm_bindgen]
+    pub fn review_readings(review: &str) -> Result<Vec<String>, JsError> {
+        let s = spec(review).map_err(|e| JsError::new(&e))?;
+        let d4 = (s.d4_layouts > 0).then(|| "d4".to_string());
+        Ok(d4.into_iter().chain(["full".to_string()]).collect())
+    }
+
+    /// `{"id", "discards", "legal"}` of a position line; an error when a win
+    /// is legal there or the line does not replay.
+    #[wasm_bindgen]
+    pub fn review_decision(position: &str, seed: u64) -> Result<String, JsError> {
+        let d = Reviewer::decision(position, seed).map_err(|e| JsError::new(&e))?;
+        Ok(format!(
+            "{{\"id\":{},\"discards\":{},\"legal\":{}}}",
+            d.id,
+            d.discards,
+            d.legal.len()
+        ))
+    }
+
+    /// Worker `part` of `parts`' rows of `reading` (`d4` or `full`) of the
+    /// reference `review` (`review`, `review-no-value`); `app` as in `decision`.
+    #[wasm_bindgen]
+    pub fn review_part(
+        position: &str,
+        seed: u64,
+        review: &str,
+        reading: &str,
+        part: usize,
+        parts: usize,
+        app: bool,
+    ) -> Result<Vec<f64>, JsError> {
+        with(|r| {
+            let d = decision(r, position, seed, app)?;
+            r.part(spec(review)?, &d, Reading::parse(reading)?, part, parts)
+        })
+    }
+
+    /// The review as JSON from every part's rows (concatenated).
+    #[wasm_bindgen]
+    pub fn review_merge(
+        position: &str,
+        seed: u64,
+        review: &str,
+        d4_rows: &[f64],
+        full_rows: &[f64],
+        app: bool,
+    ) -> Result<String, JsError> {
+        with(|r| {
+            let d = decision(r, position, seed, app)?;
+            Ok(reviewed_json(
+                d.id,
+                &r.merge(spec(review)?, &d, d4_rows, full_rows)?,
+            ))
+        })
+    }
+
+    /// `n` value reads of the position's state (the caller times the call).
+    #[wasm_bindgen]
+    pub fn review_value_reads(position: &str, n: usize) -> Result<f64, JsError> {
+        with(|r| Ok(r.value_reads(&Reviewer::decision(position, 0)?, n)))
+    }
+
+    /// `playouts` fast-bot play-outs to the end; returns the moves chosen.
+    #[wasm_bindgen]
+    pub fn review_fast_choices(position: &str, playouts: usize) -> Result<usize, JsError> {
+        with(|r| Ok(r.fast_choices(&Reviewer::decision(position, 0)?, playouts)))
+    }
 }

@@ -1,0 +1,151 @@
+// The review on worker threads, with a queue across the hand (plan 2026-11-16 Task 53).
+//
+// Each worker thread is its own instance of crates/search-wasm (built with wasm-pack
+// --target nodejs) holding its own copy of the networks. A decision is cut into parts:
+// for each reading of the review (the 4-discard look-ahead "d4" and the play-outs to the
+// end "full"), worker k of T plays the layouts i with i % T == k. Parts wait in one queue,
+// oldest decision first; a free worker takes the next part, so one decision spreads over
+// every idle thread and the next decision starts as threads free up. When all parts of a
+// decision are in, a merge (first in the queue) adds them up: the engine's own answer,
+// bit for bit (crates/search-wasm/tests/review_parts.rs).
+//
+//   const pool = new ReviewPool({ pkgDir, net, belief, threads: 6 });
+//   await pool.ready();
+//   const done = pool.add(positionLine); // when the human's move is known
+//   const { left } = pool.endHand();     // at the hand's end: reviews still running
+//   const { review, wallMs, partMs } = await done;
+//
+// Node's worker_threads stand in for a browser's Web Workers here; the queue is the same.
+import { Worker } from "node:worker_threads";
+
+const WORKER = new URL("./review-worker.mjs", import.meta.url);
+
+export class ReviewPool {
+  /**
+   * @param {object} o
+   * @param {string} o.pkgDir   the wasm-pack output folder (--target nodejs)
+   * @param {Uint8Array} o.net  the value network (.mjnn bytes)
+   * @param {Uint8Array} o.belief the hand reading (.mjnn bytes)
+   * @param {number} o.threads  worker threads
+   * @param {string} [o.review] the reference: "review" or "review-no-value"
+   * @param {bigint} [o.seed]   the base seed (evreview's: position id keyed from it)
+   * @param {string[]} o.readings the reference's readings (the module's review_readings)
+   * @param {boolean} [o.app]  score the network's top moves and one played move (true), or every legal move
+   */
+  constructor({ pkgDir, net, belief, threads, review = "review", seed = 1n, readings, app = true }) {
+    this.app = app;
+    this.review = review;
+    this.seed = seed;
+    this.readings = readings;
+    this.threads = threads;
+    this.queue = []; // tasks: {kind, decision, reading?, part?}
+    this.idle = [];
+    this.open = new Set(); // decisions not yet merged
+    this.workers = [];
+    this.starting = [];
+    for (let i = 0; i < threads; i++) {
+      const w = new Worker(WORKER, { workerData: { pkgDir, net, belief } });
+      this.workers.push(w);
+      this.starting.push(
+        new Promise((resolve, reject) => {
+          w.once("message", (m) => (m.ok ? resolve() : reject(new Error(m.error))));
+          w.once("error", reject);
+        }),
+      );
+    }
+  }
+
+  async ready() {
+    await Promise.all(this.starting);
+    for (const w of this.workers) {
+      w.on("message", (m) => this.#finished(w, m));
+      this.idle.push(w);
+    }
+  }
+
+  /** Queues the review of one decision (a benchmark position line); resolves when done. */
+  add(position) {
+    return new Promise((resolve, reject) => {
+      const d = {
+        position,
+        resolve,
+        reject,
+        added: performance.now(),
+        started: null,
+        rows: Object.fromEntries(this.readings.map((r) => [r, []])),
+        partMs: Object.fromEntries(this.readings.map((r) => [r, 0])),
+        left: this.readings.length * this.threads,
+      };
+      this.open.add(d);
+      for (const reading of this.readings) {
+        for (let part = 0; part < this.threads; part++) {
+          this.queue.push({ kind: "part", d, reading, part });
+        }
+      }
+      this.#dispatch();
+    });
+  }
+
+  /** The hand is over: reviews still queued or running keep going; says how many. */
+  endHand() {
+    return { left: this.open.size };
+  }
+
+  async close() {
+    await Promise.all(this.workers.map((w) => w.terminate()));
+  }
+
+  #dispatch() {
+    while (this.idle.length && this.queue.length) {
+      const w = this.idle.pop();
+      const t = this.queue.shift();
+      w.task = t;
+      const d = t.d;
+      d.started ??= performance.now();
+      const base = { position: d.position, seed: this.seed, review: this.review, app: this.app };
+      if (t.kind === "part") {
+        w.postMessage({ ...base, kind: "part", reading: t.reading, part: t.part, parts: this.threads });
+      } else {
+        const rows = (r) => concat(d.rows[r] ?? []);
+        w.postMessage({ ...base, kind: "merge", d4: rows("d4"), full: rows("full") });
+      }
+    }
+  }
+
+  #finished(w, m) {
+    const t = w.task;
+    w.task = null;
+    this.idle.push(w);
+    const d = t.d;
+    if (!m.ok) {
+      this.open.delete(d);
+      d.reject(new Error(m.error));
+    } else if (t.kind === "part") {
+      d.rows[t.reading].push(m.out);
+      d.partMs[t.reading] += m.ms;
+      if (--d.left === 0) this.queue.unshift({ kind: "merge", d });
+    } else {
+      this.open.delete(d);
+      const now = performance.now();
+      d.resolve({
+        review: JSON.parse(m.out),
+        wallMs: now - d.started,
+        waitMs: d.started - d.added,
+        doneAt: now,
+        partMs: d.partMs,
+        mergeMs: m.ms,
+      });
+    }
+    this.#dispatch();
+  }
+}
+
+function concat(arrays) {
+  const out = new Float64Array(arrays.reduce((n, a) => n + a.length, 0));
+  let at = 0;
+  for (const a of arrays) {
+    out.set(a, at);
+    at += a.length;
+  }
+  return out;
+}

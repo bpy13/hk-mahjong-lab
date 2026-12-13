@@ -218,3 +218,19 @@ ode_modules` is missing, npx asks whether to
   action, ev, prior, loss_se) so a reader can grade the repeat under another candidate rule;
   older files (`runs/p13_mistakes_stable`) have only `best` and `loss`, and
   `experiments/grading_lines_k2.py` then reports 0 repeats checked.
+
+## Task 53 (the review timed as a phone would run it), 2026-12-13
+
+- **Build the SIMD WebAssembly in its own target folder.** `RUSTFLAGS="-C target-feature=+simd128"`
+  with its own `CARGO_TARGET_DIR`, or cargo rebuilds everything each time the flags change.
+  `crates/search-wasm`'s `wasm-opt` line carries `--enable-simd` so the same line optimises both builds.
+- **The SIMD build reads the value network 3.5 times faster** (3.5 ms against 12.4 ms a read, Node,
+  pinned to CPU 4, under load, 2026-12-13). A hand-blocked kernel (one weight row against four
+  positions at once, same results) gained 7 % on the plain build and made the SIMD build twice as
+  slow (6.7 ms): the compiler stops vectorising it. Don't hand-block `net::dot` without
+  `core::arch::wasm32` intrinsics.
+- **Node 22 has no WebGPU** (`navigator.gpu` is undefined), so a GPU backend cannot be timed in
+  Node; only the phone (hk-games) can time one.
+- **WebAssembly worker threads here are separate instances**, each with its own copy of the networks
+  (`crates/search-wasm/js/review-pool.mjs`); the search's own `threads` setting needs rayon and shared
+  memory, which this build does not have.

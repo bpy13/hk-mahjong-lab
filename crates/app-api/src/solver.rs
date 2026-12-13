@@ -501,25 +501,13 @@ pub fn review_with(
     extra: &[Action],
     stop: &Arc<AtomicBool>,
 ) -> Result<Reviewed, String> {
-    let reading = |samples: usize, leaf_depth: Option<usize>| SearchSpec {
-        candidates: spec.candidates,
-        samples,
-        rollout: spec.rollout.clone(),
-        leaf_depth,
-        z: 0.0,
-    };
     let run = |s: &SearchSpec, limit: Option<Duration>| {
         // The seed as `ranked_with` hands it on, so the look-ahead is steady's own.
         search(net, s, belief, seed ^ 0x5EED, limit, Some(stop)).analyse(state, extra)
     };
     let d4 = if spec.d4_layouts > 0 {
-        if net.output("value").is_none() {
-            return Err("the review reads the value head, and the network has none".into());
-        }
-        Some(run(
-            &reading(spec.d4_layouts, Some(spec.leaf_depth)),
-            time_limit,
-        ))
+        check_value_head(net)?;
+        Some(run(&reading_spec(spec, true), time_limit))
     } else {
         None
     };
@@ -527,16 +515,74 @@ pub fn review_with(
     let full = (d4_done && !stop.load(std::sync::atomic::Ordering::Relaxed)).then(|| {
         let spent = d4.as_ref().map_or(Duration::ZERO, |a| a.elapsed);
         run(
-            &reading(spec.full_layouts, None),
+            &reading_spec(spec, false),
             time_limit.map(|t| t.saturating_sub(spent)),
         )
     });
-    Ok(combine(spec, d4.as_ref(), full.as_ref()))
+    Ok(review_from(spec, d4.as_ref(), full.as_ref()))
+}
+
+/// The search settings of one reading of `spec`: the look-ahead (`d4`) or the
+/// play-outs to the end.
+fn reading_spec(spec: &ReviewSpec, d4: bool) -> SearchSpec {
+    SearchSpec {
+        candidates: spec.candidates,
+        samples: if d4 {
+            spec.d4_layouts
+        } else {
+            spec.full_layouts
+        },
+        rollout: spec.rollout.clone(),
+        leaf_depth: d4.then_some(spec.leaf_depth),
+        z: 0.0,
+    }
+}
+
+fn check_value_head(net: &Arc<Mlp>) -> Result<(), String> {
+    match net.output("value") {
+        Some(_) => Ok(()),
+        None => Err("the review reads the value head, and the network has none".into()),
+    }
+}
+
+/// The two readings of [`review_with`] as searches, for callers that split
+/// their samples across worker threads ([`NetSearch::analyse_part`]; plan
+/// 2026-11-16 Task 53): the look-ahead (`None` when `spec` has none) and the
+/// play-outs to the end, with the seed `review_with` gives them. Analysed with
+/// `extra` as the forced moves and handed to [`review_from`], they give
+/// `review_with`'s answer without a time limit or stop.
+pub fn review_searches(
+    spec: &ReviewSpec,
+    net: &Arc<Mlp>,
+    belief: Option<&Arc<BeliefModel>>,
+    seed: u64,
+) -> Result<(Option<NetSearch>, NetSearch), String> {
+    let make = |d4: bool| {
+        search(
+            net,
+            &reading_spec(spec, d4),
+            belief,
+            seed ^ 0x5EED,
+            None,
+            None,
+        )
+    };
+    let d4 = if spec.d4_layouts > 0 {
+        check_value_head(net)?;
+        Some(make(true))
+    } else {
+        None
+    };
+    Ok((d4, make(false)))
 }
 
 /// The review's sum of the readings `d4` and `full` (either may be missing or
 /// cut short; see [`review_with`]).
-fn combine(spec: &ReviewSpec, d4: Option<&NetAnalysis>, full: Option<&NetAnalysis>) -> Reviewed {
+pub fn review_from(
+    spec: &ReviewSpec,
+    d4: Option<&NetAnalysis>,
+    full: Option<&NetAnalysis>,
+) -> Reviewed {
     let d4_done = d4.is_none_or(|a| a.samples >= spec.d4_layouts);
     let full_done = full.is_some_and(|a| a.samples >= spec.full_layouts);
     // The play-outs to the end count when finished, or when they are the only reading.
@@ -839,12 +885,12 @@ mod tests {
         // A stop set before the play-outs: one batch of 4 layouts, then the search ends.
         let full = run(16, None, true);
         assert!(full.samples < 16);
-        let r = combine(&spec, Some(&d4), Some(&full));
+        let r = review_from(&spec, Some(&d4), Some(&full));
         assert!(!r.complete);
         assert!(r.moves.iter().all(|m| m.full.is_none() && m.d4.is_some()));
         check_sum(&r, (0.208, 0.753, 0.0));
         // Finished, the same readings give the three-part sum.
-        let r = combine(&spec, Some(&d4), Some(&run(16, None, false)));
+        let r = review_from(&spec, Some(&d4), Some(&run(16, None, false)));
         assert!(r.complete);
         check_sum(&r, (0.126, 0.342, 0.380));
         // A stop during the look-ahead: no play-outs to the end at all.

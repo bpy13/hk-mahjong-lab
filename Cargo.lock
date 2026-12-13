@@ -517,7 +517,14 @@ dependencies = [
 name = "mahjong-search-wasm"
 version = "0.1.0"
 dependencies = [
+ "mahjong-app-api",
+ "mahjong-evcheck",
+ "mahjong-games",
+ "mahjong-hk",
  "mahjong-search",
+ "rand 0.8.8",
+ "rand_chacha",
+ "serde_json",
  "wasm-bindgen",
 ]
 
