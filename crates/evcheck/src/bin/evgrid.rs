@@ -8,7 +8,7 @@
 //! evgrid net=<value net .mjnn> belief=<belief .mjnn> positions=<positions.jsonl> out=<dir>
 //!        [depths=4,8,12] [layouts=256] [net_layouts=64] [net_full=0] [top=0]
 //!        [walks=post:0:3000:100:64] [seed=1] [from=0] [to=N] [step=1] [offset=0]
-//!        [only=all|window|other] [threads=T]
+//!        [only=all|window|other] [hands=0] [threads=T]
 //! ```
 //!
 //! For every position `i` with `from <= i < to` and `(i - from) % step == offset`,
@@ -26,7 +26,22 @@
 //!   steps with it, then `thin` steps and a reshuffle of the undrawn wall a
 //!   layout. `post:0:3000:100:64` is the walk of `evsplit` and, but for its
 //!   generator stream, of `evcheck run`. Walk `w` (from 0) uses stream
-//!   `keyed(seed, id, w, 12)`.
+//!   `keyed(seed, id, w, 12)`. Two more fields are optional,
+//!   `name:cold:burn:thin:layouts:ramp:percent`: between the free steps and
+//!   the burn-in the walk is cooled over `ramp` steps, in 40 stages whose
+//!   exponent `beta` rises by a constant factor from `percent / 100` (10 when
+//!   left out) towards 1. The kept layouts are all made at `beta = 1`.
+//!
+//! Every source carries `hand_dist`, per layout the share of the other seats'
+//! concealed tiles that the same seat does not hold in the real hand; a walk
+//! also `dist`, the share of the hidden drawn wall positions whose tile differs
+//! from the real wall's, and `logw`, the layout's log weight. `hands=1` adds
+//! `hands` to every source: per layout and other seat (in seat order), the
+//! count of each of the 34 tile kinds as a digit; `real_hands` is the same for
+//! the real layout. A walk with `cold > 0` started as a free draw, so it also
+//! carries `ais`, its log importance weight as a cooled chain (`chain_weight`;
+//! independent chains of one position are averaged with these weights), and
+//! `ramp_logw`, the log weight of the layout each change of exponent found.
 //!
 //! **One play-out, several readings.** A play-out after a move is read at each
 //! depth `D` of `depths` and at its end. The reading at `D` is the value head's
@@ -70,14 +85,14 @@
 
 use mahjong_app_api::solver::{ranked_with, search_spec, SearchSpec};
 use mahjong_evcheck::positions::Position;
-use mahjong_evcheck::{keyed, mix, record_walk, Model, Record, RecordTarget, Walk};
+use mahjong_evcheck::{keyed, mix, record_walk, Model, Record, RecordTarget, Target, Walk};
 use mahjong_games::{Game, Policy};
 use mahjong_hk::{Action, RuleSet, State};
 use mahjong_search::net::top_actions;
 use mahjong_search::world::sample_world_from;
 use mahjong_search::{BeliefModel, LeafValue, Mlp, Rollout, WorldSampler};
 use mahjong_tiles::Tile;
-use rand::SeedableRng;
+use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -191,6 +206,49 @@ fn distance(rec: &Record, wall: &[Tile]) -> f64 {
         .filter(|&&i| wall[i] != rec.wall[i])
         .count() as f64
         / n
+}
+
+/// The share of the other seats' concealed tiles in `layout` that the same seat
+/// does not hold in `real` (hands as multisets).
+fn hand_distance(real: &State, layout: &State, obs: usize) -> f64 {
+    let (mut off, mut all) = (0usize, 0usize);
+    for seat in (0..4).filter(|&s| s != obs) {
+        let (a, b) = (layout.hand(seat), real.hand(seat));
+        all += a.total();
+        off +=
+            a.0.iter()
+                .zip(&b.0)
+                .map(|(&x, &y)| usize::from(x.saturating_sub(y)))
+                .sum::<usize>();
+    }
+    off as f64 / all.max(1) as f64
+}
+
+/// The other seats' concealed hands in a layout: for each seat in order (the
+/// observer left out), the count of each of the 34 tile kinds as a digit.
+fn other_hands(layout: &State, obs: usize) -> Vec<String> {
+    (0..4)
+        .filter(|&s| s != obs)
+        .map(|s| {
+            let counts = layout.hand(s).0;
+            counts.iter().map(|&c| char::from(b'0' + c)).collect()
+        })
+        .collect()
+}
+
+/// [`other_hands`] of each layout.
+fn hands_json(layouts: &[State], obs: usize) -> Value {
+    json!(layouts
+        .iter()
+        .map(|l| other_hands(l, obs))
+        .collect::<Vec<_>>())
+}
+
+fn hand_distances(real: &State, layouts: &[State], obs: usize) -> Vec<f64> {
+    layouts
+        .iter()
+        .map(|l| round3(hand_distance(real, l, obs)))
+        .collect()
 }
 
 fn stats_json(w: &Walk<RecordTarget>) -> Value {
@@ -478,23 +536,87 @@ struct WalkSpec {
     burn: usize,
     thin: usize,
     layouts: usize,
+    /// Steps of the cooling ramp between the free steps and the burn-in.
+    ramp: usize,
+    /// The exponent the ramp starts at.
+    beta0: f64,
 }
 
-/// `name:cold:burn:thin:layouts`, comma-separated; `none` or empty for no walk.
+/// Stages of a cooling ramp.
+const RAMP_STAGES: usize = 40;
+
+/// The stages of a cooling ramp of `steps` steps from exponent `beta0`, as
+/// `(steps, exponent)`: the exponent rises by a constant factor from `beta0`
+/// and stays under 1 (the burn-in after the ramp runs at 1).
+fn ramp_stages(steps: usize, beta0: f64) -> Vec<(usize, f64)> {
+    let stages = steps.min(RAMP_STAGES);
+    (0..stages)
+        .map(|k| {
+            let n = steps / stages + usize::from(k < steps % stages);
+            (n, beta0.powf(1.0 - k as f64 / stages as f64))
+        })
+        .collect()
+}
+
+/// The log importance weight of a chain that started as a free draw among the
+/// consistent layouts and was cooled through the exponents `betas` (from 0 to
+/// 1): the sum over the changes of exponent of `(new - old) x log w` of the
+/// layout the change found (`levels`, one for each change). Independent chains
+/// averaged with these weights estimate the posterior mean however badly each
+/// one mixes (annealed importance sampling, Neal 2001); a few chains holding
+/// all the weight say the estimate is poor. `None` if a layout had weight 0.
+fn chain_weight(betas: &[f64], levels: &[f64]) -> Option<f64> {
+    assert_eq!(betas.len(), levels.len() + 1);
+    let total: f64 = betas
+        .windows(2)
+        .zip(levels)
+        .map(|(b, w)| (b[1] - b[0]) * w)
+        .sum();
+    total.is_finite().then_some(total)
+}
+
+/// Cools a walk through the stages of a ramp and leaves it at exponent 1.
+/// Returns the exponents (0, each stage's, 1) and the log weight of the layout
+/// each change of exponent found; the first is the layout the walk stood at.
+fn cool<T: Target, R: Rng + ?Sized>(
+    walk: &mut Walk<T>,
+    ramp: usize,
+    beta0: f64,
+    rng: &mut R,
+) -> (Vec<f64>, Vec<f64>) {
+    let mut levels = vec![walk.logw];
+    let mut betas = vec![0.0f64];
+    for (n, beta) in ramp_stages(ramp, beta0) {
+        betas.push(beta);
+        walk.set_beta(beta);
+        walk.steps(n, rng);
+        levels.push(walk.logw);
+    }
+    walk.set_beta(1.0);
+    betas.push(1.0);
+    (betas, levels)
+}
+
+/// `name:cold:burn:thin:layouts[:ramp[:percent]]`, comma-separated; `none` or
+/// empty for no walk.
 fn parse_walks(text: &str) -> Result<Vec<WalkSpec>, String> {
     let mut out: Vec<WalkSpec> = Vec::new();
     for part in text.split(',').filter(|p| !p.is_empty() && *p != "none") {
         let f: Vec<&str> = part.split(':').collect();
+        let bad = || format!("bad walk {part:?}: name:cold:burn:thin:layouts[:ramp[:percent]]");
         let n = |i: usize| -> Result<usize, String> {
-            f.get(i)
-                .and_then(|x| x.parse().ok())
-                .ok_or_else(|| format!("bad walk {part:?}: name:cold:burn:thin:layouts"))
+            f.get(i).and_then(|x| x.parse().ok()).ok_or_else(bad)
         };
-        if f.len() != 5 || f[0].is_empty() || f[0] == "belief" {
-            return Err(format!("bad walk {part:?}: name:cold:burn:thin:layouts"));
+        if !(5..=7).contains(&f.len()) || f[0].is_empty() || f[0] == "belief" {
+            return Err(bad());
         }
         if out.iter().any(|w| w.name == f[0]) {
             return Err(format!("walk name {:?} used twice", f[0]));
+        }
+        let ramp = if f.len() > 5 { n(5)? } else { 0 };
+        let percent = if f.len() > 6 { n(6)? } else { 10 };
+        if !(1..=100).contains(&percent) {
+            return Err(bad());
         }
         out.push(WalkSpec {
             name: f[0].to_string(),
@@ -502,6 +624,8 @@ fn parse_walks(text: &str) -> Result<Vec<WalkSpec>, String> {
             burn: n(2)?,
             thin: n(3)?,
             layouts: n(4)?.max(1),
+            ramp,
+            beta0: percent as f64 / 100.0,
         });
     }
     Ok(out)
@@ -524,6 +648,8 @@ struct Cfg {
     net_layouts: usize,
     net_full: bool,
     top: usize,
+    /// Write every layout's hands.
+    hands: bool,
     walks: Vec<WalkSpec>,
     seed: u64,
 }
@@ -736,6 +862,13 @@ fn grid_position(p: &Position, model: &Model, belief: &Arc<BeliefModel>, cfg: &C
     seconds.insert("belief".into(), json!(t.elapsed().as_secs_f64()));
     let mut a = serde_json::Map::new();
     a.insert("logw".into(), json!(belief_logw));
+    a.insert(
+        "hand_dist".into(),
+        json!(hand_distances(&rec.state, &worlds, obs)),
+    );
+    if cfg.hands {
+        a.insert("hands".into(), hands_json(&worlds, obs));
+    }
     let fast = value_source(
         &mut a, &worlds, &moves, obs, model, &leaf, cfg, id, 0, seed_k,
     );
@@ -775,6 +908,9 @@ fn grid_position(p: &Position, model: &Model, belief: &Arc<BeliefModel>, cfg: &C
             walk.set_beta(1.0);
         }
         let cold_evals = walk.target.evals;
+        let (betas, levels) = cool(&mut walk, spec.ramp, spec.beta0, &mut rng);
+        let ais = chain_weight(&betas, &levels);
+        let ramp_evals = walk.target.evals - cold_evals;
         walk.steps(spec.burn, &mut rng);
         let mut walls = Vec::with_capacity(spec.layouts);
         let mut logw = Vec::with_capacity(spec.layouts);
@@ -803,6 +939,22 @@ fn grid_position(p: &Position, model: &Model, belief: &Arc<BeliefModel>, cfg: &C
         b.insert("layouts".into(), json!(spec.layouts));
         b.insert("logw".into(), json!(logw));
         b.insert("dist".into(), json!(dist));
+        b.insert(
+            "hand_dist".into(),
+            json!(hand_distances(&rec.state, &walls, obs)),
+        );
+        if cfg.hands {
+            b.insert("hands".into(), hands_json(&walls, obs));
+        }
+        b.insert("ramp".into(), json!(spec.ramp));
+        b.insert("beta0".into(), json!(spec.beta0));
+        b.insert("ramp_evals".into(), json!(ramp_evals));
+        if spec.cold > 0 {
+            // Only a chain from a free draw has an importance weight.
+            b.insert("ais".into(), json!(ais));
+            let path: Vec<f64> = levels.iter().map(|&w| round3(w.max(-1e9))).collect();
+            b.insert("ramp_logw".into(), json!(path));
+        }
         b.insert("distinct".into(), json!(distinct.len()));
         b.insert("stats".into(), stats_json(&walk));
         b.insert("cold_evals".into(), json!(cold_evals));
@@ -832,6 +984,7 @@ fn grid_position(p: &Position, model: &Model, belief: &Arc<BeliefModel>, cfg: &C
         "depths": cfg.depths,
         "layouts": cfg.layouts, "net_layouts": cfg.net_layouts, "net_full": cfg.net_full,
         "seed": cfg.seed, "steady_seed": seed_k,
+        "real_hands": other_hands(&rec.state, obs),
         "sources": out,
         "steady": { "mean": s_mean, "se": s_se },
         "steady_check": check,
@@ -859,6 +1012,7 @@ fn main() {
         net_layouts: args.num("net_layouts", 64usize),
         net_full: args.num("net_full", 0u8) != 0,
         top: args.num("top", 0usize),
+        hands: args.num("hands", 0u8) != 0,
         walks: parse_walks(walks).unwrap_or_else(|e| fail(&e)),
         seed: args.num("seed", 1),
     };
@@ -1001,6 +1155,13 @@ mod tests {
         assert!(parse_walks("post:0:3000:100").is_err());
         assert!(parse_walks("belief:0:1:1:1").is_err());
         assert!(parse_walks("a:0:1:1:1,a:0:1:1:1").is_err());
+        assert_eq!((w[0].ramp, w[0].beta0), (0, 0.1));
+        let r = parse_walks("a:2000:500:50:64:3000,b:2000:500:50:64:3000:2").unwrap();
+        assert_eq!((r[0].ramp, r[0].beta0), (3000, 0.1));
+        assert_eq!((r[1].ramp, r[1].beta0), (3000, 0.02));
+        assert!(parse_walks("a:0:1:1:1:5:0").is_err());
+        assert!(parse_walks("a:0:1:1:1:5:101").is_err());
+        assert!(parse_walks("a:0:1:1:1:5:2:9").is_err());
         assert_eq!(parse_depths("4,8,12").unwrap(), vec![4, 8, 12]);
         assert!(parse_depths("8,4").is_err());
         assert!(parse_depths("4,4").is_err());
@@ -1134,6 +1295,170 @@ mod tests {
         assert!((got[0] - want0).abs() < 1e-12);
         let got = clipped_mean(&rows, &logw, false);
         assert!((got[0] - 8.0 / 3.0).abs() < 1e-12 && (got[1] - 2.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn the_ramp_cools_in_rising_stages() {
+        assert!(ramp_stages(0, 0.1).is_empty());
+        let few = ramp_stages(7, 0.1);
+        assert_eq!(few.len(), 7);
+        assert!(few.iter().all(|&(n, _)| n == 1));
+        let s = ramp_stages(3003, 0.1);
+        assert_eq!(s.len(), RAMP_STAGES);
+        assert_eq!(s.iter().map(|x| x.0).sum::<usize>(), 3003);
+        assert_eq!(s[0].1, 0.1);
+        assert!(s.windows(2).all(|w| w[0].1 < w[1].1));
+        assert!(s[RAMP_STAGES - 1].1 < 1.0 && s[RAMP_STAGES - 1].1 > 0.9);
+        let ratio = s[1].1 / s[0].1;
+        assert!(s
+            .windows(2)
+            .all(|w| (w[1].1 / w[0].1 - ratio).abs() < 1e-12));
+    }
+
+    /// Two far-apart heavy rows of three A's and three B's, the row that
+    /// starts with an A the heavier: a single swap between them goes downhill.
+    struct TwoPeaks;
+
+    fn two_peaks(wall: &[Tile]) -> f64 {
+        let cuts = wall.windows(2).filter(|w| w[0] != w[1]).count() as f64;
+        let first = if wall[0] == Tile::from_index(0) {
+            1.5
+        } else {
+            0.0
+        };
+        first - 4.0 * cuts
+    }
+
+    impl Target for TwoPeaks {
+        fn accept(&mut self, wall: &[Tile], threshold: f64) -> Option<f64> {
+            let w = two_peaks(wall);
+            (w >= threshold).then_some(w)
+        }
+        fn consistent(&mut self, _wall: &[Tile]) -> bool {
+            true
+        }
+    }
+
+    /// Over `chains` cooled chains from free draws: the weighted and the plain
+    /// share of chains that end on a row starting with an A, and the number of
+    /// chains the weights are worth.
+    fn two_peaks_run(chains: usize, ramp: usize, seed: u64) -> (f64, f64, f64) {
+        let (a, b) = (Tile::from_index(0), Tile::from_index(1));
+        let all: Vec<usize> = (0..6).collect();
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        let (mut num, mut den, mut sq, mut plain) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+        for _ in 0..chains {
+            let mut walk = Walk::new(
+                TwoPeaks,
+                vec![a, a, a, b, b, b],
+                all.clone(),
+                all.clone(),
+                Vec::new(),
+                vec![0; 6],
+            );
+            walk.set_beta(0.0);
+            walk.steps(60, &mut rng);
+            walk.set_beta(1.0);
+            let (betas, levels) = cool(&mut walk, ramp, 0.05, &mut rng);
+            let w = chain_weight(&betas, &levels).unwrap().exp();
+            let f = f64::from(u8::from(walk.wall[0] == a));
+            num += w * f;
+            den += w;
+            sq += w * w;
+            plain += f;
+        }
+        (num / den, plain / chains as f64, den * den / sq)
+    }
+
+    #[test]
+    fn a_chain_weight_sums_the_changes_of_exponent() {
+        // One jump from 0 to 1: the weight of the starting layout.
+        assert_eq!(chain_weight(&[0.0, 1.0], &[-7.0]), Some(-7.0));
+        // 0 -> 0.25 -> 1 past layouts of log weight -40 and -8.
+        let w = chain_weight(&[0.0, 0.25, 1.0], &[-40.0, -8.0]).unwrap();
+        assert!((w + 16.0).abs() < 1e-12);
+        // A layout of weight 0 leaves the chain no weight.
+        assert_eq!(
+            chain_weight(&[0.0, 0.5, 1.0], &[f64::NEG_INFINITY, -3.0]),
+            None
+        );
+    }
+
+    #[test]
+    fn weighted_cooled_chains_recover_a_two_peaked_target() {
+        let (a, b) = (Tile::from_index(0), Tile::from_index(1));
+        // The exact share of the weight on rows that start with an A.
+        let (mut on, mut total) = (0.0f64, 0.0f64);
+        for mask in (0u32..64).filter(|m| m.count_ones() == 3) {
+            let wall: Vec<Tile> = (0..6)
+                .map(|i| if mask >> i & 1 == 1 { a } else { b })
+                .collect();
+            let w = two_peaks(&wall).exp();
+            total += w;
+            if wall[0] == a {
+                on += w;
+            }
+        }
+        let exact = on / total;
+        assert!(exact > 0.75 && exact < 0.9, "{exact}");
+        // A slow ramp: the weighted mean is right and the weights are even.
+        let (weighted, _, worth) = two_peaks_run(4000, 80, 11);
+        assert!(
+            (weighted - exact).abs() < 0.04,
+            "{weighted} against {exact}"
+        );
+        assert!(worth > 400.0, "{worth}");
+        // A quench (one step a stage): the chains settle on either row about
+        // as often, and the weights still put the mean right.
+        let (weighted, plain, worth) = two_peaks_run(20000, 4, 12);
+        assert!((plain - exact).abs() > 0.1, "{plain} against {exact}");
+        assert!(
+            (weighted - exact).abs() < 0.05,
+            "{weighted} against {exact}"
+        );
+        assert!(worth > 400.0, "{worth}");
+    }
+
+    #[test]
+    fn the_hand_distance_counts_tiles_a_seat_does_not_really_hold() {
+        let model = tiny_model();
+        let rec = records(&model, 1).remove(0);
+        let obs = rec.observer;
+        assert_eq!(hand_distance(&rec.state, &rec.state, obs), 0.0);
+        // A free walk moves hidden tiles between the other seats and the wall.
+        let mut walk = record_walk(&rec, &model);
+        let mut rng = ChaCha8Rng::seed_from_u64(3);
+        walk.set_beta(0.0);
+        walk.steps(2000, &mut rng);
+        let far = rec.state_in(&walk.wall).expect("a consistent layout");
+        let d = hand_distance(&rec.state, &far, obs);
+        assert!(d > 0.0 && d <= 1.0, "{d}");
+        // By hand: count the tiles of each other seat that the real hand lacks.
+        let (mut off, mut all) = (0usize, 0usize);
+        for seat in (0..4).filter(|&s| s != obs) {
+            let mut real = *rec.state.hand(seat);
+            for t in far.hand(seat).tiles() {
+                all += 1;
+                if real.0[t.index() as usize] > 0 {
+                    real.remove(t);
+                } else {
+                    off += 1;
+                }
+            }
+        }
+        assert_eq!(d, off as f64 / all as f64);
+        // The observer's own hand is the same in every layout.
+        assert_eq!(far.hand(obs), rec.state.hand(obs));
+        // The written hands give the same distance: a digit a tile kind.
+        let (real, other) = (other_hands(&rec.state, obs), other_hands(&far, obs));
+        assert_eq!((real.len(), other.len()), (3, 3));
+        assert!(real.iter().chain(&other).all(|h| h.len() == 34));
+        let digit = |h: &str, k: usize| usize::from(h.as_bytes()[k] - b'0');
+        let off2: usize = (0..3)
+            .flat_map(|s| (0..34).map(move |k| (s, k)))
+            .map(|(s, k)| digit(&other[s], k).saturating_sub(digit(&real[s], k)))
+            .sum();
+        assert_eq!(off2, off);
     }
 
     #[test]
