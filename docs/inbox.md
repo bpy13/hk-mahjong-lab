@@ -193,6 +193,14 @@ Example, Why it matters, Options with the Default marked. The orchestrator turns
   - Default: (c): it is cheap and tells which fix is worth building; (a) holds until it reports.
   - Asked by the Task 50 worker (slot 1), 2026-12-12; figures from queue job 1576 (`hk-evcheck-score`) and `runs/evcheck/accuracy.txt`.
   - Card sent 2026-12-12 (orchestrator, in chat; its pick: measure the cause first).
+
+- **Should the app's review keep reading the steady search, or switch to the review sum, which rates your move more accurately but, on new positions, names a worse best move?**
+  - What it is: Task 51 built a second way to price moves for the review screen, the review sum. It adds three cheap readings with fitted weights: the network's liking of each move, a short look-ahead, and play-outs to the end of the hand. The app's review still reads the steady search. Task 51b checked the sum on 220 new positions that played no part in fitting its weights (218 scored). Two measures: how much of the true gap between your move and the best move the review gets right (the "share", 1.0 is perfect), and how many points the move it names as best gives up against the truly best move.
+  - Example: on the new positions the sum gets 0.53 of the true gaps right against the steady search's 0.43, and 0.49 against 0.39 for a beginner's moves. But the move it calls best gives up 0.54 points a decision more than the steady search's pick (90 % range +0.15 to +1.01). On the 856 positions its weights were fitted on, it had looked better on all three (best move 0.23 points better). Report: `docs/study-results/2026-12-13-review-ev.md`, "Newest".
+  - Why it matters: the review screen shows a grade and a percentage, which depend on the gap (the sum is better there), and it shows "the best move was X", which depends on naming the best move (the sum is worse there on new positions). A review that grades well but names the wrong best move teaches the wrong move.
+  - Options: (a) keep the steady search for the review: no change, no cost. (b) switch the review to the review sum: better grades and percentages, a worse named best move. (c) the steady search names the best move and the review sum prices the gap: needs a small build and a check on the 218 new positions (under 1 CPU hour). (d) refit the sum's weights on all 1,074 positions and check it on another new set of about 220 (about 2 CPU hours for the benchmark), then ask again.
+  - Default: (a) until (c) is checked. The sum's better gaps held on new positions, but its best-move gain did not, and the app must not name a worse move than it does today.
+  - Asked by the Task 51b worker (slot 2), 2026-12-14; figures from `runs/evgap/t51/review-t51-fresh.txt` (scorer `review_measure.py`, queue jobs 1699 and 1700).
 ## Answered
 
 - **Mahjong expert bot: keep `k3-n128-fast-full` (your 2026-12-03 "stronger") or switch to `k2-n64-fast-full`, which the ladder rates level and is three times faster?**
