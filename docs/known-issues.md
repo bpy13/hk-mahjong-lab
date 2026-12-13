@@ -37,6 +37,11 @@ Limits and traps found so far, newest first within each section.
 
 ## Tests
 
+- **`make lint`'s clippy step fails on main with Rust 1.100** (2026-12-13): `needless_range_loop`
+  in `crates/hk/src/hand.rs`, `position.rs` and `crates/analysis/src/shanten.rs`, code untouched
+  since October; a newer clippy flags it. CI runs no clippy. Lint a change with
+  `cargo clippy -p <crate> --all-targets` and read only its own crate's warnings.
+
 - **The pre-push hook runs the Linux CI jobs in WSL and needs Rust there.** Installed once on
   2026-12-12 (`wsl -d Ubuntu-24.04 -- bash .../.claude/tools/ci-wsl-setup.sh --rust stable`,
   Rust 1.100.1) and a C linker for the build scripts
