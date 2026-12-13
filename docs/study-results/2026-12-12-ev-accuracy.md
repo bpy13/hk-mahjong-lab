@@ -328,8 +328,34 @@ reading alone may not close the gap.
 
 **Candidate 2: fit E's settings with late rows weighted 4 times in the `counts` loss**
 (`python -m mahjong.belief.train ... --late-weight 4`, `experiments/belief-late/train_job.ps1`):
-queued on the GPU lane as job 1713 behind another project's job. Its held-out table and evgrid
-score are not yet in (follow-up in the plan, Task 52b).
+queue job 1713, 20 minutes on the GPU (`runs/belief-late/late4.pt` and `.mjnn`, not in git).
+Held out on 4 chunks (312,116 rows; 77,769 late):
+
+| Reading | counts, all rows | counts, late rows | ready, all rows | ready, late rows |
+|---|---|---|---|---|
+| the app's (`belief.pt`) | 19.593 | 13.771 | 0.1575 | 0.4339 |
+| fit E (`order-suits.pt`) | 18.969 | 13.263 | 0.1316 | 0.3633 |
+| late × 4 (`late4.pt`) | 19.004 | 13.195 | 0.1313 | 0.3631 |
+
+Its late `counts` loss is 0.07 nats better than fit E's, at 0.04 worse on all rows. Its reading
+on the 170 late positions (`runs/evgap/cand-late4`, scored as above):
+
+| Stage | positions | squared distance to R | less the app's [90 % range] |
+|---|---|---|---|
+| 48 to 59 discards | 122 | 150.3 | -2.1 [-7.8, +2.5] |
+| from the 60th discard | 48 | 133.9 | +7.1 [+0.5, +16.0] |
+| from the 48th discard | 170 | 146.4 | +0.1 [-4.8, +4.2] |
+
+(Sourced: the runs and the scripts.) **Level overall, and worse from the 60th discard**, where its
+slope against R falls to 0.47 (the app's 0.98): its layouts swing the move values more than the
+real hands do. Scored again in the same call, candidate 1's figures are unchanged; only its
+ranges moved, by 0.3 at most (the bootstrap draws).
+
+**Verdict.** Neither candidate meets the bar (the 90 % range of the distance less the app's below
+zero). Two readings that guess the late hidden tiles clearly better held out (0.5 nats a row) leave
+the app's late reading where it was. My inference: the gap to R is not in the hand reading's copies
+head but in how the sampler uses it (each kind's expected count, then the tilt towards ready hands)
+or in what no reading can know. The app keeps its reading; nothing in the app changed.
 
 ## How to reproduce
 
@@ -368,5 +394,7 @@ Section 7 (Task 52b):
 python experiments\belief-late\late_nll.py runs\belief-order\holdout models\belief.pt runs\belief-order\order-suits.pt runs\belief-order\order-suits-dropout.pt
 # A candidate's late reading (8 threads, about 5 minutes), then the score against R:
 experiments\evgrid_job.ps1 -Exe runs\evgap\evgrid.exe -Net runs\evcheck\pkg\value-distilled.mjnn -Belief models\belief-order.mjnn -Positions runs\evgap\late-positions.jsonl -Out runs\evgap\cand-order -Extra 'from=0 to=173 depths=4 layouts=64 net_layouts=0 walks=none'
-python experiments\evgap-late\hands.py runs\evgap\late-hands,runs\evgap\cand-order=order runs\evcheck\big,runs\evcheck\main
+python experiments\evgap-late\hands.py runs\evgap\late-hands,runs\evgap\cand-order=order,runs\evgap\cand-late4=late4 runs\evcheck\big,runs\evcheck\main
+# Candidate 2 (queue job 1713, GPU lane), then evgrid as above with -Belief runs\belief-late\late4.mjnn -Out runs\evgap\cand-late4:
+jobq.ps1 add -Lane gpu -Threads 8 -Label mj-t52b-late4 -Script experiments\belief-late\train_job.ps1 -Dir <checkout> -ScriptArgs "-LateWeight 4"
 ```
