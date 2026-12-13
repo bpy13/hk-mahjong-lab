@@ -113,6 +113,13 @@ impl<T: Target> Walk<T> {
         }
     }
 
+    /// Sets the positions the first tile of a swap comes from. The proposal
+    /// stays symmetric for any fixed list (swapping the same two positions
+    /// undoes a swap), so walks may switch lists between runs of steps.
+    pub fn set_from(&mut self, from: Vec<usize>) {
+        self.from = from;
+    }
+
     /// Sets the exponent of the target (module docs).
     pub fn set_beta(&mut self, beta: f64) {
         assert!((0.0..=1.0).contains(&beta));
@@ -209,6 +216,12 @@ pub struct RecordTarget<'a> {
     pub evals: u64,
     /// Entries after which the cache is emptied.
     pub cache_cap: usize,
+    /// Only the factors of the first `upto` items count ([`Record::replay_upto`];
+    /// `usize::MAX`, the default: all of them).
+    pub upto: usize,
+    /// The factors of item `upto - 1` count this many times (default 1): the
+    /// steps between two turns of [`crate::seq`].
+    pub last_power: f64,
 }
 
 impl<'a> RecordTarget<'a> {
@@ -222,6 +235,8 @@ impl<'a> RecordTarget<'a> {
             early: true,
             evals: 0,
             cache_cap: 400_000,
+            upto: usize::MAX,
+            last_power: 1.0,
         }
     }
 
@@ -234,7 +249,13 @@ impl<'a> RecordTarget<'a> {
 impl Target for RecordTarget<'_> {
     fn accept(&mut self, wall: &[Tile], threshold: f64) -> Option<f64> {
         self.pending.clear();
-        let (_, known) = self.rec.replay(wall, &self.cache, &mut self.pending)?;
+        let (_, known) = self.rec.replay_upto(
+            wall,
+            &self.cache,
+            &mut self.pending,
+            self.upto,
+            self.last_power,
+        )?;
         let mut total = known;
         if self.early && total < threshold {
             return None;
@@ -247,7 +268,11 @@ impl Target for RecordTarget<'_> {
             let lp = Record::eval(self.model, &p);
             self.evals += 1;
             self.cache.insert(p.key, lp);
-            total += lp;
+            if (p.key.slot / 8) as usize + 1 == self.upto && self.last_power != 1.0 {
+                total += lp * self.last_power;
+            } else {
+                total += lp;
+            }
             if self.early && total < threshold {
                 return None;
             }
@@ -266,6 +291,16 @@ impl Target for RecordTarget<'_> {
 /// The walk of a record: swaps between a hidden drawn position and any hidden
 /// drawn or undrawn position, each dealt hand an unordered set.
 pub fn record_walk<'a>(rec: &'a Record, model: &'a Model) -> Walk<RecordTarget<'a>> {
+    record_walk_from(rec, RecordTarget::new(rec, model), rec.wall.clone())
+}
+
+/// [`record_walk`] from `wall` (consistent, positive weight under `target`)
+/// instead of the real wall.
+pub fn record_walk_from<'a>(
+    rec: &'a Record,
+    target: RecordTarget<'a>,
+    wall: Vec<Tile>,
+) -> Walk<RecordTarget<'a>> {
     let mut to = rec.hidden_drawn.clone();
     to.extend(&rec.undrawn);
     let mut group = vec![0u8; rec.wall.len()];
@@ -274,8 +309,8 @@ pub fn record_walk<'a>(rec: &'a Record, model: &'a Model) -> Walk<RecordTarget<'
         *g = rec.owner[pos].map_or(0, |p| p + 1);
     }
     Walk::new(
-        RecordTarget::new(rec, model),
-        rec.wall.clone(),
+        target,
+        wall,
         rec.hidden_drawn.clone(),
         to,
         rec.undrawn.clone(),

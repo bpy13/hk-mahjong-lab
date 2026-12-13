@@ -6,6 +6,7 @@
 //! evcheck run       net=<net.mjnn> belief=<belief.mjnn> positions=<file> out=<dir>
 //!                   [layouts=128] [halves=2] [burn=5000] [thin=100] [seeds=8] [seed=1]
 //!                   [from=0] [to=N] [threads=T]
+//!                   [sampler=walk|seq] [cold=2000] [moves=10] [keep=80] [focus=0]
 //! evcheck validate  net=<net.mjnn> positions=<file> out=<dir> [samples=128] [burn=5000] [thin=100]
 //!                   [cold=6000] [coldburn=20000] [beta=0.3] [beta2=0.7] [ev=1] [seed=1]
 //!                   [from=0] [to=N] [threads=T]
@@ -17,6 +18,13 @@
 //! search, and a one-round look-ahead read by the value head of `net` (the
 //! distilled head) and of `old` (the network's own head); it times one plain
 //! decision of each, and of the `steady` search, on one thread.
+//! `run` takes its layouts from the plain walk from the real wall (`sampler=walk`,
+//! the default, with `burn` and `thin`), or from the sampler that starts without
+//! the real wall (`sampler=seq`, `mahjong_evcheck::seq`: `layouts` particles,
+//! `cold`, `moves` and `thin` steps, `keep` per cent, `focus` of the moves on
+//! the seat that acted; `burn` unused). Each half
+//! is one run of the sampler; with `seq` a half also carries the run's `log_z`,
+//! `ess`, `lineages` and `stages`.
 //! `threads` defaults to `HKQ_THREADS`, else 1. `run` and `validate` write one
 //! file a position (`pos-00012.json`) and skip the positions already written,
 //! so the same command resumes a stopped run.
@@ -24,6 +32,7 @@
 use mahjong_app_api::solver::{ranked, ranked_with, search_spec, SearchSpec};
 use mahjong_evcheck::playout::play_move;
 use mahjong_evcheck::positions::{draw_position, Position};
+use mahjong_evcheck::seq::{seq_sample, SeqSpec};
 use mahjong_evcheck::{keyed, record_walk, Model, Record, RecordTarget, Walk};
 use mahjong_hk::{Action, RuleSet, State};
 use mahjong_search::net::top_actions;
@@ -267,6 +276,8 @@ struct RunCfg {
     thin: usize,
     seeds: usize,
     seed: u64,
+    /// `sampler=seq`: the sampler of `mahjong_evcheck::seq` instead of the walk.
+    seq: Option<SeqSpec>,
 }
 
 fn run_position(p: &Position, model: &Model, belief: &Arc<BeliefModel>, cfg: &RunCfg) -> Value {
@@ -286,6 +297,41 @@ fn run_position(p: &Position, model: &Model, belief: &Arc<BeliefModel>, cfg: &Ru
     let (mut walk_s, mut play_s) = (0.0f64, 0.0f64);
     for half in 0..cfg.halves {
         let mut rng = ChaCha8Rng::seed_from_u64(keyed(cfg.seed, p.id as u64, half as u64, 11));
+        if let Some(spec) = &cfg.seq {
+            let t = Instant::now();
+            let run = seq_sample(&rec, model, spec, &mut rng).unwrap_or_else(|| {
+                fail(&format!("position {}: the sampler found no layout", p.id))
+            });
+            walk_s += t.elapsed().as_secs_f64();
+            let mut points: Vec<Vec<i32>> = Vec::with_capacity(run.walls.len());
+            let mut distinct: HashSet<Vec<u8>> = HashSet::new();
+            let mut hands = Vec::with_capacity(run.walls.len());
+            for (l, wall) in run.walls.iter().enumerate() {
+                let state = rec.state_in(wall).expect("a kept layout is consistent");
+                hands.push(opp_hands(&state, obs));
+                let t = Instant::now();
+                let seed = keyed(cfg.seed, p.id as u64, half as u64, 1000 + l as u64);
+                points.push(play_all(&state, &rec, model, seed));
+                play_s += t.elapsed().as_secs_f64();
+                distinct.insert(drawn_part(&rec, wall));
+            }
+            half_hands.push(hands);
+            halves.push(json!({
+                "stats": {
+                    "steps": run.stats.steps, "noops": run.stats.noops, "bonus": run.stats.bonus,
+                    "weighed": run.stats.weighed, "accepted": run.stats.accepted, "evals": run.evals,
+                },
+                "distinct": distinct.len(),
+                "logw": run.logw,
+                "dist": run.walls.iter().map(|w| (distance(&rec, w) * 1000.0).round() / 1000.0).collect::<Vec<_>>(),
+                "points": points,
+                "log_z": run.log_z,
+                "ess": run.ess,
+                "lineages": run.lineages,
+                "stages": run.stages,
+            }));
+            continue;
+        }
         let mut walk = record_walk(&rec, model);
         let t = Instant::now();
         walk.steps(cfg.burn, &mut rng);
@@ -396,6 +442,19 @@ fn cmd_run(args: &Args) {
         thin: args.num("thin", 100),
         seeds: args.num("seeds", 8),
         seed: args.num("seed", 1),
+        seq: match args.0.get("sampler").map(String::as_str) {
+            None | Some("walk") => None,
+            Some("seq") => Some(SeqSpec {
+                particles: args.num("layouts", 128),
+                cold: args.num("cold", 2000),
+                moves: args.num("moves", 10),
+                thin: args.num("thin", 100),
+                resample: 0.5,
+                keep: args.num::<f64>("keep", 80.0) / 100.0,
+                focus: args.num("focus", 0),
+            }),
+            Some(other) => fail(&format!("sampler={other}: walk or seq")),
+        },
     };
     let from: usize = args.num("from", 0);
     let to: usize = args.num("to", positions.len()).min(positions.len());

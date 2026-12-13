@@ -31,6 +31,13 @@
 //!   the burn-in the walk is cooled over `ramp` steps, in 40 stages whose
 //!   exponent `beta` rises by a constant factor from `percent / 100` (10 when
 //!   left out) towards 1. The kept layouts are all made at `beta = 1`.
+//! * one source per entry `name:seq:particles:cold:moves:thin[:keep[:focus]]`:
+//!   the sampler of `mahjong_evcheck::seq`, which never starts at the real wall
+//!   (`keep` per cent, 80 when left out; `focus` 0). It keeps `particles`
+//!   layouts, writes its log evidence as `ais` (the weight of a run among
+//!   independent runs of the position), the median log weight of its layouts
+//!   along the record as `ramp_logw`, and for the diagnosis only the real
+//!   layout's log weight at the same points as `real_path`.
 //!
 //! Every source carries `hand_dist`, per layout the share of the other seats'
 //! concealed tiles that the same seat does not hold in the real hand; a walk
@@ -85,6 +92,7 @@
 
 use mahjong_app_api::solver::{ranked_with, search_spec, SearchSpec};
 use mahjong_evcheck::positions::Position;
+use mahjong_evcheck::seq::{seq_sample, SeqSpec};
 use mahjong_evcheck::{keyed, mix, record_walk, Model, Record, RecordTarget, Target, Walk};
 use mahjong_games::{Game, Policy};
 use mahjong_hk::{Action, RuleSet, State};
@@ -532,6 +540,9 @@ fn net_marks(
 
 struct WalkSpec {
     name: String,
+    /// `name:seq:particles:cold:moves:thin`: the sampler of
+    /// `mahjong_evcheck::seq` instead of a walk from the real wall.
+    seq: Option<SeqSpec>,
     cold: usize,
     burn: usize,
     thin: usize,
@@ -607,11 +618,50 @@ fn parse_walks(text: &str) -> Result<Vec<WalkSpec>, String> {
         let n = |i: usize| -> Result<usize, String> {
             f.get(i).and_then(|x| x.parse().ok()).ok_or_else(bad)
         };
-        if !(5..=7).contains(&f.len()) || f[0].is_empty() || f[0] == "belief" {
+        if f.len() < 2 || f[0].is_empty() || f[0] == "belief" {
             return Err(bad());
         }
         if out.iter().any(|w| w.name == f[0]) {
             return Err(format!("walk name {:?} used twice", f[0]));
+        }
+        if f[1] == "seq" {
+            let bad = || {
+                format!("bad sampler {part:?}: name:seq:particles:cold:moves:thin[:keep[:focus]]")
+            };
+            let n = |i: usize| -> Result<usize, String> {
+                f.get(i).and_then(|x| x.parse().ok()).ok_or_else(bad)
+            };
+            if !(6..=8).contains(&f.len()) {
+                return Err(bad());
+            }
+            let keep = if f.len() >= 7 { n(6)? } else { 80 };
+            let focus = if f.len() == 8 { n(7)? } else { 0 };
+            if !(1..=99).contains(&keep) {
+                return Err(bad());
+            }
+            let spec = SeqSpec {
+                particles: n(2)?.max(1),
+                cold: n(3)?,
+                moves: n(4)?,
+                thin: n(5)?,
+                resample: 0.5,
+                keep: keep as f64 / 100.0,
+                focus,
+            };
+            out.push(WalkSpec {
+                name: f[0].to_string(),
+                seq: Some(spec),
+                cold: spec.cold,
+                burn: 0,
+                thin: spec.thin,
+                layouts: spec.particles,
+                ramp: 0,
+                beta0: 1.0,
+            });
+            continue;
+        }
+        if !(5..=7).contains(&f.len()) {
+            return Err(bad());
         }
         let ramp = if f.len() > 5 { n(5)? } else { 0 };
         let percent = if f.len() > 6 { n(6)? } else { 10 };
@@ -620,6 +670,7 @@ fn parse_walks(text: &str) -> Result<Vec<WalkSpec>, String> {
         }
         out.push(WalkSpec {
             name: f[0].to_string(),
+            seq: None,
             cold: n(1)?,
             burn: n(2)?,
             thin: n(3)?,
@@ -900,6 +951,100 @@ fn grid_position(p: &Position, model: &Model, belief: &Arc<BeliefModel>, cfg: &C
     // One source a walk.
     for (w, spec) in cfg.walks.iter().enumerate() {
         let mut rng = ChaCha8Rng::seed_from_u64(keyed(cfg.seed, id, w as u64, 12));
+        if let Some(seq) = &spec.seq {
+            let t = Instant::now();
+            let Some(run) = seq_sample(&rec, model, seq, &mut rng) else {
+                out.insert(spec.name.clone(), json!({ "failed": true }));
+                continue;
+            };
+            let walls: Vec<State> = run
+                .walls
+                .iter()
+                .map(|wall| rec.state_in(wall).expect("a kept layout is consistent"))
+                .collect();
+            let distinct: HashSet<Vec<u8>> = run
+                .walls
+                .iter()
+                .map(|wall| drawn_part(&rec, wall))
+                .collect();
+            let walk_s = t.elapsed().as_secs_f64();
+            let mut b = serde_json::Map::new();
+            b.insert("seq".into(), json!(true));
+            b.insert("particles".into(), json!(seq.particles));
+            b.insert("cold".into(), json!(seq.cold));
+            b.insert("moves".into(), json!(seq.moves));
+            b.insert("thin".into(), json!(seq.thin));
+            b.insert("keep".into(), json!(seq.keep));
+            b.insert("focus".into(), json!(seq.focus));
+            b.insert("layouts".into(), json!(seq.particles));
+            b.insert("logw".into(), json!(run.logw));
+            b.insert(
+                "dist".into(),
+                json!(run
+                    .walls
+                    .iter()
+                    .map(|wall| round3(distance(&rec, wall)))
+                    .collect::<Vec<_>>()),
+            );
+            b.insert(
+                "hand_dist".into(),
+                json!(hand_distances(&rec.state, &walls, obs)),
+            );
+            if cfg.hands {
+                b.insert("hands".into(), hands_json(&walls, obs));
+            }
+            // The run's weight among independent runs of the position, as a
+            // cooled walk's `ais`.
+            b.insert("ais".into(), json!(run.log_z));
+            b.insert(
+                "ramp_logw".into(),
+                json!(run
+                    .path
+                    .iter()
+                    .map(|&x| round3(x.max(-1e9)))
+                    .collect::<Vec<_>>()),
+            );
+            // For the diagnosis only (the sampler never sees it): the real
+            // layout's log weight at the same 41 points of the record.
+            let mut t_real = RecordTarget::new(&rec, model);
+            let items = rec.items.len();
+            let real_path: Vec<f64> = (0..=40)
+                .map(|j| {
+                    t_real.upto = j * items / 40;
+                    round3(t_real.accept(&rec.wall, f64::NEG_INFINITY).unwrap_or(-1e9))
+                })
+                .collect();
+            b.insert("real_path".into(), json!(real_path));
+            b.insert("ess".into(), json!(run.ess));
+            b.insert("min_ess".into(), json!(run.min_ess));
+            b.insert("stages".into(), json!(run.stages));
+            b.insert("resamples".into(), json!(run.resamples));
+            b.insert("lineages".into(), json!(run.lineages));
+            b.insert("start_tries".into(), json!(run.start_tries));
+            b.insert("distinct".into(), json!(distinct.len()));
+            b.insert(
+                "stats".into(),
+                json!({
+                    "steps": run.stats.steps, "noops": run.stats.noops, "bonus": run.stats.bonus,
+                    "weighed": run.stats.weighed, "accepted": run.stats.accepted, "evals": run.evals,
+                }),
+            );
+            b.insert("walk_s".into(), json!(walk_s));
+            value_source(
+                &mut b,
+                &walls,
+                &moves,
+                obs,
+                model,
+                &leaf,
+                cfg,
+                id,
+                1 + w as u64,
+                seed_k,
+            );
+            out.insert(spec.name.clone(), Value::Object(b));
+            continue;
+        }
         let mut walk = record_walk(&rec, model);
         let t = Instant::now();
         if spec.cold > 0 {

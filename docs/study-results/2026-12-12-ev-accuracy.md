@@ -184,6 +184,114 @@ first: run the steady search on the benchmark's own layouts (the right deals ins
 model's guesses), and once with the network instead of fast bots in the play-outs. That splits the
 13 points into "wrong deals" and "wrong play-outs". About 2-4 thread-hours on the cpu lane, no GPU.
 
+## 6. The benchmark's own validation by stage, and a caution from the 48th discard (2026-12-13)
+
+Plan 2026-11-16 Task 52. Added after the review EV study
+(`2026-12-13-review-ev.md`, section 2) found that the benchmark follows the real hands late in
+the hand.
+
+**The stored validation.** Task 50 ran `evcheck validate` twice and stored the figures without a
+write-up: `runs/evcheck/val-sampler.json` (64 positions, log weights only) and `val-ev.json` (40
+positions, with EVs). Each ran the plain walk (it starts at the real layout) beside a cold walk:
+6,000 free steps with the weights off, then 20,000 steps with them on, then the kept layouts. A
+walk that covers the range forgets its start, so the cold walk should end level with the plain
+one. By stage (`experiments/evgap-late/validation.py`):
+
+| run | discards | positions | log weight of the real layout | of the plain walk's layouts | of the cold walk's | rank of the real layout among the plain walk's layouts | among the cold walk's | cold EVs off the plain ones, beyond noise (points a move) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| val-sampler | 0-11 | 20 | -1.3 | -1.2 | -1.2 | 0.49 | 0.49 | |
+| | 12-23 | 11 | -3.5 | -3.6 | -8.3 | 0.52 | 0.66 | |
+| | 24-35 | 11 | -5.5 | -5.3 | -10.9 | 0.41 | 0.86 | |
+| | 36-47 | 11 | -6.1 | -7.2 | -26.5 | 0.57 | 1.00 | |
+| | 48+ | 11 | -10.2 | -10.3 | -32.2 | 0.46 | 0.91 | |
+| val-ev | 0-11 | 1 | -4.1 | -1.0 | -2.3 | 0.05 | 0.20 | 8.2 |
+| | 12-23 | 12 | -2.6 | -3.6 | -4.8 | 0.63 | 0.80 | 5.8 |
+| | 24-35 | 8 | -5.1 | -5.9 | -14.0 | 0.62 | 0.97 | 12.5 |
+| | 36-47 | 10 | -7.4 | -7.7 | -23.2 | 0.61 | 0.82 | 26.0 |
+| | 48+ | 9 | -7.9 | -9.1 | -35.1 | 0.67 | 1.00 | 12.2 |
+
+(Rank: the share of a walk's layouts lighter than the real one; a fair sampler gives 0.5 on
+average. Sourced: the stored files, recomputed by the script.)
+
+- **The cold walk is level with the plain one in the first twelve discards only.** From the
+  12th discard it ends lighter, by 20 or more units of log weight from the 36th, and the real
+  layout outweighs nearly all its layouts.
+- **The plain walk passes its checks because it starts at the real layout.** The real layout is
+  itself a fair draw of the layouts the play allows, so a walk started there is at the right
+  likelihood from its first step, whether it covers the range or not. Its level, the real
+  layout's rank among its layouts and the agreement of its two halves pass either way.
+
+**The caution, from the 48th discard** (the review EV study's late checks, scripts in
+`experiments/evgap-late`; my inference from those runs where it says "so"):
+
+1. The plain walk does not cover the late range. A walk moved 20 free steps from the real layout
+   is still 6.7 under it after 9,400 steps; the plain walk's distance from the real hands still
+   rises when it stops (0.30 to 0.35 over its kept layouts).
+2. From the 48th discard the benchmark follows the real hands. A 4-discard reading made with the
+   real hands known (R) states 0.75 of the benchmark's EV differences, the app's reading 0.17.
+   The benchmark's EV carries 0.78 of what the real hands add to the app's reading, against 0.08
+   before the 48th discard (0.13 at 36 to 47).
+3. Walks from free draws, cooled over 10,000 steps, end within 2 of the real layout's log weight
+   in 11 % of the cases. No walk tested reads closer to R than the app's sampler.
+4. So, from the 48th discard: the benchmark's EV is the fair EV plus noise that only the real
+   hands explain. The late shares in section 3 ("late 0.30") are floors by one common factor;
+   differences between estimators stand; the benchmark's own late error bars are too small.
+   Before the 48th discard none of this shows.
+
+The proof is a sampler that starts without the real layout and still ends level with it. Task 52
+built and tried one; its result follows.
+
+**A sampler that never sees the real layout (Task 52): none passed yet.** `crates/evcheck/src/seq.rs`
+(used by `evgrid` as `name:seq:...` and by `evcheck run sampler=seq`). It starts 32 layouts built
+from what the observer saw only, each moved 2,000 free steps. It then switches the record's weight
+on one turn at a time, from the first discard: each turn's weight rises in small steps of power,
+the layouts are redrawn by weight when the weights grow uneven, and each layout walks a number of
+Metropolis steps after every step of power (a sequential Monte Carlo sampler). Before any turn a
+free start is a fair draw, so the sampler starts level and has to stay level. Tests check that it
+never reads the hidden tiles (a different real wall with the same public story gives the same
+layouts), that every layout agrees with the record, and that `evcheck run` gives the same output as
+before by default (byte-compared, timings aside, against the binary of the previous commit).
+
+The gate (Task 52 step 2): share of layouts heavier than the real layout 0.4 to 0.6; the real
+layout outweighs all of them in under 10 % of positions; a run's layouts as far from each other
+as from the real hands. Tried on 12 of the 170 late positions (every 15th, runs
+`runs/evgap/t52-*`, `experiments/evgap-late/seqtable.py`; the first row ran on every 29th, 6
+positions):
+
+| sampler (32 layouts unless said) | positions | log weight less the real layout's, median | share of layouts heavier | real layout outweighs all | hand distance to the real hands | between its own layouts | 4-discard reading: squared distance to R less the app's [90 %] | network calls a position | seconds a position (one thread) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 10 steps a turn | 6 | -8.2 | 0.21 | 67 % | 0.48 | | +0.5 [-1.8, +2.0] | 44,000 | 150 |
+| 10 steps a turn, 128 layouts | 12 | -12.7 | 0.06 | 58 % | 0.53 | 0.30 | +31.6 [-4.8, +90.5] | 159,000 | 340 |
+| 40 steps a turn | 12 | -4.2 | 0.21 | 58 % | 0.47 | 0.30 | +5.5 [-3.1, +15.1] | 168,000 | 370 |
+| 40 steps, half on the seat that acted | 12 | -7.2 | 0.17 | 67 % | 0.45 | 0.27 | -143 [-384, -0.0] | 175,000 | 330 |
+| 160 steps a turn | 12 | -2.1 | 0.32 | 25 % | 0.46 | 0.35 | -406 [-1117, -0.4] | 635,000 | 910 |
+| for comparison: the slowest cooled walk (review EV study) | 55 | -6.9 | 0.15 | 76 % | 0.50 | | +4.9 [-5.4, +15.9] | 41,600 | |
+| the benchmark's walk, from the real layout | 170 | -0.1 | 0.47 | 8 % | 0.34 | | | 14,200 | |
+
+(Sourced: the runs, scored by the scripts named. The reading column uses the app's sampler and R
+of the `late-hands` run; 12 positions make its ranges wide and a single position can carry it.)
+
+- **No sampler passes.** The best, 160 steps a turn, ends 2.1 under the real layout, with a third
+  of its layouts heavier (the gate wants about half) and the real layout heavier than all of them
+  in a quarter of the positions.
+- **More steps help; more layouts do not.** Four times the steps took the median from -4.2 to
+  -2.1 and the share from 0.21 to 0.32. Four times the layouts did worse (-12.7): the cost went
+  into layouts that each walked too little. Steps on the acting seat's tiles only did no better.
+- **One run holds one region of the range.** Every run's kept layouts descend from one or two of
+  its 32 starts, and they lie closer to each other (0.27 to 0.35) than to the real hands (0.45
+  to 0.53). So the third gate fails too. The positions' weights are steep: the real layout makes
+  nearly every opponent move almost certain under the network, and from about the 12th discard
+  the layouts fall behind it and stay behind (my inference from the diagnosis path `real_path`).
+- **Its late reading may still be closer to the real hands than the app's.** At 160 steps the
+  squared distance to R is 406 points squared a move less than the app's, its 90 % range just
+  under zero, on 12 positions. That is a hint, not a result.
+- **What it costs.** 160 steps a turn: about 15 minutes a position on one thread of this PC; all
+  170 late positions about 3 hours on 16 threads. A run at 640 steps a turn (queue job 1706) tests
+  whether the trend reaches the gate (follow-up task 52c in the plan).
+
+So the caution above stands unproven but unrefuted: the benchmark's late EVs were not made again,
+and the study's late figures are not re-scored.
+
 ## How to reproduce
 
 From the checkout (`experiments/ev_range_check_job.ps1` header for the queue commands):
@@ -201,3 +309,15 @@ python experiments\ev_range_check.py accuracy --run runs\evcheck\main --big runs
 
 Outputs (not in git): `runs/evcheck/accuracy.txt` and `.json`, `main-report.txt`,
 `main-summary.json`, `big-subset.txt` and `.json`.
+
+Section 6 (Task 52), from the checkout with the `mahjong` env's python:
+
+```powershell
+# The stored validation by stage:
+python experiments\evgap-late\validation.py runs\evcheck\val-sampler,runs\evcheck\val-ev
+# The sampler runs (queue jobs 1701, 1704, 1705; 1706 at 640 steps): experiments\evgrid_job.ps1 with
+# -Positions runs\evgap\late-positions.jsonl and -Extra 'from=0 to=173 step=15 depths=4 layouts=8
+# net_layouts=0 hands=1 walks=real:0:0:0:2,<name>:seq:<layouts>:2000:<steps a turn>:50[:80:<focus>]'
+# (binaries runs\evgap\evgrid-seq.exe and evgrid-seq2.exe), then the table:
+python experiments\evgap-late\seqtable.py runs\evgap\t52-m160,runs\evgap\t52-size,runs\evgap\t52-focus,runs\evgap\t52-proto2 runs\evgap\late-hands
+```
