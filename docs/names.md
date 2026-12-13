@@ -33,3 +33,6 @@ _Avoid_: value head, policy ranking, Spearman
 
 **The grade lines**: the point losses at which a move's grade word changes.
 _Avoid_: (e) lines, thresholds
+
+**The review sum**: the review's second way to price moves (Task 51): the network's liking, a short look-ahead and play-outs to the end, added with fitted weights.
+_Avoid_: `review`, `review-no-value`, evgrid sum
