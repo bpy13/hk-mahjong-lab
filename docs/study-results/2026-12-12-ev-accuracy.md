@@ -265,6 +265,7 @@ positions):
 | 40 steps a turn | 12 | -4.2 | 0.21 | 58 % | 0.47 | 0.30 | +5.5 [-3.1, +15.1] | 168,000 | 370 |
 | 40 steps, half on the seat that acted | 12 | -7.2 | 0.17 | 67 % | 0.45 | 0.27 | -143 [-384, -0.0] | 175,000 | 330 |
 | 160 steps a turn | 12 | -2.1 | 0.32 | 25 % | 0.46 | 0.35 | -406 [-1117, -0.4] | 635,000 | 910 |
+| 640 steps a turn (Task 52c) | 12 | -1.0 | 0.37 | 8 % | 0.43 | 0.39 | -904 [-2498, +4.3] | 2,368,000 | 3,640 |
 | for comparison: the slowest cooled walk (review EV study) | 55 | -6.9 | 0.15 | 76 % | 0.50 | | +4.9 [-5.4, +15.9] | 41,600 | |
 | the benchmark's walk, from the real layout | 170 | -0.1 | 0.47 | 8 % | 0.34 | | | 14,200 | |
 
@@ -288,6 +289,24 @@ of the `late-hands` run; 12 positions make its ranges wide and a single position
 - **What it costs.** 160 steps a turn: about 15 minutes a position on one thread of this PC; all
   170 late positions about 3 hours on 16 threads. A run at 640 steps a turn (queue job 1706) tests
   whether the trend reaches the gate (follow-up task 52c in the plan).
+
+**640 steps a turn (Task 52c, 2026-12-14): closer, still short of the gate.** Queue job 1720 (job
+1706 run again after a stop), same 12 positions, `runs/evgap/t52-m640`.
+
+- **One of three gates passes.** The real layout now outweighs all the sampler's layouts in 8 %
+  of positions (gate under 10 %). The share of layouts heavier is 0.37 (gate 0.4 to 0.6). A run's
+  layouts are still closer to each other (0.39) than to the real hands (0.43). Its kept layouts
+  still descend from one or two of its 32 starts (1.4 on average).
+- **The trend slows.** Each fourfold rise in steps moved the share 0.21, 0.32, 0.37 and the
+  median -4.2, -2.1, -1.0; each costs four times the time. A guess from that trend (my inference,
+  not run): 2,560 steps a turn might reach a share of 0.4, at about 4 hours a position on one
+  thread.
+- **The late-reading hint weakens.** Its squared distance to R is 904 points squared a move less
+  than the app's, but the 90 % range now crosses zero (+4.3). Still a hint, not a result.
+- **So the full gate and step 3 did not run.** The plan runs them only when this run meets the
+  level gates. Had it passed, the full gate (170 positions, four runs each) would have cost about
+  680 thread-hours at 640 steps (1 hour a position-run, measured above); at 2,560 steps, about
+  2,700 (estimated).
 
 So the caution above stands unproven but unrefuted: the benchmark's late EVs were not made again,
 and the study's late figures are not re-scored.
@@ -380,11 +399,11 @@ Section 6 (Task 52), from the checkout with the `mahjong` env's python:
 ```powershell
 # The stored validation by stage:
 python experiments\evgap-late\validation.py runs\evcheck\val-sampler,runs\evcheck\val-ev
-# The sampler runs (queue jobs 1701, 1704, 1705; 1706 at 640 steps): experiments\evgrid_job.ps1 with
+# The sampler runs (queue jobs 1701, 1704, 1705; 1720 at 640 steps): experiments\evgrid_job.ps1 with
 # -Positions runs\evgap\late-positions.jsonl and -Extra 'from=0 to=173 step=15 depths=4 layouts=8
 # net_layouts=0 hands=1 walks=real:0:0:0:2,<name>:seq:<layouts>:2000:<steps a turn>:50[:80:<focus>]'
 # (binaries runs\evgap\evgrid-seq.exe and evgrid-seq2.exe), then the table:
-python experiments\evgap-late\seqtable.py runs\evgap\t52-m160,runs\evgap\t52-size,runs\evgap\t52-focus,runs\evgap\t52-proto2 runs\evgap\late-hands
+python experiments\evgap-late\seqtable.py runs\evgap\t52-m640,runs\evgap\t52-m160,runs\evgap\t52-size,runs\evgap\t52-focus,runs\evgap\t52-proto2 runs\evgap\late-hands
 ```
 
 Section 7 (Task 52b):
