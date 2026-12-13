@@ -27,6 +27,8 @@ use crate::model::Model;
 use mahjong_games::Game;
 use mahjong_hk::{Action, Event, RuleSet, State};
 use mahjong_tiles::Tile;
+use rand::seq::SliceRandom;
+use rand::Rng;
 use std::collections::HashMap;
 
 /// Tiles in the wall with flowers.
@@ -308,6 +310,23 @@ impl Record {
         cache: &Cache,
         pending: &mut Vec<Pending>,
     ) -> Option<(State, f64)> {
+        self.replay_upto(wall, cache, pending, usize::MAX, 1.0)
+    }
+
+    /// [`Record::replay`] with the factors of the first `upto` items only (the
+    /// turn of item `i` and the window after it belong to item `i`). Whether
+    /// the wall is consistent is judged on the whole record all the same: the
+    /// weight of a layout given the first `upto` turns ([`crate::seq`]). The
+    /// cached factors of item `upto - 1` count `last_power` times (1: plainly);
+    /// the pending ones are pushed as they are.
+    pub fn replay_upto(
+        &self,
+        wall: &[Tile],
+        cache: &Cache,
+        pending: &mut Vec<Pending>,
+        upto: usize,
+        last_power: f64,
+    ) -> Option<(State, f64)> {
         if wall.len() != WALL || (0..WALL).any(|i| self.pinned[i] && wall[i] != self.wall[i]) {
             return None;
         }
@@ -320,8 +339,13 @@ impl Record {
         let mut known = 0.0f64;
         let mut legal: Vec<Action> = Vec::new();
         let mut factor = |s: &State, slot: u32, seat: usize, ask: Ask, known: &mut f64| {
+            let item = (slot / 8) as usize;
+            if item >= upto {
+                return;
+            }
             let key = key_of(slot, s, seat);
             match cache.get(&key) {
+                Some(lp) if item + 1 == upto && last_power != 1.0 => *known += lp * last_power,
                 Some(lp) => *known += lp,
                 None => pending.push(Pending {
                     key,
@@ -466,5 +490,153 @@ impl Record {
     pub fn state_in(&self, wall: &[Tile]) -> Option<State> {
         let mut pending = Vec::new();
         self.replay(wall, &Cache::new(), &mut pending).map(|x| x.0)
+    }
+
+    /// A consistent layout built from what the observer saw only: the tiles it
+    /// knows stay where they are, and the other tiles are placed so that every
+    /// tile another seat publicly gave up from its hand (a discard 入章, the
+    /// tiles of a meld it made from its hand) sits at a position that seat had
+    /// drawn before, the rest at random. `tries` attempts; `None` if none was
+    /// consistent. The real hidden tiles are never read: the tiles placed are
+    /// the full set less the known ones, which is the same in every layout.
+    pub fn free_layout<R: Rng + ?Sized>(&self, rng: &mut R, tries: usize) -> Option<Vec<Tile>> {
+        // Per wall position, the event index of the draw that took it (deal: 0).
+        let mut drawn_at = vec![usize::MAX; WALL];
+        for (pos, d) in drawn_at.iter_mut().enumerate().take(DEAL_START[4]) {
+            *d = 0;
+            debug_assert!(self.owner[pos].is_some());
+        }
+        // What each other seat gave up from its hand, as (event index, tile,
+        // the position it had just drawn and thrown past, if any).
+        let mut uses: Vec<(usize, u8, Tile, Option<usize>)> = Vec::new();
+        let (mut front, mut back) = (DEAL_START[4], WALL);
+        let mut last_draw: [Option<usize>; 4] = [None; 4];
+        let mut fresh = [false; 4];
+        let mut last_discard: Option<Tile> = None;
+        for (e_ix, e) in self.events.iter().enumerate() {
+            let t = e_ix + 1;
+            match *e {
+                Event::Draw { seat, replacement } => {
+                    let pos = if replacement {
+                        back -= 1;
+                        back
+                    } else {
+                        front += 1;
+                        front - 1
+                    };
+                    drawn_at[pos] = t;
+                    last_draw[seat as usize] = Some(pos);
+                    fresh[seat as usize] = true;
+                }
+                Event::Discard {
+                    seat,
+                    tile,
+                    from_hand,
+                } => {
+                    if from_hand {
+                        let past = if fresh[seat as usize] {
+                            last_draw[seat as usize]
+                        } else {
+                            None
+                        };
+                        uses.push((t, seat, tile, past));
+                    }
+                    fresh[seat as usize] = false;
+                    last_discard = Some(tile);
+                }
+                Event::Claim { seat, meld, .. } => {
+                    let mut tiles = meld.tiles();
+                    let claimed = last_discard.unwrap_or(meld.tile);
+                    if let Some(k) = tiles.iter().position(|&x| x == claimed) {
+                        tiles.remove(k);
+                    }
+                    for x in tiles {
+                        uses.push((t, seat, x, None));
+                    }
+                    fresh[seat as usize] = false;
+                }
+                Event::ConcealedKong { seat, tile } => {
+                    for _ in 0..4 {
+                        uses.push((t, seat, tile, None));
+                    }
+                    fresh[seat as usize] = false;
+                }
+                Event::AddedKong { seat, tile } => {
+                    uses.push((t, seat, tile, None));
+                    fresh[seat as usize] = false;
+                }
+                _ => {}
+            }
+        }
+        let free: Vec<usize> = (0..WALL).filter(|&i| !self.pinned[i]).collect();
+        let obs = self.observer as u8;
+        'attempt: for _ in 0..tries {
+            let mut wall = self.wall.clone();
+            let mut pool: Vec<Tile> = free.iter().map(|&i| self.wall[i]).collect();
+            pool.sort_by_key(|t| t.index());
+            let mut filled = [false; WALL];
+            let mut not_kind: [Option<Tile>; WALL] = [None; WALL];
+            for &(t, seat, tile, past) in &uses {
+                if seat == obs {
+                    continue;
+                }
+                if let Some(q) = past.filter(|&q| !self.pinned[q]) {
+                    // The engine throws the drawn tile when it is the kind named.
+                    if filled[q] && wall[q] == tile {
+                        continue 'attempt;
+                    }
+                    not_kind[q] = Some(tile);
+                }
+                let open: Vec<usize> = free
+                    .iter()
+                    .copied()
+                    .filter(|&q| {
+                        self.owner[q] == Some(seat)
+                            && drawn_at[q] < t
+                            && !filled[q]
+                            && not_kind[q] != Some(tile)
+                    })
+                    .collect();
+                let Some(k) = pool.iter().position(|&x| x == tile) else {
+                    continue 'attempt;
+                };
+                let Some(&q) = open.choose(rng) else {
+                    continue 'attempt;
+                };
+                pool.remove(k);
+                wall[q] = tile;
+                filled[q] = true;
+            }
+            // The rest at random; no bonus tile goes to a drawn position.
+            pool.shuffle(rng);
+            let (bonus, plain): (Vec<Tile>, Vec<Tile>) =
+                pool.into_iter().partition(|t| t.is_bonus());
+            let mut plain = plain;
+            let drawn: Vec<usize> = free
+                .iter()
+                .copied()
+                .filter(|&q| !filled[q] && self.owner[q].is_some())
+                .collect();
+            for &q in &drawn {
+                let Some(k) = plain.iter().position(|&x| Some(x) != not_kind[q]) else {
+                    continue 'attempt;
+                };
+                wall[q] = plain.swap_remove(k);
+            }
+            let mut rest: Vec<Tile> = plain.into_iter().chain(bonus).collect();
+            rest.shuffle(rng);
+            for &q in free.iter().filter(|&&q| self.owner[q].is_none()) {
+                wall[q] = rest.pop().expect("as many tiles as positions");
+            }
+            debug_assert!(rest.is_empty());
+            let mut pending = Vec::new();
+            if self
+                .replay_upto(&wall, &Cache::new(), &mut pending, 0, 1.0)
+                .is_some()
+            {
+                return Some(wall);
+            }
+        }
+        None
     }
 }

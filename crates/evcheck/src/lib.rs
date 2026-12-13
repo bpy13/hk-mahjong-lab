@@ -11,6 +11,8 @@
 //! * [`model`]: the model of the players.
 //! * [`record`]: what the observer saw, and the weight of a layout against it.
 //! * [`walk`]: the Metropolis walk that samples layouts by weight.
+//! * [`seq`]: a sampler that switches the weight on one turn at a time from
+//!   starts built without the real layout.
 //! * [`positions`]: self-play hands of the model and the decisions drawn from them.
 //! * [`playout`]: a move played out in a layout.
 //!
@@ -21,6 +23,7 @@ pub mod model;
 pub mod playout;
 pub mod positions;
 pub mod record;
+pub mod seq;
 pub mod walk;
 
 pub use model::Model;
