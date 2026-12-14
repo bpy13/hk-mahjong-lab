@@ -32,8 +32,9 @@ further. Dou Dizhu has its own second look of the same day in its repo.
    reading): club 0.30. Without a value read (the liking and 1,024 play-outs): club 0.48.
 7. **For the owner's open question, which reference names the best move:** with the hint
    naming the best move and the sum sizing the loss, the club human's loss share is 0.14 to
-   0.21. With the network's first choice as the best move it is 0.40 to 0.46. The decision is
-   the owner's; section 6 lists the evidence.
+   0.21. With the network's first choice as the best move it is 0.40 to 0.46. The expert
+   bot's own rule leaves the first choice in 2 % of decisions and scores as the first choice
+   does (0.45). The decision is the owner's; section 6 lists the evidence.
 8. **What still limits the review** is the noise of the readings against the small gaps among
    good moves. More layouts help slowly. A club-level share well above 0.5 needs more exact
    readings: follow-up research, not started.
@@ -329,6 +330,8 @@ This is the owner's open question (`docs/inbox.md`). The measurements, all 1,074
 | the hint (`steady`) | sum fitted anew, `end/512`, capped | 0.60 | 0.61 | 0.21 [0.06, 0.39] |
 | the network's first choice | today's sum, capped | 0.56 | 0.50 | 0.40 [0.16, 0.52] |
 | the network's first choice | sum fitted anew, `end/512`, capped | 0.62 | 0.60 | 0.46 [0.17, 0.61] |
+| the expert bot's own rule (rebuilt, see below) | sum fitted anew, `end/512`, capped | 0.62 | 0.60 | 0.45 [0.16, 0.61] |
+| the better of the expert bot's two moves by the mean | sum fitted anew, `end/512`, capped | 0.61 | 0.64 | 0.26 [0.08, 0.43] |
 
 "The hint names" means: the best move is the candidate the hint values highest, and the
 human's loss is the sum's difference to it, never below zero. Paired against the first choice
@@ -341,14 +344,28 @@ as the best move (same sum, `end/512`): beginner -0.02 [-0.04, +0.00], second ch
 - The points the named best move gives up do not separate the three: 0.32 for the hint, 0.25
   for the sum and 0.25 for the first choice, with the hint 0.08 above the first choice
   [-0.11, +0.26].
-- The expert bot's own pick was not tested as the namer. Task 54 measured it on the 856
-  positions: it gives up 0.33 points a decision [0.13, 0.53] against the first choice's 0.25
-  [0.05, 0.44]. That is no measurable difference either.
+- **The expert bot's own move as the best move.** The expert bot scores the network's two
+  first choices by play-outs to the end on 64 layouts. It leaves the first choice only when
+  the second leads by more than two standard errors (`"z": 2.0` of the `expert` search in
+  `crates/app-api/engine-settings.json`). The stored records hold no standard errors, so the
+  rule was rebuilt here on the first 64 layouts of each position: the same sampler, not the
+  engine's own draw. It leaves the first choice in 2.0 % of decisions (62 of 3,048). The
+  move it then plays is worth +0.59 points against the first choice by the exact target
+  [-2.22, +3.45] and +0.13 by the benchmark [-0.97, +1.19]. As the namer it is level with
+  the first choice: club -0.004 [-0.023, +0.008], paired.
+- **Task 54 read the expert bot as the better of its two moves by the mean**, without the
+  two-standard-error rule. That pick leaves the first choice in 46 % of decisions, and the
+  move is worth 0.49 points less [-1.11, +0.12] (exact target, 3,048 positions). As the namer
+  it costs the club human 0.19 of loss share [-0.28, -0.05]. So Task 54's 0.33 points a
+  decision [0.13, 0.53], against the first choice's 0.25 [0.05, 0.44], is that pick's figure.
+  The live bot plays the first choice in 98 % of decisions, so its own figure should lie
+  next to the first choice's. Task 56 in the plan scores the live rule in the engine.
 - In real matches the search bots do beat the plain network: by 0.82 points a hand for the
   expert bot and 1.34 for the stronger search (`docs/inbox.md`, Task 39). That is 0.04 to
   0.06 points a decision, far below what 1,074 or 3,048 positions can show (about 0.2 to 0.3
   either way). So the truly best move is sometimes another one. None of the readings here
-  finds it reliably; the bots find a little of it by waiting for a two-standard-error lead.
+  finds it reliably; the bots find a little of it by waiting for a two-standard-error lead
+  (here +0.01 points a decision [-0.05, +0.07] by the exact target: too little to show).
 - Both truths value a move by the plain network's own play afterwards, at temperature 1.
 
 ## 7. Time on a phone
@@ -396,6 +413,8 @@ read the engine's `review` yet, and nothing in hk-games changes here.
   review. The exact target has no such limit but gives no share.
 - **Both truths use the plain network's play after the move.** A move that is better only
   under the search bots' play is not seen.
+- **The expert bot's rule was rebuilt from the stored layouts** (section 6), not run in the
+  engine. Its 2 % rests on the same sampler and the engine's own formula.
 - **The expert-like human's share is unsteady**, and so are the points lost by the named best
   move (section 3). Neither is used to rank the reviews.
 - **Mistakes missed and good moves blamed** (13 December note) were not computed here.
@@ -413,8 +432,9 @@ read the engine's `review` yet, and nothing in hk-games changes here.
 - The scorers are in the Dou Dizhu repo, `scripts/analysis/ev-gap/`: `mj_exact.py` (loading,
   the benchmark's halves, the measures' base), `mj_exact_first.py` (sections 3 to 6: the fits
   and every table), `mj_exact_naming.py` (section 3: standard errors, leads and the pooled
-  naming table), `mj_exact_fit.py` and `mj_exact_truths.py` (earlier steps: fits by fold, the
-  two truths side by side).
+  naming table), `mj_exact_expert.py` (section 6: the expert bot's rule as the namer),
+  `mj_exact_fit.py` and `mj_exact_truths.py` (earlier steps: fits by fold, the two truths
+  side by side).
 - Results (not in git): `runs/evgap/x4-new`, `x4-fresh`, `x4-bench`; positions of the new set
   in `runs/evgap/x4-positions.jsonl`; the frozen build `runs/evgap/evgrid-x4.exe`.
 
@@ -424,4 +444,4 @@ numpy; `R` is this repo's `runs` folder):
     python mj_exact_first.py R/evgap/x4-new R/evgap/x4-fresh,R/evgap/x4-bench --bench "x4-fresh=R/evcheck/fresh,x4-bench=R/evcheck/main;R/evcheck/big"
     python mj_exact_naming.py R/evgap/x4-new R/evgap/x4-fresh,R/evgap/x4-bench --bench "x4-fresh=R/evcheck/fresh,x4-bench=R/evcheck/main;R/evcheck/big"
 
-Each takes under a minute.
+Each takes under a minute. `mj_exact_expert.py` takes the same arguments.
