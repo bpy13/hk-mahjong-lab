@@ -7,6 +7,7 @@
 //! ```text
 //! evgrid net=<value net .mjnn> belief=<belief .mjnn> positions=<positions.jsonl> out=<dir>
 //!        [depths=4,8,12] [layouts=256] [net_layouts=64] [net_full=0] [top=0]
+//!        [read_layouts=all] [net_belief=1]
 //!        [walks=post:0:3000:100:64] [seed=1] [from=0] [to=N] [step=1] [offset=0]
 //!        [only=all|window|other] [hands=0] [threads=T]
 //! ```
@@ -66,7 +67,16 @@
 //!   for all the moves of layout `l`, source 0 = belief, 1 + w = walk `w`).
 //!   Valued in the first `net_layouts` layouts of a source only, and stopped at
 //!   the deepest reading unless `net_full=1` (then `net.full` is the benchmark's
-//!   own play-out).
+//!   own play-out). `net_belief=0` leaves the network's play-outs out of the
+//!   belief source (a walk still gets them).
+//!
+//! Every record also holds `model_logp`: the network's log-probability of each
+//! move valued, among every legal move (as the benchmark writes it).
+//!
+//! `read_layouts=N` (64 or more) reads the depths in the first `N` layouts of a
+//! source only: the later layouts are played to the end and read no value head,
+//! so `fast.d<D>` has `N` rows and `fast.full` all of them (a review that reads
+//! 4 discards ahead on 64 layouts and plays 1,024 to the end costs no more).
 //!
 //! A decision inside a claim window is valued from where the observer is to act,
 //! as in `evsplit` (its module docs): seats asked first declare as in
@@ -698,6 +708,10 @@ struct Cfg {
     layouts: usize,
     net_layouts: usize,
     net_full: bool,
+    /// The depths are read in the first `read_layouts` layouts of a source only.
+    read_layouts: usize,
+    /// The network's play-outs in the belief source too.
+    net_belief: bool,
     top: usize,
     /// Write every layout's hands.
     hands: bool,
@@ -723,10 +737,19 @@ fn column(all: &[Vec<(Vec<f64>, Option<f64>)>], k: Option<usize>) -> Value {
         .collect::<Vec<_>>())
 }
 
-fn readings_json(all: &[Vec<(Vec<f64>, Option<f64>)>], depths: &[usize], full: bool) -> Value {
+/// The readings of a source: one column a depth over the first `read_n` layouts
+/// (the others read no depth, `read_layouts`), and with `full` the hand's end
+/// over all of them.
+fn readings_json(
+    all: &[Vec<(Vec<f64>, Option<f64>)>],
+    depths: &[usize],
+    full: bool,
+    read_n: usize,
+) -> Value {
     let mut obj = serde_json::Map::new();
+    let read = &all[..all.len().min(read_n)];
     for (k, d) in depths.iter().enumerate() {
-        obj.insert(format!("d{d}"), column(all, Some(k)));
+        obj.insert(format!("d{d}"), column(read, Some(k)));
     }
     if full {
         obj.insert("full".into(), column(all, None));
@@ -768,14 +791,21 @@ fn value_source(
                 .iter()
                 .map(|&a| {
                     let mut rng = rollout_rng(search_seed(seed_k), l, a);
+                    // Past `read_layouts` a play-out reads no depth: the value head
+                    // draws no random number, so its end is the same.
+                    let depths: &[usize] = if l < cfg.read_layouts {
+                        &cfg.depths
+                    } else {
+                        &[]
+                    };
                     let (m, end) =
-                        fast_marks(&start, a, obs, leaf, &cfg.depths, &mut rng, &mut fast_cost);
+                        fast_marks(&start, a, obs, leaf, depths, &mut rng, &mut fast_cost);
                     (m, Some(end))
                 })
                 .collect::<Vec<_>>(),
         );
         fast_s += t.elapsed().as_secs_f64();
-        if l < cfg.net_layouts {
+        if l < cfg.net_layouts && (source != 0 || cfg.net_belief) {
             let t = Instant::now();
             net.push(
                 moves
@@ -799,8 +829,14 @@ fn value_source(
             net_s += t.elapsed().as_secs_f64();
         }
     }
-    obj.insert("fast".into(), readings_json(&fast, &cfg.depths, true));
-    obj.insert("net".into(), readings_json(&net, &cfg.depths, cfg.net_full));
+    obj.insert(
+        "fast".into(),
+        readings_json(&fast, &cfg.depths, true, cfg.read_layouts),
+    );
+    obj.insert(
+        "net".into(),
+        readings_json(&net, &cfg.depths, cfg.net_full, usize::MAX),
+    );
     obj.insert(
         "cost".into(),
         json!({ "fast": fast_cost.json(), "net": net_cost.json() }),
@@ -1119,6 +1155,19 @@ fn grid_position(p: &Position, model: &Model, belief: &Arc<BeliefModel>, cfg: &C
         out.insert(spec.name.clone(), Value::Object(b));
     }
 
+    // The network's own log-probability of each move valued, among every legal move (the
+    // benchmark's `model_logp`: the review's "liking" term).
+    let logp_legal = model.log_probs(&rec.state, &legal);
+    let model_logp: Vec<f64> = moves
+        .iter()
+        .map(|m| {
+            logp_legal[legal
+                .iter()
+                .position(|a| a == m)
+                .expect("a move valued is legal")]
+        })
+        .collect();
+
     json!({
         "id": p.id, "hand": p.hand, "seat": p.seat, "discards": p.discards, "call": p.call,
         "tool": TOOL,
@@ -1126,8 +1175,10 @@ fn grid_position(p: &Position, model: &Model, belief: &Arc<BeliefModel>, cfg: &C
         "legal": codes(&legal),
         "win_legal": false,
         "moves": codes(&moves),
+        "model_logp": model_logp,
         "depths": cfg.depths,
         "layouts": cfg.layouts, "net_layouts": cfg.net_layouts, "net_full": cfg.net_full,
+        "read_layouts": cfg.read_layouts.min(cfg.layouts), "net_belief": cfg.net_belief,
         "seed": cfg.seed, "steady_seed": seed_k,
         "real_hands": other_hands(&rec.state, obs),
         "sources": out,
@@ -1156,11 +1207,19 @@ fn main() {
         layouts: args.num("layouts", 256usize).max(1),
         net_layouts: args.num("net_layouts", 64usize),
         net_full: args.num("net_full", 0u8) != 0,
+        read_layouts: args.num("read_layouts", usize::MAX),
+        net_belief: args.num("net_belief", 1u8) != 0,
         top: args.num("top", 0usize),
         hands: args.num("hands", 0u8) != 0,
         walks: parse_walks(walks).unwrap_or_else(|e| fail(&e)),
         seed: args.num("seed", 1),
     };
+    if cfg.read_layouts < CHECK {
+        fail(&format!(
+            "bad read_layouts={}: {CHECK} or more (the steady check reads the first {CHECK})",
+            cfg.read_layouts
+        ));
+    }
     // Fail early, not in a worker thread.
     if let Err(e) = LeafValue::new(Arc::clone(model.net()), cfg.depths[0]) {
         fail(&format!("the network has no value head: {e}"));
@@ -1440,6 +1499,24 @@ mod tests {
         assert!((got[0] - want0).abs() < 1e-12);
         let got = clipped_mean(&rows, &logw, false);
         assert!((got[0] - 8.0 / 3.0).abs() < 1e-12 && (got[1] - 2.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn the_depths_are_written_for_the_layouts_that_read_them() {
+        // Three layouts of one move; the third read no depth (`read_layouts=2`).
+        let all = vec![
+            vec![(vec![1.0, 2.0], Some(3.0))],
+            vec![(vec![4.0, 5.0], Some(6.0))],
+            vec![(Vec::new(), Some(9.0))],
+        ];
+        let v = readings_json(&all, &[4, 8], true, 2);
+        assert_eq!(v["d4"], json!([[1.0], [4.0]]));
+        assert_eq!(v["d8"], json!([[2.0], [5.0]]));
+        assert_eq!(v["full"], json!([[3.0], [6.0], [9.0]]));
+        // Every layout read: the columns have every row.
+        let v = readings_json(&all[..2], &[4, 8], false, usize::MAX);
+        assert_eq!(v["d8"], json!([[2.0], [5.0]]));
+        assert!(v.get("full").is_none());
     }
 
     #[test]
