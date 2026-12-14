@@ -194,6 +194,11 @@ pub struct ReviewSpec {
     /// The multipliers when a stop comes after the look-ahead and before the
     /// play-outs to the end finish (needed when `d4_layouts > 0`).
     pub if_stopped: Option<StoppedMultipliers>,
+    /// Cut each move's EV off at the network's first choice's, so no move shows
+    /// above it (Task 55; review-exact.md: a reading's lead over the first choice
+    /// fitted a multiplier of zero or less). Applies to the stopped answer too;
+    /// `false` gives the uncut sum for studies.
+    pub cap_first_choice: bool,
 }
 
 /// [`ReviewSpec::if_stopped`].
@@ -461,7 +466,8 @@ impl Reviewed {
 /// discards: the same numbers as [`ranked`] for the same seed and layouts); the
 /// play-outs to the end use the same sampler and generators on `full_layouts`
 /// layouts. A move's EV less the network's first choice f's is
-/// `liking x ln(p(m) / p(f)) + d4 x (d4(m) - d4(f)) + full x (full(m) - full(f))`.
+/// `liking x ln(p(m) / p(f)) + d4 x (d4(m) - d4(f)) + full x (full(m) - full(f))`,
+/// cut off at 0 (f's) when the reference sets `cap_first_choice` (Task 55).
 /// `stop` (or `time_limit`) ending the play-outs to the end early leaves the
 /// liking and the look-ahead with the `if_stopped` multipliers; a reference
 /// without the look-ahead then uses the play-outs it has. Errors when the
@@ -612,13 +618,20 @@ pub fn review_from(
                 (Some(x), Some(y)) => x - y,
                 _ => 0.0,
             };
-            let ev = k_liking * (ln_liking(o.prior) - ln_liking(liking_f))
+            let sum = k_liking * (ln_liking(o.prior) - ln_liking(liking_f))
                 + k_d4 * diff(d4_m, mean(d4, f))
                 + if use_full {
                     k_full * diff(full_m, mean(full, f))
                 } else {
                     0.0
                 };
+            // The first choice's EV is 0 by construction; the stable sort below
+            // keeps the network's order among equal EVs, so it stays the best.
+            let ev = if spec.cap_first_choice {
+                sum.min(0.0)
+            } else {
+                sum
+            };
             ReviewMove {
                 action: o.action,
                 liking: o.prior,
@@ -730,22 +743,24 @@ mod tests {
 
     #[test]
     fn the_review_references_are_the_studys_fit() {
-        // Task 51: the study's fit on its 856 positions (review-ev.md, "The sum as a formula").
+        // Task 55: the fit on 1,974 new positions against play-outs from the real
+        // hands, 512 play-outs to the end, the cut on (review-exact.md, section 8).
         let r = review_spec("review");
         assert_eq!(
             (r.candidates, r.rollout.as_str(), r.leaf_depth),
             (3, "fast", 4)
         );
-        assert_eq!((r.d4_layouts, r.full_layouts), (64, 256));
-        assert_eq!((r.liking, r.d4, r.full), (0.126, 0.342, 0.380));
+        assert_eq!((r.d4_layouts, r.full_layouts), (64, 512));
+        assert_eq!((r.liking, r.d4, r.full), (0.107, 0.779, 0.374));
         let s = r
             .if_stopped
             .as_ref()
             .expect("a look-ahead names if_stopped");
-        assert_eq!((s.liking, s.d4), (0.208, 0.753));
+        assert_eq!((s.liking, s.d4), (0.191, 1.356));
         let n = review_spec("review-no-value");
         assert_eq!((n.d4_layouts, n.full_layouts), (0, 1024));
-        assert_eq!((n.liking, n.full), (0.078, 0.626));
+        assert_eq!((n.liking, n.full), (0.107, 0.632));
+        assert!(r.cap_first_choice && n.cap_first_choice);
         assert_eq!(engine_settings().accuracy_scale, 8.66);
         // The look-ahead is steady's own search.
         let steady = search_spec("steady");
@@ -813,14 +828,21 @@ mod tests {
         }
     }
 
+    /// Checks every move against the sum with multipliers `k`, cut off at the
+    /// first choice's EV (0) as every reference of the settings does.
     fn check_sum(r: &Reviewed, k: (f64, f64, f64)) {
+        check_sum_cut(r, k, true);
+    }
+
+    fn check_sum_cut(r: &Reviewed, k: (f64, f64, f64), cap: bool) {
         let f = r.get(r.network).expect("the network's move");
         let ln = |p: f64| p.max(LIKING_FLOOR).ln();
         let best = r.best().ev;
         for m in &r.moves {
-            let want = k.0 * (ln(m.liking) - ln(f.liking))
+            let sum = k.0 * (ln(m.liking) - ln(f.liking))
                 + k.1 * (m.d4.unwrap_or(0.0) - f.d4.unwrap_or(0.0))
                 + k.2 * (m.full.unwrap_or(0.0) - f.full.unwrap_or(0.0));
+            let want = if cap { sum.min(0.0) } else { sum };
             assert!(
                 (m.ev - want).abs() < 1e-9,
                 "{:?}: {} != {want}",
@@ -833,6 +855,42 @@ mod tests {
         }
         assert_eq!(f.ev, 0.0);
         assert_eq!((r.best().percent, r.best().grade), (100.0, "best"));
+        if cap {
+            assert_eq!(r.best().action, r.network, "the first choice is listed best");
+        }
+    }
+
+    #[test]
+    fn the_cut_shows_no_move_above_the_first_choice() {
+        // Task 55: a move the uncut sum puts ahead of the network's first choice
+        // shows the first choice's EV (0), loss 0 and 100 %; the first choice is
+        // listed best; the uncut sum (cap off) still puts it ahead.
+        let net = tiny_value_net();
+        let stop = Arc::new(AtomicBool::new(false));
+        let cut = small(8, 16);
+        let uncut = ReviewSpec {
+            cap_first_choice: false,
+            ..cut.clone()
+        };
+        let mut ahead = 0;
+        for seed in 0..12u64 {
+            let s = position(seed, 9 + 3 * seed as usize);
+            let legal = s.legal_actions_vec();
+            let r0 = review_with(&uncut, &net, None, &s, seed, None, &legal, &stop).unwrap();
+            let r1 = review_with(&cut, &net, None, &s, seed, None, &legal, &stop).unwrap();
+            check_sum_cut(&r0, (0.107, 0.779, 0.374), false);
+            check_sum(&r1, (0.107, 0.779, 0.374));
+            for m in r0.moves.iter().filter(|m| m.ev > 0.0) {
+                ahead += 1;
+                let c = r1.get(m.action).unwrap();
+                assert_eq!((c.ev, c.loss, c.percent), (0.0, 0.0, 100.0));
+            }
+            // Moves below the first choice keep their EV.
+            for m in r0.moves.iter().filter(|m| m.ev <= 0.0) {
+                assert_eq!(r1.get(m.action).unwrap().ev, m.ev);
+            }
+        }
+        assert!(ahead > 0, "no position had a move the sum puts ahead");
     }
 
     #[test]
@@ -851,7 +909,7 @@ mod tests {
                 legal.len(),
                 "every legal move as an extra move"
             );
-            check_sum(&r, (0.126, 0.342, 0.380));
+            check_sum(&r, (0.107, 0.779, 0.374));
             // The look-ahead is the steady search's own numbers for the same seed.
             let steady = SearchSpec {
                 samples: 8,
@@ -888,11 +946,11 @@ mod tests {
         let r = review_from(&spec, Some(&d4), Some(&full));
         assert!(!r.complete);
         assert!(r.moves.iter().all(|m| m.full.is_none() && m.d4.is_some()));
-        check_sum(&r, (0.208, 0.753, 0.0));
+        check_sum(&r, (0.191, 1.356, 0.0));
         // Finished, the same readings give the three-part sum.
         let r = review_from(&spec, Some(&d4), Some(&run(16, None, false)));
         assert!(r.complete);
-        check_sum(&r, (0.126, 0.342, 0.380));
+        check_sum(&r, (0.107, 0.779, 0.374));
         // A stop during the look-ahead: no play-outs to the end at all.
         let stop = Arc::new(AtomicBool::new(true));
         let r = review_with(&spec, &net, None, &s, 7, None, &legal, &stop).unwrap();
@@ -912,7 +970,7 @@ mod tests {
         let r = review_with(&spec, &net, None, &s, 1, None, &legal, &stop).unwrap();
         assert!(r.complete && r.d4_layouts == 0 && r.full_layouts == 16);
         assert!(r.moves.iter().all(|m| m.d4.is_none() && m.full.is_some()));
-        check_sum(&r, (0.078, 0.0, 0.626));
+        check_sum(&r, (0.107, 0.0, 0.632));
         // The look-ahead reference refuses a network without a value head.
         assert!(review("review", &tiny_net(false), None, &s, 1, None, &[], &stop).is_err());
     }
