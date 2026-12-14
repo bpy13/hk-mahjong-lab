@@ -59,6 +59,16 @@ def loss(a: np.ndarray, b: np.ndarray, m: int, top3: list[int]) -> float:
     return float(0.5 * ((cb[int(np.argmax(ca))] - b[m]) + (ca[int(np.argmax(cb))] - a[m])))
 
 
+def expert_picks(ex: dict[str, Any], ix: dict[int, int]) -> tuple[list[int], list[int]]:
+    """The expert search's pick on each seed, as indices into `legal`: the move live play makes
+    (`NetAnalysis::choose`, recorded by `evcheck score` as `played`), and the better of its two
+    listed moves by the mean (Task 54's column)."""
+    listed = [ix[c] for c in ex["listed"]]
+    em = np.asarray(ex["mean"], float)  # seeds x legal moves
+    by_mean = [listed[int(np.argmax(row[listed]))] for row in em]
+    return [ix[c] for c in ex["played"]], by_mean
+
+
 def load(run: str, grid_dirs: tuple[str, ...]) -> list[dict[str, Any]]:
     """The positions with every bot's pick (indices into `legal`)."""
     grid = {}
@@ -91,10 +101,10 @@ def load(run: str, grid_dirs: tuple[str, ...]) -> list[dict[str, Any]]:
         )
         d4 = np.asarray(g["steady"]["mean"], float)
         ex = s["searches"]["expert"]
-        listed = [ix[c] for c in ex["listed"]]
-        em = np.asarray(ex["mean"], float)  # seeds x legal moves; the expert plays its listed moves
+        played, by_mean = expert_picks(ex, ix)
         picks = {
-            "expert": [listed[int(np.argmax(row[listed]))] for row in em],
+            "expert": played,
+            "expert_by_mean": by_mean,
             "review": [int(np.argmax(review_sum(prior, d4, full)))],
             "hint": [ix[st["hint"][0][0]] for st in d["stated"]],
             "network": [int(np.argmax(prior))],
@@ -114,7 +124,7 @@ def load(run: str, grid_dirs: tuple[str, ...]) -> list[dict[str, Any]]:
 
 def table(positions: list[dict[str, Any]], n_boot: int = 2000, seed: int = 1) -> dict[str, Any]:
     """Mean points lost a decision by each bot, with a 90 % range from drawing positions again."""
-    names = ["expert", "review", "hint", "network"]
+    names = ["expert", "expert_by_mean", "review", "hint", "network"]
     L = np.array(
         [
             [np.mean([loss(p["a"], p["b"], m, p["top3"]) for m in p["picks"][n]]) for n in names]
@@ -122,6 +132,11 @@ def table(positions: list[dict[str, Any]], n_boot: int = 2000, seed: int = 1) ->
         ]
     )
     disc = np.array([p["discards"] for p in positions])
+    # Share of decisions (position x seed) in which the expert plays another move than the
+    # network's first choice.
+    off = np.array(
+        [np.mean([m != p["picks"]["network"][0] for m in p["picks"]["expert"]]) for p in positions]
+    )
     rng = np.random.default_rng(seed)
     groups = {"all": np.ones(len(positions), bool)}
     for lo, hi in STAGES:
@@ -130,7 +145,7 @@ def table(positions: list[dict[str, Any]], n_boot: int = 2000, seed: int = 1) ->
     for g, mask in groups.items():
         X = L[mask]
         boots = np.array([X[rng.integers(0, len(X), len(X))].mean(0) for _ in range(n_boot)])
-        res[g] = {"n": int(mask.sum())}
+        res[g] = {"n": int(mask.sum()), "expert_off_first_choice": float(off[mask].mean())}
         for i, n in enumerate(names):
             lo, hi = np.percentile(boots[:, i], [5, 95])
             res[g][n] = [float(X[:, i].mean()), float(lo), float(hi)]
@@ -145,15 +160,18 @@ def main() -> None:
     with open(a.out, "w", encoding="utf-8") as f:
         json.dump(res, f, indent=1)
     print(
-        "| discards before the decision | decisions | expert | review sum | hint today | network |"
+        "| discards before the decision | decisions | expert (move played live) | share not the"
+        " network's first choice | expert (better of two by the mean) | review sum | hint today |"
+        " network |"
     )
-    print("|---|---|---|---|---|---|")
+    print("|---|---|---|---|---|---|---|---|")
     for g, r in res.items():
-        cells = " | ".join(
+        cells = [
             f"{r[n][0]:.2f} [{r[n][1]:.2f}, {r[n][2]:.2f}]"
-            for n in ("expert", "review", "hint", "network")
-        )
-        print(f"| {g} | {r['n']} | {cells} |")
+            for n in ("expert", "expert_by_mean", "review", "hint", "network")
+        ]
+        cells.insert(1, f"{100 * r['expert_off_first_choice']:.0f} %")
+        print(f"| {g} | {r['n']} | " + " | ".join(cells) + " |")
 
 
 if __name__ == "__main__":

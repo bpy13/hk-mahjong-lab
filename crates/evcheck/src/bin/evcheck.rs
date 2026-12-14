@@ -36,7 +36,7 @@ use mahjong_evcheck::seq::{seq_sample, SeqSpec};
 use mahjong_evcheck::{keyed, record_walk, Model, Record, RecordTarget, Walk};
 use mahjong_hk::{Action, RuleSet, State};
 use mahjong_search::net::top_actions;
-use mahjong_search::{BeliefModel, LeafValue, Mlp};
+use mahjong_search::{Analysis, BeliefModel, LeafValue, Mlp};
 use mahjong_tiles::Tile;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
@@ -504,6 +504,14 @@ fn lookahead_spec(samples: usize) -> SearchSpec {
     }
 }
 
+/// The move a search plays on one seed: `Analysis::choose(z)` over the moves the search lists
+/// (the plain decision's own candidates), not over every legal move forced in for the labels.
+fn played_move(analysis: &Analysis, listed: &[Action], z: f64) -> Action {
+    let mut live = analysis.clone();
+    live.moves.retain(|m| listed.contains(&m.action));
+    live.choose(z)
+}
+
 struct ScoreCfg {
     seeds: usize,
     seed: u64,
@@ -532,6 +540,12 @@ fn score_position(
     let mut out = serde_json::Map::new();
     for (name, net, spec, tag) in searches {
         let mut means = Vec::new();
+        let mut played = Vec::new();
+        let t = Instant::now();
+        let seed = keyed(cfg.seed, p.id as u64, 99, tag);
+        let plain = ranked_with(spec, net, Some(belief), &rec.state, seed, None, &[], &stop);
+        let secs = t.elapsed().as_secs_f64();
+        let listed: Vec<Action> = plain.analysis.moves.iter().map(|m| m.action).collect();
         // The steady search's numbers are the labels' own; only time it.
         let seeds = if name == "steady" { 0 } else { cfg.seeds };
         for k in 0..seeds {
@@ -557,15 +571,13 @@ fn score_position(
                 })
                 .collect();
             means.push(row);
+            played.push(played_move(&r.analysis, &listed, spec.z).code());
         }
-        let t = Instant::now();
-        let seed = keyed(cfg.seed, p.id as u64, 99, tag);
-        let plain = ranked_with(spec, net, Some(belief), &rec.state, seed, None, &[], &stop);
-        let secs = t.elapsed().as_secs_f64();
         out.insert(
             name.into(),
             json!({
                 "mean": means,
+                "played": played,
                 "decision_seconds": secs,
                 "listed": plain.analysis.moves.iter().map(|m| m.action.code()).collect::<Vec<_>>(),
             }),
@@ -849,5 +861,52 @@ fn main() {
         _ => fail(
             "usage: evcheck positions|run|validate|score key=value ... (see the file's header)",
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mahjong_search::ActionStats;
+    use std::time::Duration;
+
+    fn stats(action: Action, mean: f64, diff: f64, diff_se: f64) -> ActionStats {
+        ActionStats {
+            action,
+            n: 64,
+            mean,
+            ci95: 0.0,
+            win_rate: 0.0,
+            deal_in_rate: 0.0,
+            draw_rate: 0.0,
+            diff,
+            diff_se,
+        }
+    }
+
+    /// The recorded move is the one `choose` returns, not the better mean: the second move leads
+    /// the network's by 1 point but within two standard errors (1 < 2 x 1), so live play keeps
+    /// the network's move. A third move outside the listed two never counts.
+    #[test]
+    fn played_move_is_what_choose_returns() {
+        let net = Action::Discard(Tile::from_index(0));
+        let other = Action::Discard(Tile::from_index(1));
+        let unlisted = Action::Discard(Tile::from_index(2));
+        let analysis = Analysis {
+            seat: 0,
+            moves: vec![
+                stats(unlisted, 9.0, 9.0, 0.1),
+                stats(other, 1.0, 1.0, 1.0),
+                stats(net, 0.0, 0.0, 0.0),
+            ],
+            baseline: net,
+            samples: 64,
+            elapsed: Duration::ZERO,
+        };
+        let listed = [net, other];
+        assert_eq!(played_move(&analysis, &listed, 2.0), net);
+        assert_eq!(played_move(&analysis, &listed, 0.5), other);
+        // The two rules differ here: the better mean among the listed moves is `other`.
+        assert_ne!(played_move(&analysis, &listed, 2.0), other);
     }
 }
