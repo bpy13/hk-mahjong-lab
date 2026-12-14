@@ -26,7 +26,8 @@ further. Dou Dizhu has its own second look of the same day in its repo.
    second-choice human's from 0.46 to 0.56 and the club human's from 0.07 to 0.41.
 5. **With 512 play-outs to the end instead of 256**: 0.61, 0.62, 0.60 and 0.46. A hand's
    review then takes about 50 s on six phone threads against 34 s today (estimates; a hand
-   lasts 127 s or more). 1,024 play-outs add little.
+   lasts 127 s or more). 1,024 play-outs add little. The hint, which the app's review screen
+   grades with today, scores 0.43, 0.44, 0.47 and -0.01 on the same four measures.
 6. **The two reduced settings gain as well.** Stopped early (the liking and the 4-discard
    reading): club 0.30. Without a value read (the liking and 1,024 play-outs): club 0.48.
 7. **For the owner's open question, which reference names the best move:** with the hint
@@ -301,10 +302,11 @@ the late figures understate every review.
 All were fitted on the new positions and scored on the same 1,074 as section 4.
 
 - **Only the parts below the first choice** ("behind"), **a multiplier for each sign**, and
-  **a monotone map of the sum**: level with the capped sum on every measure. They differ
-  from it by 0.01 at most on the shares and by 0.02 on the club human's loss share, inside
-  the ranges (the map at `end/512`: club +0.014 [-0.020, +0.074]). The plain cap is the
-  simplest of them, so it is the one proposed.
+  **a monotone map of the sum**: level with the capped sum. With the three full settings
+  they differ from it by 0.01 at most on the shares and by 0.03 at most on the club human's
+  loss share; with the two reduced settings by 0.02 at most. Paired at `end/256`, "behind"
+  less the cap: every move +0.006 [+0.002, +0.012], club -0.000 [-0.033, +0.017]. The plain
+  cap is the simplest of them, so it is the one proposed.
 - **Multipliers fitted with each move counted as often as a club human plays it** (Task 51's
   weighting; for `end/512`: liking 0.206, `d4/64` 0.396, to the end 0.270). Not capped:
   every move 0.54, beginner 0.55, second choice 0.50, club 0.33. Capped: 0.54, 0.54, 0.50 and
@@ -378,7 +380,8 @@ Task 55 of `docs/plans/2026-11-16-self-play-network.md`:
 3. Time the new `review` with Task 53's script.
 4. Score the engine's own answers on the 856 and the 218 positions against this note.
 
-Nothing in the app reads the review yet, and nothing in hk-games changes.
+The app's review screen grades each decision with the hint (`steady`) today. It does not
+read the engine's `review` yet, and nothing in hk-games changes here.
 
 ## 9. Limits
 
