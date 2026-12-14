@@ -7,7 +7,7 @@
 //! ```text
 //! evgrid net=<value net .mjnn> belief=<belief .mjnn> positions=<positions.jsonl> out=<dir>
 //!        [depths=4,8,12] [layouts=256] [net_layouts=64] [net_full=0] [top=0]
-//!        [read_layouts=all] [net_belief=1]
+//!        [read_layouts=all] [net_belief=1] [draws=16] [tilt=0.8]
 //!        [walks=post:0:3000:100:64] [seed=1] [from=0] [to=N] [step=1] [offset=0]
 //!        [only=all|window|other] [hands=0] [threads=T]
 //! ```
@@ -19,7 +19,10 @@
 //! * `belief`: `layouts` worlds of the app's steady search (the belief sampler
 //!   with importance weights, generator keyed as `NetSearch::sample`), with each
 //!   world's log weight. World `l` is the same for every `layouts`, so the first
-//!   64 are the steady search's own.
+//!   64 are the steady search's own. `draws` (candidate hands a seat) and `tilt`
+//!   (the weight on hands near a win) set the sampler; left out, they are the
+//!   app's (`BELIEF_DRAWS`, `default_tilt`). With other values the worlds are no
+//!   longer the app's, and `steady_check` is not 0.
 //! * one source per entry `name:cold:burn:thin:layouts` of `walks`: a Metropolis
 //!   walk over the benchmark's posterior, started at the real wall. `cold` steps
 //!   are first made with the weight switched off (`beta = 0`: the walk moves
@@ -107,7 +110,7 @@ use mahjong_evcheck::{keyed, mix, record_walk, Model, Record, RecordTarget, Targ
 use mahjong_games::{Game, Policy};
 use mahjong_hk::{Action, RuleSet, State};
 use mahjong_search::net::top_actions;
-use mahjong_search::world::sample_world_from;
+use mahjong_search::world::{default_tilt, sample_world_from, BELIEF_DRAWS};
 use mahjong_search::{BeliefModel, LeafValue, Mlp, Rollout, WorldSampler};
 use mahjong_tiles::Tile;
 use rand::{Rng, SeedableRng};
@@ -717,6 +720,9 @@ struct Cfg {
     hands: bool,
     walks: Vec<WalkSpec>,
     seed: u64,
+    /// The belief sampler's candidate hands a seat and its tilt.
+    draws: usize,
+    tilt: f64,
 }
 
 fn round3(x: f64) -> f64 {
@@ -944,7 +950,12 @@ fn grid_position(p: &Position, model: &Model, belief: &Arc<BeliefModel>, cfg: &C
 
     // Source 0: the steady search's worlds.
     let t = Instant::now();
-    let sampler = WorldSampler::belief(Arc::clone(belief), true);
+    let sampler = WorldSampler::Belief {
+        model: Arc::clone(belief),
+        weights: true,
+        draws: cfg.draws,
+        tilt: cfg.tilt,
+    };
     let (worlds, belief_logw) = belief_worlds(&rec.state, obs, &sampler, seed_k, cfg.layouts);
     seconds.insert("belief".into(), json!(t.elapsed().as_secs_f64()));
     let mut a = serde_json::Map::new();
@@ -1179,7 +1190,7 @@ fn grid_position(p: &Position, model: &Model, belief: &Arc<BeliefModel>, cfg: &C
         "depths": cfg.depths,
         "layouts": cfg.layouts, "net_layouts": cfg.net_layouts, "net_full": cfg.net_full,
         "read_layouts": cfg.read_layouts.min(cfg.layouts), "net_belief": cfg.net_belief,
-        "seed": cfg.seed, "steady_seed": seed_k,
+        "seed": cfg.seed, "steady_seed": seed_k, "draws": cfg.draws, "tilt": cfg.tilt,
         "real_hands": other_hands(&rec.state, obs),
         "sources": out,
         "steady": { "mean": s_mean, "se": s_se },
@@ -1213,6 +1224,8 @@ fn main() {
         hands: args.num("hands", 0u8) != 0,
         walks: parse_walks(walks).unwrap_or_else(|e| fail(&e)),
         seed: args.num("seed", 1),
+        draws: args.num("draws", BELIEF_DRAWS).max(1),
+        tilt: args.num("tilt", default_tilt(true)),
     };
     if cfg.read_layouts < CHECK {
         fail(&format!(
