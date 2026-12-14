@@ -4,6 +4,61 @@ Study of 2026-12-14, by the EV research session. It follows `2026-12-13-review-e
 its words and measures. The owner asked on 14 December to investigate the mahjong review
 further. Dou Dizhu has its own second look of the same day in its repo.
 
+## Newest: the capped review built into the engine (Task 55, 14 December)
+
+The engine's `review` now cuts each move's EV off at the network's first choice's, so the first
+choice is always its best move (`crates/app-api`, `solver::review_from`; a setting of each
+review, `cap_first_choice`, on in both). Its multipliers are this study's fit on the 1,974 new
+positions, with 512 play-outs to the end: liking 0.107, 4-discard reading 0.779, to the end
+0.374; stopped early 0.191 and 1.356; `review-no-value` 0.107 and 0.632. Nothing in hk-games,
+`ranked`, the hint or the grade changed.
+
+**The engine's own answers**, every legal move scored (queue jobs 1804 and 1805, rows in
+`runs/evgap/t55-review.jsonl` and `t55-review-fresh.jsonl`; today's are Task 51's rows; reports
+in `runs/evgap/t55/`). The study's scorer, K = 3, every position:
+
+| positions | measure | `review` today | `review` now |
+|---|---|---|---|
+| benchmark (856) | share over every legal move | 0.56 [0.43, 0.70] | **0.61 [0.46, 0.76]** |
+| | beginner, pair share | 0.56 | **0.63** [0.52, 0.75] |
+| | club, pair share | 0.09 | **0.49** [0.14, 0.65] |
+| | beginner, true-loss share | 0.55 | 0.59 [0.49, 0.69] |
+| | club, true-loss share | 0.14 | 0.19 [0.05, 0.33] |
+| fresh (218) | share over every legal move | 0.53 [0.38, 0.68] | **0.61 [0.44, 0.75]** |
+| | beginner, pair share | 0.46 | **0.56** [0.42, 0.75] |
+| | club, pair share | -0.09 | **0.29** [0.09, 0.54] |
+| | beginner, true-loss share | 0.49 | 0.58 [0.46, 0.73] |
+| | club, true-loss share | -0.02 | 0.10 [0.03, 0.19] |
+
+The pair-share figures equal this study's forecast (section 4, "By set and by stage") to the
+digit. The study's "loss share" is the scorer's pair share (section 2): the stated loss against
+the true difference of the same two moves. The true-loss share compares the stated loss with
+the human's loss against the truly best move; it rises too, by less. Task 55's gates (every
+move and beginner at least today's on both sets; club above today's on both and 0.25 or more on
+the 856) were written from the pair share and pass on it (orchestrator's reading, 14 December).
+On the true-loss share the club human reaches 0.19 on the 856, under the 0.25 line.
+
+The points lost by the named best move, less the hint's (club, 856): today -0.23 [-0.45, -0.003],
+now -0.20 [-0.40, -0.002]; on the fresh set +0.54 and +0.41. Now the named best is the network's
+first choice, so its figure equals the network alone's.
+
+**Time** (queue job 1807, `experiments/review_phone_timing.mjs`, SIMD build, Node 22, 60
+benchmark positions, on a PC loaded by other jobs; phone = Node x 3, an estimate; data in
+`docs/study-results/data/review-timing/simd-review-t55.json`):
+
+| threads | one decision, phone s, median (9 in 10) | a hand of 23, phone s, median (9 in 10) | reviews left at the hand's end |
+|---|---|---|---|
+| 1 | 7.6 (12.8) | 192 (202) | 11-13 |
+| 4 | 2.8 (4.0) | 66 (70) | 0 |
+| **6** | **1.8 (5.3)** | **59 (63)** | 0 |
+
+Units: one value read 3.0 ms, one fast-bot choice 17 µs. A hand of 23 on six phone threads takes
+about 59 s against 127 s for the shortest hand (estimate; section 7 forecast about 50 s). On one
+thread it does not fit.
+
+Not run: the same figures on a new draw of 220 positions (the study chose the cut on the 1,074
+positions it is gated on).
+
 ## The answer in short
 
 1. **Today's reviews often name a best move that is no better.** A review's best move is its
@@ -107,7 +162,10 @@ The measures are the 13 December note's, against the benchmark's truth:
 - **Share over every legal move**: each move against the first choice.
 - **Loss share** for the four model humans: the review calls its best of the candidates the
   best move and states the human's loss against it. 1 is perfect, 0 is as good as stating no
-  loss.
+  loss. In `review_measure.py`'s tables this is the **pair share** column (the stated gap
+  against the true gap of the same pair), not its column named "loss share" (the stated gap
+  against the true loss to the truly best move). Every "loss share" figure in this note is the
+  pair share (Task 55 found the mix-up; the newest section gives both columns).
 - **Points lost by the move called best**: lower is better.
 
 Two are added:
