@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! evdanger belief=<belief .mjnn> positions=<positions.jsonl> out=<file.jsonl>
-//!          [layouts=256] [variants=base:16:0.8] [matrix=0] [seed=1]
+//!          [layouts=256] [variants=base:16:0.8] [layouts_dir=<dir>] [matrix=0] [seed=1]
 //!          [from=0] [to=N] [step=1] [offset=0] [threads=T]
 //! ```
 //!
@@ -32,7 +32,9 @@
 //!   `matrix=1` adds `logw` (every world's log weight) and `ind` (per world, a
 //!   digit a discard: 1 when it is won at once), so a stored `evgrid` reading
 //!   of the same worlds can be split into the hands that end at once and the
-//!   rest.
+//!   rest. `layouts_dir` adds the entry `file`: the same numbers for the layouts
+//!   of another guess, read from a file a position (`shared/layout_file.rs`), as
+//!   `evgrid` reads them.
 //!
 //! Nothing here is used by the app.
 
@@ -52,6 +54,9 @@ use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
+
+#[path = "shared/layout_file.rs"]
+mod layout_file;
 
 struct Args(HashMap<String, String>);
 
@@ -192,6 +197,7 @@ fn danger_position(
     p: &Position,
     belief: &Arc<BeliefModel>,
     variants: &[Variant],
+    layouts_dir: Option<&str>,
     layouts: usize,
     matrix: bool,
     seed: u64,
@@ -284,16 +290,43 @@ fn danger_position(
     // The samplers.
     let seed_k = keyed(seed, p.id as u64, 0, 77);
     let mut var = serde_json::Map::new();
-    for v in variants {
-        let sampler = WorldSampler::Belief {
-            model: Arc::clone(belief),
-            weights: true,
-            draws: v.draws,
-            tilt: v.tilt,
+    // Each sampler of `variants`, then the layouts of `layouts_dir` (`None`).
+    for v in variants
+        .iter()
+        .map(Some)
+        .chain(layouts_dir.iter().map(|_| None))
+    {
+        let (worlds, logw): (Vec<State>, Vec<f64>) = match (v, layouts_dir) {
+            (Some(v), _) => {
+                let sampler = WorldSampler::Belief {
+                    model: Arc::clone(belief),
+                    weights: true,
+                    draws: v.draws,
+                    tilt: v.tilt,
+                };
+                (0..layouts)
+                    .map(|i| {
+                        sample_world_from(&rec.state, obs, &sampler, &mut world_rng(seed_k, i))
+                    })
+                    .unzip()
+            }
+            (None, Some(dir)) => {
+                let (rows, logw) = layout_file::read_layouts(dir, p.id as u64, layouts)
+                    .unwrap_or_else(|e| fail(&e));
+                let worlds = rows
+                    .iter()
+                    .enumerate()
+                    .map(|(i, digits)| {
+                        let mut rng = world_rng(seed_k, i);
+                        layout_file::layout_world(&rec.state, obs, digits, &mut rng).unwrap_or_else(
+                            |e| fail(&format!("position {}, layout {i}: {e}", p.id)),
+                        )
+                    })
+                    .collect();
+                (worlds, logw)
+            }
+            (None, None) => unreachable!("no folder, no entry"),
         };
-        let (worlds, logw): (Vec<State>, Vec<f64>) = (0..layouts)
-            .map(|i| sample_world_from(&rec.state, obs, &sampler, &mut world_rng(seed_k, i)))
-            .unzip();
         let w = clipped_weights(&logw);
         let total: f64 = w.iter().sum();
         let ess = total * total / w.iter().map(|x| x * x).sum::<f64>();
@@ -354,8 +387,10 @@ fn danger_position(
             })
             .collect();
         let mut o = serde_json::Map::new();
-        o.insert("draws".into(), json!(v.draws));
-        o.insert("tilt".into(), json!(v.tilt));
+        if let Some(v) = v {
+            o.insert("draws".into(), json!(v.draws));
+            o.insert("tilt".into(), json!(v.tilt));
+        }
         o.insert("p".into(), json!(p_w));
         o.insert("pu".into(), json!(p_u));
         o.insert("pay".into(), json!(pay));
@@ -376,7 +411,8 @@ fn danger_position(
                 .collect();
             o.insert("ind".into(), json!(ind));
         }
-        var.insert(v.name.clone(), Value::Object(o));
+        let name = v.map_or("file", |v| v.name.as_str());
+        var.insert(name.to_string(), Value::Object(o));
     }
 
     Some(json!({
@@ -417,6 +453,7 @@ fn main() {
             .cloned()
             .unwrap_or_else(|| "base:16:0.8".to_string()),
     );
+    let layouts_dir = args.0.get("layouts_dir").cloned();
     let matrix = args.num("matrix", 0u8) != 0;
     let seed: u64 = args.num("seed", 1u64);
     let from: usize = args.num("from", 0usize);
@@ -445,6 +482,7 @@ fn main() {
             &positions[todo[k]],
             &belief,
             &variants,
+            layouts_dir.as_deref(),
             layouts,
             matrix,
             seed,

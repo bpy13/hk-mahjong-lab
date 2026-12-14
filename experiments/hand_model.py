@@ -1,0 +1,726 @@
+"""A joint guess of the other players' hands, fitted to the network's own play
+(study `docs/study-results/2026-12-15-review-late.md`; the data is `hand_real.py generate`).
+
+The model reads the network's input row of the player to act and gives the chance of every
+set of three hands the hidden tiles can make. It fills the hands one count at a time: the
+seat after the player, the one across, the one before; within a hand the 34 tile kinds in
+order. Each count is drawn given the counts already drawn, so a drawn hand hangs together
+(runs, pairs, a hand close to winning), which 102 separate guesses do not. A count that the
+hidden tiles or the hand's size rule out is never drawn, so every draw is a whole layout the
+position allows, and its chance under the model is known exactly.
+
+Two more outputs on the same body: `marg`, the same counts guessed one at a time from the
+input row alone (the yardstick: what the joint model adds over separate guesses), and
+`danger`, the chance that a discard is won at once and the points it costs then.
+
+    python experiments/hand_model.py train --out <dir> --tag a [--chunks 0:400] [--epochs 8]
+    python experiments/hand_model.py check --out <dir> --tag a
+    python experiments/hand_model.py sample --out <dir> --tag a --positions <file> --to <dir>
+        [--layouts 256] [--ids 0:860] [--one-at-a-time]
+
+`train` holds out the hands whose seed is a multiple of 20. `check` scores a fit on them:
+the log chance of the real hands (joint and one at a time), the danger output against the
+base rate, and how far drawn hands lie from the real ones and from each other (for a fair
+guess the two are equal). `sample` writes, for each position of a `positions.jsonl` file,
+`<to>/pos-<id>.json` with `layouts` (the three hands as 102 digits, `evgrid`'s and
+`evdanger`'s `layouts_dir=`), `logq` (each layout's log chance under the model) and the
+danger output for the 34 tile kinds (`dealin`: the chance that a discard of the kind is won
+at once; `pay`: the player's points then).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+from hand_real import KINDS, STAGES
+from torch import nn
+
+SEATS = 3
+STEPS = SEATS * KINDS
+VALUES = 5
+#: Width of `step_features`.
+FEATS = 4 * KINDS + 4 * VALUES + 3 * VALUES + 3 + SEATS + SEATS + KINDS
+#: Width of the network's input row.
+INPUTS = 4881
+#: Hands held out of a fit: seeds that are a multiple of this.
+HOLD = 20
+ROW_KEYS = ("hands", "unseen", "dealin", "pay", "disc", "meta")
+
+
+# ----- data ------------------------------------------------------------------------------
+
+
+def load(out: Path, first: int = 0, last: int | None = None) -> dict[str, np.ndarray]:
+    """Chunks `first` to `last` of `out/data`, one after the other."""
+    # A chunk being written is `chunk-*.tmp.npz`: left out.
+    names = (p for p in (out / "data").glob("chunk-*.npz") if ".tmp" not in p.name)
+    paths = sorted(names)[first:last]
+    if not paths:
+        raise SystemExit(f"no chunks in {out / 'data'}")
+    # Sizes first, then one chunk at a time into place: the peak stays near the data's size.
+    ptrs = []
+    for p in paths:
+        with np.load(p) as f:
+            ptrs.append(f["x_ptr"].astype(np.int64))
+    rows = sum(len(p) - 1 for p in ptrs)
+    entries = sum(int(p[-1]) for p in ptrs)
+    data: dict[str, np.ndarray] = {"x_ptr": np.zeros(rows + 1, dtype=np.int64)}
+    r = z = 0
+    for path, ptr in zip(paths, ptrs, strict=True):
+        n, m = len(ptr) - 1, int(ptr[-1])
+        with np.load(path) as f:
+            for k in (*ROW_KEYS, "x_idx", "x_val"):
+                part = f[k]
+                if k not in data:
+                    size = entries if k.startswith("x_") else rows
+                    data[k] = np.empty((size, *part.shape[1:]), dtype=part.dtype)
+                if k.startswith("x_"):
+                    data[k][z : z + m] = part
+                else:
+                    data[k][r : r + n] = part
+        data["x_ptr"][r + 1 : r + n + 1] = ptr[1:] + z
+        r += n
+        z += m
+    return data
+
+
+def split(meta: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Rows to fit on and rows held out (whole hands to one side)."""
+    held = meta[:, 0] % HOLD == 0
+    return np.flatnonzero(~held), np.flatnonzero(held)
+
+
+def sparse_batch(
+    ptr: np.ndarray, idx: np.ndarray, val: np.ndarray, rows: np.ndarray
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """The input rows `rows` as `nn.EmbeddingBag` takes them: indices, row starts, values."""
+    starts = ptr[rows]
+    lens = ptr[rows + 1] - starts
+    offsets = np.zeros(len(rows), dtype=np.int64)
+    np.cumsum(lens[:-1], out=offsets[1:])
+    take = np.repeat(starts - offsets, lens) + np.arange(int(lens.sum()))
+    return (
+        torch.from_numpy(idx[take].astype(np.int64)),
+        torch.from_numpy(offsets),
+        torch.from_numpy(val[take].astype(np.float32)),
+    )
+
+
+def dense_rows(x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Dense input rows as `hand_real.sparse_rows` stores them (values as float16)."""
+    rows, cols = np.nonzero(x)
+    ptr = np.zeros(len(x) + 1, dtype=np.int64)
+    np.cumsum(np.bincount(rows, minlength=len(x)), out=ptr[1:])
+    return ptr, cols.astype(np.uint16), x[rows, cols].astype(np.float16)
+
+
+# ----- the model -------------------------------------------------------------------------
+
+
+def step_features(
+    hands: torch.Tensor,
+    unseen: torch.Tensor,
+    sizes: torch.Tensor,
+    steps: torch.Tensor,
+    bounds_only: bool = False,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """What is known when the count at each of `steps` is drawn, and the counts allowed.
+
+    `hands` (rows, 3, 34) holds the counts drawn so far (a count at or after the step is not
+    read, so the real hands may be passed whole), `unseen` (rows, 34) the copies hidden from
+    the player, `sizes` (rows, 3) each hand's size, `steps` (rows, S) the steps (seat * 34 +
+    kind). Returns the features (rows, S, FEATS; empty with `bounds_only`) and the smallest
+    and largest count allowed.
+    """
+    rows, s = steps.shape
+    j = steps // KINDS
+    k = steps % KINDS
+    kinds = torch.arange(KINDS)
+    before = (kinds[None, None, :] < k[..., None]).float()
+    after = (kinds[None, None, :] > k[..., None]).float()
+    own_all = hands.gather(1, j[..., None].expand(rows, s, KINDS))
+    own = own_all * before
+    first = hands[:, 0, :][:, None, :] * (j >= 1)[..., None]
+    second = hands[:, 1, :][:, None, :] * (j >= 2)[..., None]
+    rem = unseen[:, None, :] - first - second - own
+    running = own.sum(-1)
+    need = sizes.gather(1, j) - running
+    at = k[..., None]
+    rem_k = rem.gather(-1, at).squeeze(-1)
+    cap_after = (rem * after).sum(-1)
+    hi = torch.minimum(torch.minimum(rem_k, need), torch.full_like(need, VALUES - 1.0))
+    lo = (need - cap_after).clamp(min=0.0)
+    if bounds_only:
+        return hands.new_zeros(0), lo, hi
+
+    def hot(x: torch.Tensor, on: torch.Tensor | None = None) -> torch.Tensor:
+        h = F.one_hot(x.clamp(0, VALUES - 1).long(), VALUES).float()
+        return h if on is None else h * on[..., None]
+
+    # The same hand's counts one and two kinds below, inside a suit (a run's neighbours).
+    suited = k < 27
+    one = suited & (k % 9 >= 1)
+    two = suited & (k % 9 >= 2)
+    below1 = own_all.gather(-1, (k - 1).clamp(min=0)[..., None]).squeeze(-1)
+    below2 = own_all.gather(-1, (k - 2).clamp(min=0)[..., None]).squeeze(-1)
+    feats = torch.cat(
+        [
+            own / 4,
+            first / 4,
+            second / 4,
+            rem / 4,
+            hot(below1, one),
+            hot(below2, two),
+            hot(first.gather(-1, at).squeeze(-1), j >= 1),
+            hot(second.gather(-1, at).squeeze(-1), j >= 2),
+            hot(rem_k),
+            hot(lo),
+            hot(hi),
+            (need / 14)[..., None],
+            (running / 14)[..., None],
+            (cap_after / 40)[..., None],
+            (sizes / 14)[:, None, :].expand(rows, s, SEATS),
+            F.one_hot(j, SEATS).float(),
+            F.one_hot(k, KINDS).float(),
+        ],
+        dim=-1,
+    )
+    return feats, lo, hi
+
+
+def allowed(lo: torch.Tensor, hi: torch.Tensor) -> torch.Tensor:
+    """Which of the counts 0..4 lie between `lo` and `hi` (a last axis of 5)."""
+    v = torch.arange(VALUES, dtype=lo.dtype)
+    return (v >= lo[..., None]) & (v <= hi[..., None])
+
+
+class HandNet(nn.Module):
+    def __init__(
+        self, inputs: int, width: int = 768, ctx: int = 32, glob: int = 128, dec: int = 256
+    ) -> None:
+        super().__init__()
+        self.config = {"inputs": inputs, "width": width, "ctx": ctx, "glob": glob, "dec": dec}
+        self.ctx = ctx
+        self.bag = nn.EmbeddingBag(inputs, width, mode="sum")
+        nn.init.normal_(self.bag.weight, std=0.05)
+        self.bias = nn.Parameter(torch.zeros(width))
+        self.mid = nn.Linear(width, width)
+        self.pos = nn.Linear(width, STEPS * ctx)
+        self.glob = nn.Linear(width, glob)
+        self.marg = nn.Linear(width, STEPS * VALUES)
+        self.danger = nn.Linear(width, 2 * KINDS)
+        self.dec = nn.Sequential(
+            nn.Linear(ctx + glob + FEATS, dec),
+            nn.ReLU(),
+            nn.Linear(dec, dec),
+            nn.ReLU(),
+            nn.Linear(dec, VALUES),
+        )
+
+    def encode(
+        self, idx: torch.Tensor, offsets: torch.Tensor, values: torch.Tensor
+    ) -> torch.Tensor:
+        h = torch.relu(self.bag(idx, offsets, per_sample_weights=values) + self.bias)
+        return torch.relu(self.mid(h))
+
+    def heads(
+        self, h: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Per step: the context the joint model reads and the one-at-a-time logits; the
+        whole-position context; the danger output (2, 34: logit, points / 100)."""
+        pos = self.pos(h).view(-1, STEPS, self.ctx)
+        marg = self.marg(h).view(-1, STEPS, VALUES)
+        return pos, torch.relu(self.glob(h)), marg, self.danger(h).view(-1, 2, KINDS)
+
+    def step_logits(
+        self,
+        pos: torch.Tensor,
+        glob: torch.Tensor,
+        marg: torch.Tensor,
+        feats: torch.Tensor,
+        steps: torch.Tensor,
+        joint: bool = True,
+    ) -> torch.Tensor:
+        """Logits of the counts at `steps` (rows, S, 5). `joint=False`: the one-at-a-time
+        guess alone."""
+        base = marg.gather(1, steps[..., None].expand(-1, -1, VALUES))
+        if not joint:
+            return base
+        p = pos.gather(1, steps[..., None].expand(-1, -1, self.ctx))
+        g = glob[:, None, :].expand(-1, steps.shape[1], -1)
+        return self.dec(torch.cat([p, g, feats], dim=-1)) + base.detach()
+
+
+def masked_nll(logits: torch.Tensor, ok: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+    """Minus the log chance of `target` among the allowed counts, a step."""
+    logits = logits.masked_fill(~ok, -1e9)
+    return F.cross_entropy(logits.reshape(-1, VALUES), target.reshape(-1), reduction="none").view(
+        target.shape
+    )
+
+
+def losses(
+    model: HandNet,
+    h: torch.Tensor,
+    hands: torch.Tensor,
+    unseen: torch.Tensor,
+    picks: int,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """A row's minus log chance of the real hands under the joint model and one at a time
+    (nats), and the danger output. With `picks` below 102 the joint figure is an unbiased
+    estimate from that many steps a row, drawn among the steps with more than one count
+    allowed."""
+    rows = hands.shape[0]
+    sizes = hands.sum(-1)
+    pos, glob, marg, danger = model.heads(h)
+    every = torch.arange(STEPS)[None, :].expand(rows, STEPS)
+    feats, lo, hi = step_features(hands, unseen, sizes, every, bounds_only=picks < STEPS)
+    ok = allowed(lo, hi)
+    target = hands.view(rows, STEPS).long()
+    assert bool(ok.gather(-1, target[..., None]).all()), "a real count is not allowed"
+    nll_marg = masked_nll(marg, ok, target).sum(1)
+    if picks >= STEPS:
+        logits = model.step_logits(pos, glob, marg, feats, every)
+        return masked_nll(logits, ok, target).sum(1), nll_marg, danger
+    open_ = hi > lo
+    chosen = (torch.rand(rows, STEPS) + open_.float()).topk(picks, dim=1).indices
+    feats, _, _ = step_features(hands, unseen, sizes, chosen)
+    logits = model.step_logits(pos, glob, marg, feats, chosen)
+    ok_chosen = ok.gather(1, chosen[..., None].expand(-1, -1, VALUES))
+    ce = masked_nll(logits, ok_chosen, target.gather(1, chosen))
+    took = open_.gather(1, chosen).float()
+    scale = open_.sum(1).clamp(min=1) / took.sum(1).clamp(min=1)
+    return (ce * took).sum(1) * scale, nll_marg, danger
+
+
+def danger_loss(
+    danger: torch.Tensor, dealin: torch.Tensor, pay: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Summed over a batch: the log loss of `won at once` over the legal discards, and the
+    squared error of the points (in hundreds) where a discard is won."""
+    legal = dealin >= 0
+    won = dealin == 1
+    bce = F.binary_cross_entropy_with_logits(
+        danger[:, 0, :][legal], won[legal].float(), reduction="sum"
+    )
+    cost = ((danger[:, 1, :][won] - pay[won] / 100) ** 2).sum()
+    return bce, cost
+
+
+@torch.no_grad()
+def draw_layouts(
+    model: HandNet,
+    h: torch.Tensor,
+    unseen: torch.Tensor,
+    sizes: torch.Tensor,
+    n: int,
+    gen: torch.Generator,
+    joint: bool = True,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """`n` layouts for each position of `h`: the hands (positions * n, 3, 34; a position's
+    layouts follow each other) and each layout's log chance under the model."""
+    pos, glob, marg, _ = model.heads(h)
+    pos, glob, marg = (t.repeat_interleave(n, dim=0) for t in (pos, glob, marg))
+    unseen = unseen.repeat_interleave(n, dim=0)
+    sizes = sizes.repeat_interleave(n, dim=0)
+    rows = unseen.shape[0]
+    hands = torch.zeros(rows, SEATS, KINDS)
+    logq = torch.zeros(rows)
+    for step in range(STEPS):
+        steps = torch.full((rows, 1), step, dtype=torch.long)
+        feats, lo, hi = step_features(hands, unseen, sizes, steps)
+        logits = model.step_logits(pos, glob, marg, feats, steps, joint).squeeze(1)
+        logp = torch.log_softmax(logits.masked_fill(~allowed(lo, hi).squeeze(1), -1e9), dim=-1)
+        v = torch.multinomial(logp.exp(), 1, generator=gen)
+        logq += logp.gather(1, v).squeeze(1)
+        hands[:, step // KINDS, step % KINDS] = v.squeeze(1).float()
+    return hands, logq
+
+
+# ----- stages ----------------------------------------------------------------------------
+
+
+def tensors(data: dict[str, np.ndarray], rows: np.ndarray) -> dict[str, torch.Tensor]:
+    idx, offsets, values = sparse_batch(data["x_ptr"], data["x_idx"], data["x_val"], rows)
+    return {
+        "idx": idx,
+        "offsets": offsets,
+        "values": values,
+        "hands": torch.from_numpy(data["hands"][rows].astype(np.float32)),
+        "unseen": torch.from_numpy(data["unseen"][rows].astype(np.float32)),
+        "dealin": torch.from_numpy(data["dealin"][rows].astype(np.int64)),
+        "pay": torch.from_numpy(data["pay"][rows].astype(np.float32)),
+    }
+
+
+@torch.no_grad()
+def score(
+    model: HandNet, data: dict[str, np.ndarray], rows: np.ndarray, batch: int = 512
+) -> dict[str, np.ndarray]:
+    """A row of `rows`: the exact minus log chance of the real hands (joint, one at a time)
+    and the danger logits."""
+    model.eval()
+    joint, marg, logit = [], [], []
+    for lo in range(0, len(rows), batch):
+        t = tensors(data, rows[lo : lo + batch])
+        h = model.encode(t["idx"], t["offsets"], t["values"])
+        a, b, d = losses(model, h, t["hands"], t["unseen"], STEPS)
+        joint.append(a.numpy())
+        marg.append(b.numpy())
+        logit.append(d[:, 0, :].numpy())
+    model.train()
+    return {
+        "joint": np.concatenate(joint),
+        "marg": np.concatenate(marg),
+        "logit": np.concatenate(logit),
+    }
+
+
+def stage_rows(disc: np.ndarray) -> list[tuple[str, np.ndarray]]:
+    out = [("all", np.ones(len(disc), dtype=bool))]
+    for lo, hi in STAGES:
+        name = f"{lo}-{hi - 1}" if hi < 999 else f"{lo}+"
+        out.append((name, (disc >= lo) & (disc < hi)))
+    return out
+
+
+def bce_rows(logit: np.ndarray, dealin: np.ndarray) -> tuple[float, float, int]:
+    """Over the legal discards: the danger output's log loss, the base rate's, the count."""
+    legal = dealin >= 0
+    y = (dealin[legal] == 1).astype(np.float64)
+    if not len(y):
+        return math.nan, math.nan, 0
+    z = logit[legal].astype(np.float64)
+    loss = np.mean(np.logaddexp(0, z) - y * z)
+    p = float(np.clip(y.mean(), 1e-9, 1 - 1e-9))
+    base = -(p * math.log(p) + (1 - p) * math.log(1 - p))
+    return float(loss), float(base), int(len(y))
+
+
+def summary(data: dict[str, np.ndarray], rows: np.ndarray, s: dict[str, np.ndarray]) -> dict:
+    out = {}
+    disc = data["disc"][rows]
+    dealin = data["dealin"][rows]
+    tiles = data["hands"][rows].sum((1, 2))
+    for name, m in stage_rows(disc):
+        if not m.any():
+            continue
+        loss, base, n = bce_rows(s["logit"][m], dealin[m])
+        out[name] = {
+            "rows": int(m.sum()),
+            "joint": float(s["joint"][m].mean()),
+            "marg": float(s["marg"][m].mean()),
+            "joint_tile": float(s["joint"][m].sum() / tiles[m].sum()),
+            "marg_tile": float(s["marg"][m].sum() / tiles[m].sum()),
+            "danger": loss,
+            "danger_base": base,
+            "discards": n,
+        }
+    return out
+
+
+def show(table: dict) -> str:
+    lines = []
+    for name, r in table.items():
+        lines.append(
+            f"  {name:>6}: {r['rows']:7d} rows, real hands {r['joint']:.2f} nats joint, "
+            f"{r['marg']:.2f} one at a time ({r['joint_tile']:.3f} / {r['marg_tile']:.3f} a "
+            f"tile); danger {r['danger']:.4f} against {r['danger_base']:.4f}"
+        )
+    return "\n".join(lines)
+
+
+def save(model: HandNet, path: Path) -> None:
+    tmp = path.with_suffix(".tmp")
+    torch.save({"config": model.config, "state": model.state_dict()}, tmp)
+    tmp.replace(path)
+
+
+def load_model(path: Path) -> HandNet:
+    blob = torch.load(path, map_location="cpu", weights_only=True)
+    model = HandNet(**blob["config"])
+    model.load_state_dict(blob["state"])
+    return model
+
+
+def train(
+    out: Path,
+    tag: str,
+    chunks: tuple[int, int | None],
+    epochs: int,
+    batch: int,
+    picks: int,
+    rate: float,
+    threads: int,
+    width: int,
+    dec: int,
+    watch: int,
+    seed: int,
+) -> None:
+    torch.set_num_threads(threads)
+    torch.manual_seed(seed)
+    data = load(out, *chunks)
+    fit, held = split(data["meta"])
+    held = held[:watch]
+    model = HandNet(INPUTS, width=width, dec=dec)
+    opt = torch.optim.Adam(model.parameters(), lr=rate)
+    total = epochs * math.ceil(len(fit) / batch)
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=rate, total_steps=total, pct_start=0.05)
+    print(
+        f"{len(fit)} rows to fit, {len(held)} held out to watch, {total} steps, "
+        f"{sum(p.numel() for p in model.parameters())} weights, {threads} threads",
+        flush=True,
+    )
+    rng = np.random.default_rng(seed)
+    log: list[dict] = []
+    t0 = time.perf_counter()
+    step = 0
+    best = math.inf
+    for epoch in range(epochs):
+        order = rng.permutation(fit)
+        run = np.zeros(4)
+        seen = 0
+        for lo in range(0, len(order), batch):
+            t = tensors(data, np.sort(order[lo : lo + batch]))
+            h = model.encode(t["idx"], t["offsets"], t["values"])
+            joint, marg, danger = losses(model, h, t["hands"], t["unseen"], picks)
+            bce, cost = danger_loss(danger, t["dealin"], t["pay"])
+            n = len(joint)
+            loss = joint.mean() + marg.mean() + (5.0 * bce + cost) / n
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            nn.utils.clip_grad_norm_(model.parameters(), 5.0)
+            opt.step()
+            sched.step()
+            step += 1
+            run += np.array([joint.sum().item(), marg.sum().item(), bce.item(), cost.item()])
+            seen += n
+            if step % 200 == 0:
+                a = run / seen
+                print(
+                    f"{time.strftime('%H:%M:%S')} epoch {epoch + 1} step {step}/{total}: "
+                    f"joint {a[0]:.2f} (estimate), one at a time {a[1]:.2f}, danger {a[2]:.4f}, "
+                    f"{time.perf_counter() - t0:.0f} s",
+                    flush=True,
+                )
+                run[:] = 0
+                seen = 0
+        table = summary(data, held, score(model, data, held))
+        print(f"epoch {epoch + 1}, held out:\n{show(table)}", flush=True)
+        log.append({"epoch": epoch + 1, "seconds": time.perf_counter() - t0, "held": table})
+        save(model, out / f"hand-{tag}-last.pt")
+        if table["all"]["joint"] < best:
+            best = table["all"]["joint"]
+            save(model, out / f"hand-{tag}.pt")
+        (out / f"train-{tag}.json").write_text(json.dumps(log, indent=1), encoding="utf-8")
+
+
+def hand_distance(layout: np.ndarray, real: np.ndarray) -> np.ndarray:
+    """The share of the layouts' tiles that the same seat does not hold in `real` (as
+    `evgrid`'s `hand_dist`); the last two axes are (3, 34)."""
+    off = np.clip(layout.astype(np.int64) - real.astype(np.int64), 0, None).sum((-1, -2))
+    return off / np.maximum(layout.sum((-1, -2)), 1)
+
+
+def check(
+    out: Path, tag: str, chunks: tuple[int, int | None], threads: int, n: int, positions: int
+) -> None:
+    torch.set_num_threads(threads)
+    model = load_model(out / f"hand-{tag}.pt")
+    model.eval()
+    data = load(out, *chunks)
+    _, held = split(data["meta"])
+    table = summary(data, held, score(model, data, held))
+    print(f"held out, {len(held)} rows:\n{show(table)}", flush=True)
+    # Drawn hands against the real ones and against each other.
+    rng = np.random.default_rng(0)
+    some = np.sort(rng.choice(held, size=min(positions, len(held)), replace=False))
+    gen = torch.Generator().manual_seed(0)
+    rows = []
+    for joint in (True, False):
+        to_real, between = [], []
+        for lo in range(0, len(some), 32):
+            part = some[lo : lo + 32]
+            t = tensors(data, part)
+            h = model.encode(t["idx"], t["offsets"], t["values"])
+            hands, _ = draw_layouts(model, h, t["unseen"], t["hands"].sum(-1), n, gen, joint)
+            drawn = hands.numpy().reshape(len(part), n, SEATS, KINDS)
+            real = data["hands"][part][:, None]
+            to_real.append(hand_distance(drawn, real).mean(1))
+            between.append(hand_distance(drawn[:, : n // 2], drawn[:, n // 2 :]).mean(1))
+        rows.append((np.concatenate(to_real), np.concatenate(between)))
+    disc = data["disc"][some]
+    dist = {}
+    for name, m in stage_rows(disc):
+        if not m.any():
+            continue
+        dist[name] = {
+            "rows": int(m.sum()),
+            "joint_to_real": float(rows[0][0][m].mean()),
+            "joint_between": float(rows[0][1][m].mean()),
+            "marg_to_real": float(rows[1][0][m].mean()),
+            "marg_between": float(rows[1][1][m].mean()),
+        }
+        d = dist[name]
+        print(
+            f"  {name:>6}: {d['rows']:5d} positions, drawn hands differ from the real ones in "
+            f"{d['joint_to_real']:.3f} of their tiles and from each other in "
+            f"{d['joint_between']:.3f}; one at a time {d['marg_to_real']:.3f} and "
+            f"{d['marg_between']:.3f}",
+            flush=True,
+        )
+    result = {"held": table, "distance": dist, "layouts": n}
+    (out / f"check-{tag}.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
+
+
+def sample(
+    out: Path,
+    tag: str,
+    positions: Path,
+    to: Path,
+    n: int,
+    threads: int,
+    seed: int,
+    joint: bool,
+    ids: tuple[int, int | None] = (0, None),
+) -> None:
+    from mahjong import drawluck
+    from mahjong._core import HkState, net_inputs
+
+    torch.set_num_threads(threads)
+    model = load_model(out / f"hand-{tag}.pt")
+    model.eval()
+    to.mkdir(parents=True, exist_ok=True)
+    lines = [json.loads(s) for s in positions.read_text(encoding="utf-8").splitlines() if s]
+    lines = [p for p in lines if p["id"] >= ids[0] and (ids[1] is None or p["id"] < ids[1])]
+    gen = torch.Generator().manual_seed(seed)
+    t0 = time.perf_counter()
+    done = 0
+    for lo in range(0, len(lines), 16):
+        part = [p for p in lines[lo : lo + 16] if not (to / f"pos-{p['id']:05d}.json").exists()]
+        if not part:
+            continue
+        states, unseen, sizes = [], [], []
+        for p in part:
+            s = HkState.from_wall(p["wall"])
+            for a in p["actions"]:
+                s.apply(a)
+            seat = s.current_player()
+            if seat != p["seat"]:
+                raise SystemExit(f"position {p['id']}: seat {seat} is to act, not {p['seat']}")
+            obs = s.observation(seat)
+            states.append(s)
+            unseen.append(np.frombuffer(bytes(obs["unseen"]), dtype=np.uint8))
+            sizes.append([obs["concealed_counts"][(seat + j) % 4] for j in (1, 2, 3)])
+        xb, _, (inp, _) = net_inputs(drawluck.NET, states)
+        ptr, idx, val = dense_rows(np.frombuffer(xb, dtype="<f4").reshape(len(states), inp))
+        i, o, v = sparse_batch(ptr, idx, val, np.arange(len(states)))
+        h = model.encode(i, o, v)
+        with torch.no_grad():
+            danger = model.heads(h)[3]
+        won = torch.sigmoid(danger[:, 0, :]).numpy()
+        pay = 100 * danger[:, 1, :].numpy()
+        hands, logq = draw_layouts(
+            model,
+            h,
+            torch.from_numpy(np.asarray(unseen, dtype=np.float32)),
+            torch.from_numpy(np.asarray(sizes, dtype=np.float32)),
+            n,
+            gen,
+            joint,
+        )
+        digits = hands.numpy().astype(np.uint8).reshape(len(part), n, STEPS)
+        logq = logq.numpy().reshape(len(part), n)
+        for k, p in enumerate(part):
+            rows = ["".join(map(str, row)) for row in digits[k].tolist()]
+            note = {
+                "id": p["id"],
+                "layouts": rows,
+                "logq": [round(float(x), 3) for x in logq[k]],
+                "dealin": [round(float(x), 5) for x in won[k]],
+                "pay": [round(float(x), 1) for x in pay[k]],
+            }
+            path = to / f"pos-{p['id']:05d}.json"
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(note), encoding="utf-8")
+            tmp.replace(path)
+        done += len(part)
+        if (lo // 16) % 10 == 0:
+            print(f"{done} positions, {time.perf_counter() - t0:.0f} s", flush=True)
+    print(f"{done} positions written to {to}", flush=True)
+
+
+def chunk_range(text: str) -> tuple[int, int | None]:
+    lo, _, hi = text.partition(":")
+    return int(lo or 0), int(hi) if hi else None
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    sub = parser.add_subparsers(dest="stage", required=True)
+    for name in ("train", "check", "sample"):
+        p = sub.add_parser(name)
+        p.add_argument("--out", type=Path, required=True)
+        p.add_argument("--tag", required=True)
+        p.add_argument("--threads", type=int, default=4)
+        p.add_argument("--seed", type=int, default=1)
+        if name != "sample":
+            p.add_argument("--chunks", type=chunk_range, default=(0, None))
+        if name == "train":
+            p.add_argument("--epochs", type=int, default=8)
+            p.add_argument("--batch", type=int, default=1024)
+            p.add_argument("--picks", type=int, default=24)
+            p.add_argument("--rate", type=float, default=1e-3)
+            p.add_argument("--width", type=int, default=768)
+            p.add_argument("--dec", type=int, default=256)
+            p.add_argument("--watch", type=int, default=20000)
+        if name == "check":
+            p.add_argument("--layouts", type=int, default=64)
+            p.add_argument("--positions", type=int, default=2000)
+        if name == "sample":
+            p.add_argument("--positions", type=Path, required=True)
+            p.add_argument("--to", type=Path, required=True)
+            p.add_argument("--layouts", type=int, default=256)
+            p.add_argument("--ids", type=chunk_range, default=(0, None))
+            p.add_argument("--one-at-a-time", action="store_true")
+    args = parser.parse_args()
+    if args.stage == "train":
+        train(
+            args.out,
+            args.tag,
+            args.chunks,
+            args.epochs,
+            args.batch,
+            args.picks,
+            args.rate,
+            args.threads,
+            args.width,
+            args.dec,
+            args.watch,
+            args.seed,
+        )
+    elif args.stage == "check":
+        check(args.out, args.tag, args.chunks, args.threads, args.layouts, args.positions)
+    else:
+        sample(
+            args.out,
+            args.tag,
+            args.positions,
+            args.to,
+            args.layouts,
+            args.threads,
+            args.seed,
+            not args.one_at_a_time,
+            args.ids,
+        )
+
+
+if __name__ == "__main__":
+    main()

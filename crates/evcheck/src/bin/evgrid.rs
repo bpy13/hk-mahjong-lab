@@ -7,7 +7,7 @@
 //! ```text
 //! evgrid net=<value net .mjnn> belief=<belief .mjnn> positions=<positions.jsonl> out=<dir>
 //!        [depths=4,8,12] [layouts=256] [net_layouts=64] [net_full=0] [top=0]
-//!        [read_layouts=all] [net_belief=1] [draws=16] [tilt=0.8]
+//!        [read_layouts=all] [net_belief=1] [draws=16] [tilt=0.8] [layouts_dir=<dir>]
 //!        [walks=post:0:3000:100:64] [seed=1] [from=0] [to=N] [step=1] [offset=0]
 //!        [only=all|window|other] [hands=0] [threads=T]
 //! ```
@@ -22,7 +22,12 @@
 //!   64 are the steady search's own. `draws` (candidate hands a seat) and `tilt`
 //!   (the weight on hands near a win) set the sampler; left out, they are the
 //!   app's (`BELIEF_DRAWS`, `default_tilt`). With other values the worlds are no
-//!   longer the app's, and `steady_check` is not 0.
+//!   longer the app's, and `steady_check` is not 0. With `layouts_dir` the source
+//!   keeps its name but its worlds are read from a file a position, written by
+//!   another guess of the other hands (`shared/layout_file.rs`:
+//!   `<dir>/pos-<id:05>.json`, the three other hands a layout, log weights if
+//!   any); the undrawn wall of world `l` is drawn by the generator of the app's
+//!   world `l`, and there is no `steady_check`.
 //! * one source per entry `name:cold:burn:thin:layouts` of `walks`: a Metropolis
 //!   walk over the benchmark's posterior, started at the real wall. `cold` steps
 //!   are first made with the weight switched off (`beta = 0`: the walk moves
@@ -121,6 +126,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
+
+#[path = "shared/layout_file.rs"]
+mod layout_file;
 
 // ----- command line and helpers (copied from `src/bin/evsplit.rs`) ----------------------
 
@@ -723,6 +731,8 @@ struct Cfg {
     /// The belief sampler's candidate hands a seat and its tilt.
     draws: usize,
     tilt: f64,
+    /// The belief source's worlds come from this folder's files instead.
+    layouts_dir: Option<String>,
 }
 
 fn round3(x: f64) -> f64 {
@@ -870,6 +880,30 @@ fn belief_worlds(
         .unzip()
 }
 
+/// The first `n` layouts of `dir` for position `id` as worlds of `state`
+/// (`shared/layout_file.rs`) and their log weights. The undrawn wall of world `l`
+/// is drawn by the generator of the steady search's world `l`.
+fn file_worlds(
+    dir: &str,
+    id: u64,
+    state: &State,
+    seat: usize,
+    seed_k: u64,
+    n: usize,
+) -> (Vec<State>, Vec<f64>) {
+    let (layouts, logw) = layout_file::read_layouts(dir, id, n).unwrap_or_else(|e| fail(&e));
+    let seed = search_seed(seed_k);
+    let worlds = layouts
+        .iter()
+        .enumerate()
+        .map(|(l, digits)| {
+            layout_file::layout_world(state, seat, digits, &mut world_rng(seed, l))
+                .unwrap_or_else(|e| fail(&format!("position {id}, layout {l}: {e}")))
+        })
+        .collect();
+    (worlds, logw)
+}
+
 /// The steady spec with `samples` determinizations.
 fn steady_spec(samples: usize) -> SearchSpec {
     SearchSpec {
@@ -956,7 +990,10 @@ fn grid_position(p: &Position, model: &Model, belief: &Arc<BeliefModel>, cfg: &C
         draws: cfg.draws,
         tilt: cfg.tilt,
     };
-    let (worlds, belief_logw) = belief_worlds(&rec.state, obs, &sampler, seed_k, cfg.layouts);
+    let (worlds, belief_logw) = match &cfg.layouts_dir {
+        Some(dir) => file_worlds(dir, id, &rec.state, obs, seed_k, cfg.layouts),
+        None => belief_worlds(&rec.state, obs, &sampler, seed_k, cfg.layouts),
+    };
     seconds.insert("belief".into(), json!(t.elapsed().as_secs_f64()));
     let mut a = serde_json::Map::new();
     a.insert("logw".into(), json!(belief_logw));
@@ -978,7 +1015,7 @@ fn grid_position(p: &Position, model: &Model, belief: &Arc<BeliefModel>, cfg: &C
     seconds.insert("steady".into(), json!(t.elapsed().as_secs_f64()));
     let at = steady_depth.and_then(|d| cfg.depths.iter().position(|&x| x == d));
     let check = match at {
-        Some(k) if cfg.layouts >= CHECK => {
+        Some(k) if cfg.layouts >= CHECK && cfg.layouts_dir.is_none() => {
             let rows: Vec<Vec<f64>> = fast[..CHECK]
                 .iter()
                 .map(|row| row.iter().map(|marks| marks[k]).collect())
@@ -1191,6 +1228,7 @@ fn grid_position(p: &Position, model: &Model, belief: &Arc<BeliefModel>, cfg: &C
         "layouts": cfg.layouts, "net_layouts": cfg.net_layouts, "net_full": cfg.net_full,
         "read_layouts": cfg.read_layouts.min(cfg.layouts), "net_belief": cfg.net_belief,
         "seed": cfg.seed, "steady_seed": seed_k, "draws": cfg.draws, "tilt": cfg.tilt,
+        "layouts_dir": cfg.layouts_dir,
         "real_hands": other_hands(&rec.state, obs),
         "sources": out,
         "steady": { "mean": s_mean, "se": s_se },
@@ -1226,6 +1264,7 @@ fn main() {
         seed: args.num("seed", 1),
         draws: args.num("draws", BELIEF_DRAWS).max(1),
         tilt: args.num("tilt", default_tilt(true)),
+        layouts_dir: args.0.get("layouts_dir").cloned(),
     };
     if cfg.read_layouts < CHECK {
         fail(&format!(
