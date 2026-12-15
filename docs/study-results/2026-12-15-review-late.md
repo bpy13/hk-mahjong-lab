@@ -10,7 +10,7 @@ the phone's time for one hand. Three ideas came with the first request: spend th
 of the hand's time, carry a guess of the hands through the hand (as the Dou Dizhu review does),
 and finish the test of weighting by standard error.
 
-## Newest: the network's round in the spare time, timed (Task 58, 15 December)
+## Newest: the network's round in the spare time (Task 58, 15 December)
 
 The review now has a second pass, off by default (`engine-settings.json`, `review.second_pass.on`).
 After a decision's review, in the hand's spare time, the network (temperature 1, every seat)
@@ -48,11 +48,42 @@ review of a decision came as fast as without the second pass (median 1.0 phone s
 threads both ways): the second pass waits behind the first passes.
 
 **The gates** (the engine's answers on the 856 and the fresh set, every move outside the first
-choice read by the second pass, `evreview second_pass=1`): queue jobs 1948 and 1949, rows in
-`runs/evgap/t58-review.jsonl` and `t58-review-fresh.jsonl`. Not scored yet. The setting stays
-off whatever they show (orchestrator, 15 December: the owner has ruled that the benchmark's late
-answer key, from the 48th discard, gives wrong EVs); the scores will give the share before the
-48th discard and from it apart.
+choice read by the second pass, `evreview second_pass=1`; queue jobs 1948 and 1949, rows in
+`runs/evgap/t58-review.jsonl` and `t58-review-fresh.jsonl`, reports in `runs/evgap/t58/`). The
+study's scorer, K = 3, pair shares of the model humans, Task 57's review against it with the second
+pass (the study's forecast in brackets):
+
+| positions | human | Task 57 | with the second pass | gate |
+|---|---|---|---|---|
+| benchmark (856) | beginner | 0.655 | **0.673** (0.683) | at least 0.655: passes |
+| | second choice | 0.738 | **0.762** (0.765) | at least 0.738: passes |
+| | club | 0.563 | **0.578** (0.575) | at least 0.543: passes |
+| fresh (218) | beginner | 0.677 | **0.720** (0.730) | at least 0.677: passes |
+| | second choice | 0.579 | **0.637** (0.643) | at least 0.579: passes |
+| | club | 0.375 | **0.438** (0.439) | at least 0.355: passes |
+
+Share over every legal move (90 % range from resampling positions within each set;
+`experiments/review_pooled_share.py`): 856 0.637 -> 0.652, +0.014 [+0.000, +0.030]; fresh
+0.705 -> 0.738, +0.033 [+0.003, +0.061]; both sets together 0.650 -> 0.668, **+0.018 [+0.006,
++0.032]** (the study's forecast: +0.025).
+
+Before the 48th discard and from it apart (the late part leans on the benchmark's answer key from
+the real hidden tiles, which the owner has ruled gives wrong EVs), share over every legal move:
+
+| positions | before the 48th discard | from the 48th discard |
+|---|---|---|
+| 856 | 0.849 -> 0.869 (+0.020), 686 positions | 0.344 -> 0.351 (+0.007), 170 |
+| fresh | 0.711 -> 0.741 (+0.030), 175 | 0.690 -> 0.731 (+0.040), 43 |
+
+The pair shares by part, K = 3: beginner 0.856 -> 0.867 before and 0.403 -> 0.429 from the 48th
+(856), 0.698 -> 0.721 and 0.655 -> 0.719 (fresh); second choice 0.844 -> 0.844 and
+0.563 -> 0.625 (856), 0.424 -> 0.463 and 0.620 -> 0.684 (fresh); club 0.705 -> 0.688 and
+0.324 -> 0.393 (856), 0.133 -> 0.127 and 0.446 -> 0.528 (fresh). Before the 48th discard the
+club human loses a little on both sets (-0.017 and -0.006); the gain is mostly late.
+
+Every gate passes, and the setting stays off all the same (orchestrator, 15 December: the owner
+has ruled that the benchmark's late answer key, from the 48th discard, gives wrong EVs, so a gate
+pass switches nothing on). Turning it on is the owner's call.
 
 ## The result head built into the engine (Task 57, 15 December)
 
