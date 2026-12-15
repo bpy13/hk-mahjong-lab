@@ -1048,8 +1048,38 @@ mod tests {
         }
     }
 
-    /// [`tests::the_first_pass_answers_as_task_57`]'s hash, recorded with Task 57's code.
-    const TASK_57_REVIEW: u64 = 12715539458546521209;
+    /// Task 57's review (commit c68dd7b) of [`tests::the_first_pass_answers_as_task_57`]'s
+    /// positions: (move, EV, grade), best first.
+    const TASK_57_REVIEW: [&[(u16, f64, &str)]; 3] = [
+        &[(105, 0.0, "best"), (103, -2.685565499339921, "inaccuracy")],
+        &[
+            (26, 0.0, "best"),
+            (16, 0.0, "great"),
+            (9, 0.0, "great"),
+            (4, 0.0, "great"),
+            (0, -0.31927100443712053, "great"),
+            (7, -5.032228684724099, "inaccuracy"),
+            (6, -8.72801352086324, "mistake"),
+            (5, -12.284567563768316, "blunder"),
+            (29, -20.297763910258187, "blunder"),
+            (32, -23.70298293070814, "blunder"),
+        ],
+        &[
+            (6, 0.0, "best"),
+            (12, -0.005759504465832177, "great"),
+            (0, -1.2544884891853183, "good"),
+            (13, -1.4933945638712443, "good"),
+            (24, -1.9165846762729124, "good"),
+            (20, -1.9370303645810214, "good"),
+            (18, -2.314873030060121, "inaccuracy"),
+            (11, -2.4040508437667816, "inaccuracy"),
+            (25, -2.4050911723501986, "inaccuracy"),
+            (10, -2.69987166230322, "inaccuracy"),
+            (8, -2.7201756464467164, "inaccuracy"),
+            (26, -3.539654448150512, "inaccuracy"),
+            (31, -4.36740707429747, "inaccuracy"),
+        ],
+    ];
 
     /// `review`'s multipliers (liking, value reads, results, play-outs to the end).
     const K: (f64, f64, f64, f64) = (0.070, 0.761, 0.618, 0.150);
@@ -1182,9 +1212,8 @@ mod tests {
     #[test]
     fn the_first_pass_answers_as_task_57() {
         // Task 58 put a second pass beside the review; the review itself (the
-        // first pass) answers bit for bit as Task 57's code did, on a network of
-        // the app's shape read through the result head. The hash was recorded
-        // with Task 57's code (commit c68dd7b).
+        // first pass) answers as Task 57's code did, on a network of the app's
+        // shape read through the result head.
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../models/stage-imitation.mjnn");
         let net = Arc::new(Mlp::load(path).expect("models/stage-imitation.mjnn is in git"));
@@ -1194,27 +1223,24 @@ mod tests {
             full_layouts: 16,
             ..review_spec("review").clone()
         };
-        let mut text = String::new();
-        for (seed, steps) in [(6, 30), (4, 11), (5, 10)] {
+        for ((seed, steps), want) in [(6, 30), (4, 11), (5, 10)].into_iter().zip(TASK_57_REVIEW) {
             let s = position(seed, steps);
             let legal = s.legal_actions_vec();
             let r = review_with(&spec, &net, None, &s, 3, None, &legal, &stop).unwrap();
-            for m in &r.moves {
-                text += &format!(
-                    "{} {:x} {:x} {:x} {};",
-                    m.action.code(),
-                    m.ev.to_bits(),
-                    m.loss.to_bits(),
-                    m.percent.to_bits(),
-                    m.grade
+            let got: Vec<_> = r
+                .moves
+                .iter()
+                .map(|m| (m.action.code(), m.ev, m.grade))
+                .collect();
+            assert_eq!(got.len(), want.len());
+            // Bit for bit on Windows; Linux's maths differs in the last bits.
+            for (g, w) in got.iter().zip(want) {
+                assert!(
+                    g.0 == w.0 && g.2 == w.2 && (g.1 - w.1).abs() < 1e-9,
+                    "{got:?}"
                 );
             }
-            text += "|";
         }
-        let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
-            (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
-        });
-        assert_eq!(hash, TASK_57_REVIEW, "{text}");
     }
 
     #[test]

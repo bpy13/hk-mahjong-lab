@@ -242,6 +242,8 @@ ode_modules` is missing, npx asks whether to
   rlib ("no variant `NetSampled`" while `cargo check` passed). Give each checkout its own target folder.
 - **`jobq.ps1 add -ScriptArgs "... -Threads 4,6"` fails** ("Cannot convert value to type
   System.String"): PowerShell reads `4,6` as an array. Quote it: `-Threads '4,6'`.
+- **A review pin by exact bits passes on Windows and fails in WSL**: the last bits of the EVs
+  differ between the platforms' maths. Pin EVs within 1e-9 (`the_first_pass_answers_as_task_57`).
 - **In the timing harness every decision gets the second pass**: its played move is the network's
   fourth choice, never the first. The app runs it only where the human left the first choice, so
   the harness's times are an upper bound.
