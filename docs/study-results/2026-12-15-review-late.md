@@ -10,7 +10,51 @@ the phone's time for one hand. Three ideas came with the first request: spend th
 of the hand's time, carry a guess of the hands through the hand (as the Dou Dizhu review does),
 and finish the test of weighting by standard error.
 
-## Newest: the result head built into the engine (Task 57, 15 December)
+## Newest: the network's round in the spare time, timed (Task 58, 15 December)
+
+The review now has a second pass, off by default (`engine-settings.json`, `review.second_pass.on`).
+After a decision's review, in the hand's spare time, the network (temperature 1, every seat)
+plays the 4-discard round on the first pass's 64 layouts for the human's move and the first
+choice, and the result head reads where the round stops. For those two moves this reading takes
+the place of the first pass's: liking 0.065, value reads 0.857, results 0.995, the first pass's
+512 play-outs to the end 0.022; when the first pass stopped before its play-outs, 0.067, 0.878,
+1.012. Every other move keeps its figures, and the cut at the first choice stays. The phone's
+queue runs second-pass work only when no first-pass work waits, and a decision whose second pass
+has not finished shows the first pass's figures (`crates/search-wasm/js/review-pool.mjs`).
+`crates/app-api/src/solver.rs`: `review_second_pass`, `second_pass_search`, `second_pass_from`;
+`crates/search`: `NetAtTemperature` and the rollout `NetSampled`. Nothing in hk-games, `ranked`,
+the hint, the grade or live play changed. A test pins the first pass to Task 57's answers bit for
+bit (hash recorded with Task 57's code); on three benchmark positions at full size `evreview`'s
+first-pass rows equal Task 57's rows (`runs/evgap/t57-review.jsonl`).
+
+**Time** (queue jobs 1946 with the second pass and 1947 without, one after the other on the same
+package; `experiments/review_phone_timing.mjs second=1`, SIMD build, Node 22, Task 55's 60
+benchmark positions; phone = Node x 3, an estimate; data in
+`docs/study-results/data/review-timing/simd-review-t58-second.json`, `simd-review-t58-first.json`
+and `timing-t58.log`). The harness's played move is the network's fourth choice, so **every**
+decision gets the second pass here; in the app only those where the human left the first choice
+do, so these times are an upper bound:
+
+| threads | a hand of 23, phone s, median (9 in 10): first pass only | with the second pass | one decision's second pass, phone thread-s, median (9 in 10) |
+|---|---|---|---|
+| 4 | 33 (34) | **73 (79)** | 7.4 (9.2) |
+| **6** | 24 (25) | **55 (60)** | 8.4 (10.5) |
+
+Nine hands in ten stay under 60 s on six phone threads, against the 127 s of the shortest hand
+(estimate): the second pass fits, so it was built. The study's guess was 11 phone thread-seconds
+a decision (section 4); measured it is 7 to 8. In the paced hands (one decision every 5.5 phone
+seconds) every review and every second pass was ready when the hand ended, and the first
+review of a decision came as fast as without the second pass (median 1.0 phone s on six
+threads both ways): the second pass waits behind the first passes.
+
+**The gates** (the engine's answers on the 856 and the fresh set, every move outside the first
+choice read by the second pass, `evreview second_pass=1`): queue jobs 1948 and 1949, rows in
+`runs/evgap/t58-review.jsonl` and `t58-review-fresh.jsonl`. Not scored yet. The setting stays
+off whatever they show (orchestrator, 15 December: the owner has ruled that the benchmark's late
+answer key, from the 48th discard, gives wrong EVs); the scores will give the share before the
+48th discard and from it apart.
+
+## The result head built into the engine (Task 57, 15 December)
 
 The engine's `review` now reads its 4-discard round with the result head (section 8) and
 multiplies the value reads and the results reached inside the round apart (section 3).

@@ -1,0 +1,8 @@
+﻿60 positions: 10 / 10 / 10 / 10 / 10 / 10 by band
+units (simd): value read 1.84 ms (9 in 10 under 2.13), fast-bot choice 10.69 us (12.61)
+simd review +second T=4: decision 1.11 s (phone 3.3 s), 9 in 10 1.51 s (phone 4.5 s); hand 24.29 s (phone 72.9 s), 9 in 10 26.33 s (phone 79.0 s); second pass 2.47 thread-s (phone 7.4); paced: left at the end 0,0,0, ready 0.0,0.0,0.0 s after
+simd review +second T=6: decision 0.87 s (phone 2.6 s), 9 in 10 1.18 s (phone 3.5 s); hand 18.49 s (phone 55.5 s), 9 in 10 20.02 s (phone 60.0 s); second pass 2.79 thread-s (phone 8.4); paced: left at the end 0,0,0, ready 0.0,0.0,0.0 s after
+60 positions: 10 / 10 / 10 / 10 / 10 / 10 by band
+units (simd): value read 1.83 ms (9 in 10 under 2.09), fast-bot choice 10.51 us (12.71)
+simd review T=4: decision 0.46 s (phone 1.4 s), 9 in 10 0.72 s (phone 2.2 s); hand 10.84 s (phone 32.5 s), 9 in 10 11.38 s (phone 34.2 s); paced: left at the end 0,0,0, ready 0.0,0.0,0.0 s after
+simd review T=6: decision 0.33 s (phone 1.0 s), 9 in 10 0.50 s (phone 1.5 s); hand 7.88 s (phone 23.6 s), 9 in 10 8.29 s (phone 24.9 s); paced: left at the end 0,0,0, ready 0.0,0.0,0.0 s after
