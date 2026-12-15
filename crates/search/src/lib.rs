@@ -74,7 +74,7 @@ pub use danger::Danger;
 pub use ev::{
     Belief, Beliefs, EvBot, EvConfig, EvDecision, EvReason, EvTerms, HeuristicBelief, SeatBelief,
 };
-pub use net::{Mlp, NetPolicy, ValueHead};
+pub use net::{Mlp, NetAtTemperature, NetPolicy, ValueHead};
 pub use netsearch::{NetAnalysis, NetSearch, OptionScore, RolloutKind, SearchSettings};
 pub use pimc::{
     pimc, pimc_anchored, pimc_with, pimc_with_leaf, shortlist, shortlist_anchored, ActionStats,

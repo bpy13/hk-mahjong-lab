@@ -5,7 +5,12 @@
 //   node experiments/review_phone_timing.mjs pkg=<pkg> label=<plain|simd> net=<value .mjnn>
 //        belief=<belief .mjnn> positions=<positions.jsonl> out=<result.json>
 //        [threads=1,4,6] [review=review] [per_band=10] [hands=3] [units=1] [seed=1]
+//        [second=0]
 //
+// `second=1` (Task 58): each decision also gets the review's second pass (the network
+// plays the 4-discard round for the played move and the first choice), queued behind
+// every first pass; a decision's time is then until its second pass is in (`first_s`:
+// until its first review), and the hands' time includes the second passes.
 // What it times, on `per_band` benchmark positions in each of the six bands of discards
 // (0-11, 12-23, 24-35, 36-47, 48-59, 60+; evenly spread by id among the positions where
 // no win is legal):
@@ -50,6 +55,7 @@ const threadsList = (a.threads ?? "1,4,6").split(",").filter(Boolean).map(Number
 const perBand = Number(a.per_band ?? 10);
 const hands = Number(a.hands ?? 3);
 const label = a.label ?? "plain";
+const second = a.second === "1";
 
 const q = (xs, p) => {
   const s = [...xs].sort((x, y) => x - y);
@@ -81,7 +87,7 @@ const chosen = byBand.map((ps) =>
 const positions = chosen.flat();
 console.error(`${positions.length} positions: ${chosen.map((c) => c.length).join(" / ")} by band`);
 
-const result = { label, review, phone_factor: PHONE, positions: positions.map((p) => p.id), units: null, runs: [] };
+const result = { label, review, second, phone_factor: PHONE, positions: positions.map((p) => p.id), units: null, runs: [] };
 
 // -- 1. unit costs on one thread ----------------------------------------------------
 if (a.units !== "0") {
@@ -111,7 +117,7 @@ if (a.units !== "0") {
 // -- 2 and 3. decisions and hands on T threads ---------------------------------------
 const readings = pkg.review_readings(review);
 for (const threads of threadsList) {
-  const pool = new ReviewPool({ pkgDir, net, belief, threads, review, seed, readings });
+  const pool = new ReviewPool({ pkgDir, net, belief, threads, review, seed, readings, second });
   await pool.ready();
   await pool.add(positions[0].line); // warm-up, not counted
   const decisions = [];
@@ -121,6 +127,8 @@ for (const threads of threadsList) {
       id: p.id,
       band: p.band,
       wall_s: r.wallMs / 1000,
+      first_s: (r.firstMs ?? r.wallMs) / 1000,
+      second_thread_s: (r.partMs.second ?? 0) / 1000,
       d4_thread_s: (r.partMs.d4 ?? 0) / 1000,
       full_thread_s: (r.partMs.full ?? 0) / 1000,
       merge_s: r.mergeMs / 1000,
@@ -168,6 +176,8 @@ for (const threads of threadsList) {
   const run = {
     threads,
     decision_s: { median: q(walls, 0.5), p90: q(walls, 0.9) },
+    first_s: { median: q(decisions.map((d) => d.first_s), 0.5), p90: q(decisions.map((d) => d.first_s), 0.9) },
+    second_thread_s: { median: q(decisions.map((d) => d.second_thread_s), 0.5), p90: q(decisions.map((d) => d.second_thread_s), 0.9) },
     d4_thread_s: { median: q(decisions.map((d) => d.d4_thread_s), 0.5) },
     full_thread_s: { median: q(decisions.map((d) => d.full_thread_s), 0.5) },
     hand_s: { median: q(sums, 0.5), p90: q(sums, 0.9) },
@@ -178,8 +188,9 @@ for (const threads of threadsList) {
   result.runs.push(run);
   const ph = (x) => `${x.toFixed(2)} s (phone ${(x * PHONE).toFixed(1)} s)`;
   console.error(
-    `${label} ${review} T=${threads}: decision ${ph(run.decision_s.median)}, 9 in 10 ${ph(run.decision_s.p90)}; ` +
+    `${label} ${review}${second ? " +second" : ""} T=${threads}: decision ${ph(run.decision_s.median)}, 9 in 10 ${ph(run.decision_s.p90)}; ` +
       `hand ${ph(run.hand_s.median)}, 9 in 10 ${ph(run.hand_s.p90)}; ` +
+      (second ? `second pass ${run.second_thread_s.median.toFixed(2)} thread-s (phone ${(run.second_thread_s.median * PHONE).toFixed(1)}); ` : "") +
       `paced: left at the end ${paced.map((p) => p.left).join(",")}, ready ${paced.map((p) => p.after_end_s.toFixed(1)).join(",")} s after`,
   );
   writeFileSync(a.out, JSON.stringify(result, null, 1));

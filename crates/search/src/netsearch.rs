@@ -42,7 +42,7 @@
 //! acting player's view, and determinizations are drawn from the sorted hidden
 //! pool, so two positions that differ only in hidden tiles give identical output.
 
-use crate::net::{Mlp, NetPolicy, ValueHead};
+use crate::net::{Mlp, NetAtTemperature, NetPolicy, ValueHead};
 use crate::pimc::{
     clipped_weights, mean_se, weighted_mean_se, ActionStats, Analysis, LeafValue, Rollout, Sample,
 };
@@ -66,6 +66,9 @@ pub enum RolloutKind {
     Fast,
     /// The network in every seat: about 1.5 ms a move.
     Net,
+    /// The network in every seat, each move drawn at temperature 1
+    /// ([`NetAtTemperature`]; plan 2026-11-16 Task 58: the network's own play).
+    NetSampled,
 }
 
 /// Every setting of the search (see the module docs).
@@ -455,6 +458,10 @@ impl NetSearch {
         let (world, log_w) = sample_world_from(state, seat, &self.settings.belief, &mut rng);
         let fast = Rollout::for_seat(seat);
         let net = NetPolicy(Arc::clone(&self.net));
+        let sampled = NetAtTemperature {
+            net: Arc::clone(&self.net),
+            temperature: 1.0,
+        };
         let row = moves
             .iter()
             .map(|&(a, ..)| {
@@ -466,6 +473,7 @@ impl NetSearch {
                 match self.settings.rollout {
                     RolloutKind::Fast => self.finish(&mut s, &fast, &mut rng, seat),
                     RolloutKind::Net => self.finish(&mut s, &net, &mut rng, seat),
+                    RolloutKind::NetSampled => self.finish(&mut s, &sampled, &mut rng, seat),
                 }
             })
             .collect();

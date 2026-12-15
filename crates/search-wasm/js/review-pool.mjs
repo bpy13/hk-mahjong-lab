@@ -15,6 +15,12 @@
 //   const { left } = pool.endHand();     // at the hand's end: reviews still running
 //   const { review, wallMs, partMs } = await done;
 //
+// With `second: true` (plan 2026-11-16 Task 58) each decision gets a second pass after its
+// review: the network plays the 4-discard round for the human's move and the first choice
+// ("second" parts, then a merge of all three readings). Second-pass work waits in its own
+// queue and runs only when no first-pass work is waiting; `done` then resolves after the
+// second pass, with the first pass's review and time beside it (`first`, `firstMs`).
+//
 // Node's worker_threads stand in for a browser's Web Workers here; the queue is the same.
 import { Worker } from "node:worker_threads";
 
@@ -31,9 +37,12 @@ export class ReviewPool {
    * @param {bigint} [o.seed]   the base seed (evreview's: position id keyed from it)
    * @param {string[]} o.readings the reference's readings (the module's review_readings)
    * @param {boolean} [o.app]  score the network's top moves and one played move (true), or every legal move
+   * @param {boolean} [o.second] run the second pass after each review (Task 58)
    */
-  constructor({ pkgDir, net, belief, threads, review = "review", seed = 1n, readings, app = true }) {
+  constructor({ pkgDir, net, belief, threads, review = "review", seed = 1n, readings, app = true, second = false }) {
     this.app = app;
+    this.second = second;
+    this.later = []; // second-pass tasks: run only when `queue` is empty
     this.review = review;
     this.seed = seed;
     this.readings = readings;
@@ -72,8 +81,8 @@ export class ReviewPool {
         reject,
         added: performance.now(),
         started: null,
-        rows: Object.fromEntries(this.readings.map((r) => [r, []])),
-        partMs: Object.fromEntries(this.readings.map((r) => [r, 0])),
+        rows: Object.fromEntries([...this.readings, "second"].map((r) => [r, []])),
+        partMs: Object.fromEntries([...this.readings, "second"].map((r) => [r, 0])),
         left: this.readings.length * this.threads,
       };
       this.open.add(d);
@@ -96,9 +105,9 @@ export class ReviewPool {
   }
 
   #dispatch() {
-    while (this.idle.length && this.queue.length) {
+    while (this.idle.length && (this.queue.length || this.later.length)) {
       const w = this.idle.pop();
-      const t = this.queue.shift();
+      const t = this.queue.length ? this.queue.shift() : this.later.shift();
       w.task = t;
       const d = t.d;
       d.started ??= performance.now();
@@ -107,7 +116,8 @@ export class ReviewPool {
         w.postMessage({ ...base, kind: "part", reading: t.reading, part: t.part, parts: this.threads });
       } else {
         const rows = (r) => concat(d.rows[r] ?? []);
-        w.postMessage({ ...base, kind: "merge", d4: rows("d4"), full: rows("full") });
+        const second = t.kind === "merge2" ? { second: rows("second") } : {};
+        w.postMessage({ ...base, kind: t.kind, d4: rows("d4"), full: rows("full"), ...second });
       }
     }
   }
@@ -123,7 +133,18 @@ export class ReviewPool {
     } else if (t.kind === "part") {
       d.rows[t.reading].push(m.out);
       d.partMs[t.reading] += m.ms;
-      if (--d.left === 0) this.queue.unshift({ kind: "merge", d });
+      if (--d.left === 0) {
+        if (t.reading === "second") this.later.unshift({ kind: "merge2", d });
+        else this.queue.unshift({ kind: "merge", d });
+      }
+    } else if (t.kind === "merge" && this.second) {
+      d.first = JSON.parse(m.out);
+      d.firstMs = performance.now() - d.started;
+      d.mergeMs = m.ms;
+      d.left = this.threads;
+      for (let part = 0; part < this.threads; part++) {
+        this.later.push({ kind: "part", d, reading: "second", part });
+      }
     } else {
       this.open.delete(d);
       const now = performance.now();
@@ -133,7 +154,9 @@ export class ReviewPool {
         waitMs: d.started - d.added,
         doneAt: now,
         partMs: d.partMs,
-        mergeMs: m.ms,
+        mergeMs: m.ms + (d.mergeMs ?? 0),
+        first: d.first ?? null,
+        firstMs: d.firstMs ?? null,
       });
     }
     this.#dispatch();
