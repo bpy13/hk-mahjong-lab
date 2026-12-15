@@ -219,6 +219,22 @@ ode_modules` is missing, npx asks whether to
   older files (`runs/p13_mistakes_stable`) have only `best` and `loss`, and
   `experiments/grading_lines_k2.py` then reports 0 repeats checked.
 
+## Task 57 (the review reads the result head), 2026-12-15
+
+- **The `review` reference reads `models/value-result.head`, which fits the app network only.**
+  The head reads the suit-shared network's 512 merged outputs; `ValueHead::fits` checks the
+  shape, not the weights, so another CNN of the same shape runs but reads nonsense. It was
+  exported from `runs/evgap/value-real-100k/value-real-ft.mjnn` with
+  `crates/search/examples/export_value_head.rs`, which checks the trunk and the policy against
+  `value-distilled.mjnn` (hash d23b3a4c…, the one hk-games ships) bit for bit. A dense test
+  network has no merged output: tests and `evreview` runs with one set `value_head: None`
+  (`evreview ... value_head=own`). A new app network needs a new head.
+- **`review_measure.py`'s stdout stops after the regret table; the full tables are in
+  `<out dir>/review-<label>.txt`.** It is a Windows Python: give it `C:/...` paths, not Git
+  Bash's `/c/...` ("--extra: no file"). Position ids repeat between the benchmark sets
+  (`runs/evcheck/main`, `big`) and the fresh set (`runs/evcheck/fresh`), so the two cannot share
+  one run; `experiments/review_pooled_share.py` pools the share over every legal move.
+
 ## Task 53 (the review timed as a phone would run it), 2026-12-13
 
 - **Build the SIMD WebAssembly in its own target folder.** `RUSTFLAGS="-C target-feature=+simd128"`

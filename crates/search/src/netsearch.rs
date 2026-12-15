@@ -42,7 +42,7 @@
 //! acting player's view, and determinizations are drawn from the sorted hidden
 //! pool, so two positions that differ only in hidden tiles give identical output.
 
-use crate::net::{Mlp, NetPolicy};
+use crate::net::{Mlp, NetPolicy, ValueHead};
 use crate::pimc::{
     clipped_weights, mean_se, weighted_mean_se, ActionStats, Analysis, LeafValue, Rollout, Sample,
 };
@@ -129,6 +129,14 @@ pub struct OptionScore {
     pub n: u32,
     /// Mean points for the acting player.
     pub mean: f64,
+    /// `mean`'s part from the layouts read by the value head at the leaf (each
+    /// other layout counts 0), over the same total weight; with
+    /// [`OptionScore::results`] it adds up to `mean` (plan 2026-11-16 Task 57).
+    /// 0 without a leaf.
+    pub value_reads: f64,
+    /// `mean`'s part from the layouts whose hand ended (before the leaf, or
+    /// played to the end), over the same total weight.
+    pub results: f64,
     /// Standard error of `mean`.
     pub se: f64,
     /// Fraction of samples the acting player won (a lower bound with a leaf).
@@ -262,6 +270,18 @@ impl NetSearch {
         })
     }
 
+    /// The same search with its leaf read by `head` (on this network's trunk)
+    /// instead of the network's own value head (plan 2026-11-16 Task 57). `Err`
+    /// for a search without a leaf, or a head that does not fit the network.
+    pub fn with_value_head(mut self, head: Arc<ValueHead>) -> Result<NetSearch, String> {
+        let leaf = self
+            .leaf
+            .take()
+            .ok_or("a value head needs a search with a leaf")?;
+        self.leaf = Some(leaf.with_head(head)?);
+        Ok(self)
+    }
+
     /// The settings.
     pub fn settings(&self) -> &SearchSettings {
         &self.settings
@@ -281,7 +301,7 @@ impl NetSearch {
     /// with `i % parts == part`, on the calling thread, with neither time limit
     /// nor stop. Returns one row a sample, flat: `[i, log weight, then for every
     /// scored move (in the order [`NetSearch::merge_parts`] expects) its points,
-    /// win, deal-in, draw (1 or 0)]`.
+    /// win, deal-in, draw, value read (1 or 0)]`.
     ///
     /// # Panics
     /// Panics if the hand is over or `part >= parts`.
@@ -300,7 +320,13 @@ impl NetSearch {
             let (log_w, row) = self.sample(state, seat, &moves, i);
             flat.extend([i as f64, log_w]);
             for x in row {
-                flat.extend([x.points, x.win.into(), x.deal_in.into(), x.draw.into()]);
+                flat.extend([
+                    x.points,
+                    x.win.into(),
+                    x.deal_in.into(),
+                    x.draw.into(),
+                    x.value_read.into(),
+                ]);
             }
         }
         flat
@@ -316,7 +342,7 @@ impl NetSearch {
         rows: &[f64],
     ) -> Result<NetAnalysis, String> {
         let moves = self.candidates(state, forced);
-        let width = 2 + 4 * moves.len();
+        let width = 2 + 5 * moves.len();
         if !rows.len().is_multiple_of(width) {
             return Err(format!("{} numbers is not rows of {width}", rows.len()));
         }
@@ -328,12 +354,13 @@ impl NetSearch {
                 .filter(|s| s.is_none())
                 .ok_or(format!("sample {i} is out of range or twice"))?;
             let row = r[2..]
-                .chunks(4)
+                .chunks(5)
                 .map(|x| Sample {
                     points: x[0],
                     win: x[1] != 0.0,
                     deal_in: x[2] != 0.0,
                     draw: x[3] != 0.0,
+                    value_read: x[4] != 0.0,
                 })
                 .collect();
             *slot = Some((r[1], row));
@@ -560,6 +587,20 @@ impl NetSearch {
         let means: Vec<(f64, f64)> = (0..moves.len())
             .map(|c| stat(&samples.iter().map(|s| s[c].points).collect::<Vec<_>>()))
             .collect();
+        // The mean's part from value reads (`true`) or results (`false`).
+        let part = |c: usize, value_read: bool| {
+            let xs: Vec<f64> = samples
+                .iter()
+                .map(|s| {
+                    if s[c].value_read == value_read {
+                        s[c].points
+                    } else {
+                        0.0
+                    }
+                })
+                .collect();
+            stat(&xs).0
+        };
         let best = (0..moves.len())
             .max_by(|&a, &b| means[a].0.total_cmp(&means[b].0).then(b.cmp(&a)))
             .expect("at least one move");
@@ -577,6 +618,8 @@ impl NetSearch {
                     forced,
                     n: samples.len() as u32,
                     mean: means[c].0,
+                    value_reads: part(c, true),
+                    results: part(c, false),
                     se: means[c].1,
                     win_rate: rate(c, |s| s.win),
                     deal_in_rate: rate(c, |s| s.deal_in),
@@ -677,7 +720,7 @@ mod tests {
     }
 
     /// Bit-level fingerprint of an analysis.
-    fn key(a: &NetAnalysis) -> Vec<(Action, u64, u64, u64, u64)> {
+    fn key(a: &NetAnalysis) -> Vec<(Action, u64, u64, u64, u64, u64, u64)> {
         a.options
             .iter()
             .map(|o| {
@@ -687,9 +730,55 @@ mod tests {
                     o.se.to_bits(),
                     o.to_best.to_bits(),
                     o.to_net_se.to_bits(),
+                    o.value_reads.to_bits(),
+                    o.results.to_bits(),
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn value_reads_and_results_add_up_to_the_mean() {
+        // Task 57: the review multiplies the two parts of a leaf search's mean apart.
+        // A deep leaf lets many layouts end the hand first, so both parts occur.
+        let belief = Arc::new(
+            crate::BeliefModel::load(
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/belief.mjnn"),
+            )
+            .unwrap(),
+        );
+        let (mut reads, mut results) = (0, 0);
+        for (leaf_depth, belief) in [
+            (Some(40), WorldSampler::BestOfK),
+            (Some(40), WorldSampler::belief(belief, true)),
+            (None, WorldSampler::BestOfK),
+        ] {
+            let s = search(SearchSettings {
+                samples: 16,
+                leaf_depth,
+                belief,
+                threads: 1,
+                seed: 2,
+                ..SearchSettings::default()
+            });
+            for st in positions(4) {
+                for o in s.analyse(&st, &[]).options {
+                    assert!(
+                        (o.value_reads + o.results - o.mean).abs() < 1e-9,
+                        "{} + {} != {}",
+                        o.value_reads,
+                        o.results,
+                        o.mean
+                    );
+                    if leaf_depth.is_none() {
+                        assert_eq!((o.value_reads, o.results), (0.0, o.mean));
+                    }
+                    reads += usize::from(o.value_reads != 0.0);
+                    results += usize::from(o.results != 0.0);
+                }
+            }
+        }
+        assert!(reads > 0 && results > 0, "{reads} reads, {results} results");
     }
 
     #[test]

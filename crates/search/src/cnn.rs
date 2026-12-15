@@ -445,11 +445,40 @@ impl SuitCnn {
         (pooled, ctx)
     }
 
-    /// One forward pass: policy (134), target (45) and value (4) outputs.
+    /// The merged output `z` every head reads ([`Self::merge_len`] values).
     ///
     /// # Panics
     /// Panics if `input` is shorter than [`Self::input_len`].
-    pub fn forward(&self, input: &[f32]) -> Vec<f32> {
+    pub fn merged(&self, input: &[f32]) -> Vec<f32> {
+        self.trunk(input).2
+    }
+
+    /// Length of [`Self::merged`]'s output.
+    pub fn merge_len(&self) -> usize {
+        self.merge.out
+    }
+
+    /// The value head's two layers as an MJNN v2 file (no inputs, output `value`):
+    /// what [`crate::net::ValueHead`] loads.
+    pub fn value_head_bytes(&self) -> Vec<u8> {
+        let mut b = b"MJNN".to_vec();
+        let u32s = |b: &mut Vec<u8>, xs: &[usize]| {
+            xs.iter().for_each(|&x| b.extend((x as u32).to_le_bytes()))
+        };
+        u32s(&mut b, &[2, 0, 1, 5]);
+        b.extend(b"value");
+        u32s(&mut b, &[0, VALUE_LEN, 2]);
+        for l in [&self.value1, &self.value2] {
+            u32s(&mut b, &[l.out, l.inp]);
+            l.w.iter()
+                .chain(&l.b)
+                .for_each(|x| b.extend(x.to_le_bytes()));
+        }
+        b
+    }
+
+    /// The suit tower's output per suit, the pooled suits and the merged output `z`.
+    fn trunk(&self, input: &[f32]) -> ([Vec<f32>; 3], [Vec<f32>; 3], Vec<f32>) {
         let (c, k) = (self.channels, self.kernel);
         let pad = k / 2;
         let planes = self.planes;
@@ -504,6 +533,16 @@ impl SuitCnn {
         let (pooled, merge_in) = self.pool(&y, &h);
         let mut z = vec![0.0f32; self.merge.out];
         self.merge.apply(&merge_in, &mut z, true);
+        (y, pooled, z)
+    }
+
+    /// One forward pass: policy (134), target (45) and value (4) outputs.
+    ///
+    /// # Panics
+    /// Panics if `input` is shorter than [`Self::input_len`].
+    pub fn forward(&self, input: &[f32]) -> Vec<f32> {
+        let c = self.channels;
+        let (y, pooled, z) = self.trunk(input);
 
         let mut out = vec![0.0f32; OUTPUT_LEN];
         // Policy: suited tiles.

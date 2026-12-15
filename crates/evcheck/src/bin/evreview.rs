@@ -6,18 +6,20 @@
 //! ```text
 //! evreview net=<value net .mjnn> belief=<belief .mjnn> positions=<positions.jsonl>
 //!          out=<rows.jsonl> [review=review] [d4_layouts=N] [full_layouts=N]
-//!          [seed=1] [from=0] [to=N] [threads=T]
+//!          [seed=1] [from=0] [to=N] [threads=T] [value_head=result|own]
 //! ```
 //!
-//! One row a position: `{"id", "moves": [{"move", "ev", "liking", "d4", "full",
-//! "loss", "percent", "grade"}], "network", "best", "complete", "d4_layouts",
+//! One row a position: `{"id", "moves": [{"move", "ev", "liking", "d4", "d4_value",
+//! "d4_result", "full", "loss", "percent", "grade"}], "network", "best", "complete", "d4_layouts",
 //! "full_layouts", "s"}`, `move` the action code and `ev` the review's EV less the
 //! network's first choice's, in points; `s` is the seconds the call took on one
 //! thread. The seed of position `id` is `keyed(seed, id, 0, 77)`, the one `evgrid`
 //! gives the steady search, so the readings equal `evgrid`'s `fast.d4` (first
 //! `d4_layouts` layouts) and `fast.full` of its `belief` source for the same
 //! `seed`. A position where a win is legal is left out (the scorer leaves it out
-//! too). `d4_layouts` and `full_layouts` override the reference's layouts (tests).
+//! too). `d4_layouts` and `full_layouts` override the reference's layouts (tests);
+//! `value_head` names the head the value reads use (`own`: the network's own;
+//! Task 57's `review` names `result`, which fits the app network's trunk only).
 //! Rows already in `out` are kept and their positions skipped, so the same
 //! command resumes a stopped run. `threads` defaults to `HKQ_THREADS`, else 1.
 
@@ -104,7 +106,7 @@ fn review_row(
         .map(|m| {
             json!({
                 "move": m.action.code(), "ev": m.ev, "liking": m.liking,
-                "d4": m.d4, "full": m.full, "loss": round4(m.loss),
+                "d4": m.d4, "d4_value": m.d4_value, "d4_result": m.d4_result, "full": m.full, "loss": round4(m.loss),
                 "percent": round4(m.percent), "grade": m.grade,
             })
         })
@@ -126,6 +128,11 @@ fn main() {
     let mut spec = review_spec(a.get("review").map_or("review", String::as_str)).clone();
     spec.d4_layouts = num(&a, "d4_layouts", spec.d4_layouts);
     spec.full_layouts = num(&a, "full_layouts", spec.full_layouts);
+    match a.get("value_head").map(String::as_str) {
+        None => {}
+        Some("own") => spec.value_head = None,
+        Some(name) => spec.value_head = Some(name.to_string()),
+    }
     let seed: u64 = num(&a, "seed", 1);
     let path = text(&a, "positions");
     let positions: Vec<Position> = std::fs::read_to_string(path)

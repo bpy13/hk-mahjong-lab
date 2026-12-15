@@ -102,6 +102,8 @@ fn the_reviews_readings_equal_evgrids() {
         format!("out={}", s(&rows)),
         format!("d4_layouts={D4}"),
         format!("full_layouts={FULL}"),
+        // The tiny network has no trunk for `review`'s result head.
+        "value_head=own".into(),
     ]);
     run(env!("CARGO_BIN_EXE_evreview"), &b);
 

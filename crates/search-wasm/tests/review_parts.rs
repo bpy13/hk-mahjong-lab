@@ -67,6 +67,8 @@ fn parts_merged_equal_the_engines_review() {
         let spec = ReviewSpec {
             d4_layouts: review_spec(name).d4_layouts.min(8),
             full_layouts: 16,
+            // The tiny network has no trunk for `review`'s result head.
+            value_head: None,
             ..review_spec(name).clone()
         };
         for d in &decisions {
@@ -105,6 +107,7 @@ fn parts_merged_equal_the_engines_review() {
     let spec = ReviewSpec {
         d4_layouts: 8,
         full_layouts: 16,
+        value_head: None,
         ..review_spec("review").clone()
     };
     let line = lines

@@ -423,6 +423,28 @@ impl Mlp {
         x
     }
 
+    /// The suit-shared CNN's merged output, the input of its heads (`None` for a
+    /// dense network). Input as [`Mlp::forward`].
+    pub fn merged(&self, features: &[f32]) -> Option<Vec<f32>> {
+        match &self.body {
+            Body::Cnn(c) => {
+                let mut x = features.to_vec();
+                x.resize(self.input_len(), 0.0);
+                Some(c.merged(&x))
+            }
+            Body::Dense(_) => None,
+        }
+    }
+
+    /// The suit-shared CNN's own value head as a [`ValueHead`] file (`None` for a
+    /// dense network).
+    pub fn value_head_bytes(&self) -> Option<Vec<u8>> {
+        match &self.body {
+            Body::Cnn(c) => Some(c.value_head_bytes()),
+            Body::Dense(_) => None,
+        }
+    }
+
     /// [`Mlp::encode_input`] followed by [`Mlp::forward`].
     pub fn forward_state(&self, state: &State) -> Vec<f32> {
         self.forward(&self.encode_input(state))
@@ -472,6 +494,60 @@ impl Policy<State> for NetPolicy {
             .max_by(|&a, &b| s[a].total_cmp(&s[b]))
             .expect("non-empty");
         legal[best]
+    }
+}
+
+/// A value head stored apart from its network (plan 2026-11-16 Task 57): the
+/// suit-shared CNN's two value layers trained anew on the same frozen trunk, read
+/// from that trunk's merged output ([`Mlp::merged`]). Its file is MJNN v2 with no
+/// inputs, one output slice `value` (4 wide) and two dense layers
+/// ([`Mlp::value_head_bytes`] writes one). Its outputs are four relative-seat
+/// values with the mean taken off, as the network's own `value` slice.
+///
+/// The head is only meaningful on the trunk it was trained on; [`ValueHead::fits`]
+/// checks the shapes, not the weights.
+#[derive(Debug)]
+pub struct ValueHead(Mlp);
+
+impl ValueHead {
+    /// Parses a head file.
+    pub fn from_bytes(bytes: &[u8]) -> Result<ValueHead, String> {
+        let m = Mlp::from_bytes(bytes)?;
+        let two_layers = matches!(&m.body, Body::Dense(l) if l.len() == 2);
+        if m.version != 2
+            || !m.inputs.is_empty()
+            || !two_layers
+            || m.outputs.len() != 1
+            || m.output("value") != Some(0..4)
+            || m.output_len() != 4
+        {
+            return Err(
+                "a value head file has no inputs, two layers and one 4-wide `value` output".into(),
+            );
+        }
+        Ok(ValueHead(m))
+    }
+
+    /// `Ok` when `net` is a suit-shared CNN whose merged output this head reads.
+    pub fn fits(&self, net: &Mlp) -> Result<(), String> {
+        match &net.body {
+            Body::Cnn(c) if c.merge_len() == self.0.input_len() => Ok(()),
+            _ => Err(format!(
+                "the value head reads a suit-shared network's {} merged outputs",
+                self.0.input_len()
+            )),
+        }
+    }
+
+    /// The four relative-seat values of `net`'s input `features` (see [`Mlp::forward`]).
+    ///
+    /// # Panics
+    /// Panics unless [`ValueHead::fits`] `net`.
+    pub fn values(&self, net: &Mlp, features: &[f32]) -> [f32; 4] {
+        let z = net.merged(features).expect("a suit-shared network");
+        let v = self.0.forward(&z);
+        let mean = v.iter().sum::<f32>() / 4.0;
+        std::array::from_fn(|i| v[i] - mean)
     }
 }
 
@@ -659,5 +735,40 @@ mod tests {
             checked += 1;
         }
         assert!(checked >= 20);
+    }
+
+    /// Plan 2026-11-16 Task 57: a CNN's own value layers stored apart as a
+    /// [`ValueHead`] read the same values, bit for bit, as the network's `value`
+    /// output; the leaf reads the same points through either.
+    #[test]
+    fn a_value_head_apart_reads_as_the_networks_own() {
+        use crate::pimc::LeafValue;
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/stage-imitation.mjnn");
+        let net = Arc::new(Mlp::load(&path).expect("models/stage-imitation.mjnn is in git"));
+        let head = Arc::new(ValueHead::from_bytes(&net.value_head_bytes().unwrap()).unwrap());
+        let own = LeafValue::new(Arc::clone(&net), 4).unwrap();
+        let apart = own.clone().with_head(Arc::clone(&head)).unwrap();
+        let range = net.output("value").unwrap();
+        let mut checked = 0;
+        for seed in 0..12 {
+            let Some(s) = mid_hand(seed, 8 + (seed as usize * 5) % 50) else {
+                continue;
+            };
+            let x = net.encode_input(&s);
+            assert_eq!(head.values(&net, &x)[..], net.forward(&x)[range.clone()]);
+            for seat in 0..4 {
+                assert_eq!(
+                    own.points(&s, seat).to_bits(),
+                    apart.points(&s, seat).to_bits()
+                );
+            }
+            checked += 1;
+        }
+        assert!(checked >= 6);
+        // A dense network has no merged output for a head to read; a network file
+        // is not a head file.
+        let dense = Mlp::from_bytes(&tiny_v2()).unwrap();
+        assert!(head.fits(&dense).is_err() && dense.value_head_bytes().is_none());
+        assert!(ValueHead::from_bytes(&tiny_v2()).is_err());
     }
 }

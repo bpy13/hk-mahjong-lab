@@ -67,7 +67,7 @@
 //! ended before their leaf, so they are lower bounds under `leaf=value`.
 
 use crate::bots::{best_discard, Bot, Fast, Metric, Value};
-use crate::net::Mlp;
+use crate::net::{Mlp, ValueHead};
 use crate::view::SeatView;
 use crate::world::sample_world_from;
 pub use crate::world::WorldSampler;
@@ -175,6 +175,9 @@ pub(crate) struct Sample {
     pub(crate) win: bool,
     pub(crate) deal_in: bool,
     pub(crate) draw: bool,
+    /// `points` is a value read at the leaf, not the hand's result (plan
+    /// 2026-11-16 Task 57: the review multiplies the two kinds apart).
+    pub(crate) value_read: bool,
 }
 
 impl Sample {
@@ -185,6 +188,7 @@ impl Sample {
             win: r.wins.iter().any(|w| w.seat == seat),
             deal_in: r.wins.iter().any(|w| !w.self_drawn && w.paid_by[seat] > 0),
             draw: r.wins.is_empty(),
+            value_read: false,
         }
     }
 }
@@ -200,27 +204,51 @@ pub struct LeafValue {
     pub net: Arc<Mlp>,
     /// Discards (by any seat) played in the rollout before the leaf.
     pub depth: usize,
+    /// A value head read in place of the network's own (plan 2026-11-16 Task 57:
+    /// the review's result head); `None` reads the network's `value` output.
+    pub head: Option<Arc<ValueHead>>,
 }
 
 impl LeafValue {
     /// A leaf evaluator; `Err` if `net` has no four-wide `value` output.
     pub fn new(net: Arc<Mlp>, depth: usize) -> Result<LeafValue, String> {
         match net.output("value") {
-            Some(r) if r.len() == 4 => Ok(LeafValue { net, depth }),
+            Some(r) if r.len() == 4 => Ok(LeafValue {
+                net,
+                depth,
+                head: None,
+            }),
             _ => Err("leaf=value needs a network with a 4-wide `value` output (MJNN v3)".into()),
         }
     }
 
+    /// The same leaf read by `head` (on the network's trunk) instead of the
+    /// network's own value head; `Err` unless the head fits the network.
+    pub fn with_head(self, head: Arc<ValueHead>) -> Result<LeafValue, String> {
+        head.fits(&self.net)?;
+        Ok(LeafValue {
+            head: Some(head),
+            ..self
+        })
+    }
+
     /// The expected final points of `seat` in `state` (a hand in progress),
-    /// read from the value head of the player to act (relative seats).
+    /// read from the value head of the player to act (relative seats). Either
+    /// head's output is on the squashed scale and turned back the same way.
     ///
     /// # Panics
     /// Panics if the hand is over.
     pub fn points(&self, state: &State, seat: usize) -> f64 {
         let me = state.current_player().expect("hand in progress");
-        let out = self.net.forward_state(state);
-        let range = self.net.output("value").expect("checked in new");
-        let y = out[range.start + (seat + 4 - me) % 4] as f64;
+        let rel = (seat + 4 - me) % 4;
+        let y = match &self.head {
+            Some(h) => h.values(&self.net, &self.net.encode_input(state))[rel] as f64,
+            None => {
+                let out = self.net.forward_state(state);
+                let range = self.net.output("value").expect("checked in new");
+                out[range.start + rel] as f64
+            }
+        };
         y.signum() * VALUE_LOG_SCALE * y.abs().exp_m1()
     }
 
@@ -267,6 +295,7 @@ impl LeafValue {
         if self.run_to_leaf(state, rollout, rng, seat) {
             Sample {
                 points: self.points(state, seat),
+                value_read: true,
                 ..Sample::default()
             }
         } else {

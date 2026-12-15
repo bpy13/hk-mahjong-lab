@@ -16,7 +16,7 @@ use mahjong_search::pimc::pimc_with_sampler;
 use mahjong_search::world::{default_tilt, WorldSampler, BELIEF_DRAWS};
 use mahjong_search::{
     shortlist, Analysis, BeliefModel, Mlp, NetAnalysis, NetSearch, PimcConfig, Rollout,
-    RolloutKind, SearchSettings,
+    RolloutKind, SearchSettings, ValueHead,
 };
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -185,10 +185,19 @@ pub struct ReviewSpec {
     pub d4_layouts: usize,
     /// Layouts of the play-outs to the end of the hand.
     pub full_layouts: usize,
+    /// The value head the look-ahead reads: `None` the network's own (the
+    /// distilled head), or a head shipped with the engine ([`value_head`]; Task 57:
+    /// `result`).
+    #[serde(default)]
+    pub value_head: Option<String>,
     /// Multiplier of ln(liking(m) / liking(f)).
     pub liking: f64,
-    /// Multiplier of the look-ahead reading's difference.
-    pub d4: f64,
+    /// Multiplier of the difference of the look-ahead reading's value reads
+    /// ([`OptionScore::value_reads`](mahjong_search::OptionScore::value_reads)).
+    pub d4_value: f64,
+    /// Multiplier of the difference of the look-ahead reading's results reached
+    /// inside the round. Equal to `d4_value`, the two multiply the whole reading.
+    pub d4_result: f64,
     /// Multiplier of the play-outs' difference.
     pub full: f64,
     /// The multipliers when a stop comes after the look-ahead and before the
@@ -206,7 +215,26 @@ pub struct ReviewSpec {
 #[serde(deny_unknown_fields)]
 pub struct StoppedMultipliers {
     pub liking: f64,
-    pub d4: f64,
+    pub d4_value: f64,
+    pub d4_result: f64,
+}
+
+/// The value heads shipped with the engine, by the name a review's `value_head`
+/// gives. `result` (plan 2026-11-16 Task 57, `docs/study-results/2026-12-15-review-late.md`
+/// section 8): a head of the app network's shape trained on the real results of
+/// 100,000 self-play hands, on the app network's frozen trunk; written by
+/// `crates/search/examples/export_value_head.rs`.
+pub fn value_head(name: &str) -> Result<Arc<ValueHead>, String> {
+    static RESULT: OnceLock<Arc<ValueHead>> = OnceLock::new();
+    match name {
+        "result" => Ok(Arc::clone(RESULT.get_or_init(|| {
+            Arc::new(
+                ValueHead::from_bytes(include_bytes!("../../../models/value-result.head"))
+                    .expect("models/value-result.head parses (checked by the tests)"),
+            )
+        }))),
+        other => Err(format!("no value head {other:?}")),
+    }
 }
 
 /// Everything in `engine-settings.json`.
@@ -420,6 +448,10 @@ pub struct ReviewMove {
     pub liking: f64,
     /// The look-ahead reading's mean points (`None` when the reference has none).
     pub d4: Option<f64>,
+    /// Its parts: from value reads, and from results reached inside the round
+    /// (together `d4`; Task 57).
+    pub d4_value: Option<f64>,
+    pub d4_result: Option<f64>,
     /// The play-outs to the end's mean points (`None` when not run to the end).
     pub full: Option<f64>,
     /// The review's EV less that of the network's first choice, in points.
@@ -465,8 +497,13 @@ impl Reviewed {
 /// search's own (its layouts, its fast bots, the value head after `leaf_depth`
 /// discards: the same numbers as [`ranked`] for the same seed and layouts); the
 /// play-outs to the end use the same sampler and generators on `full_layouts`
-/// layouts. A move's EV less the network's first choice f's is
-/// `liking x ln(p(m) / p(f)) + d4 x (d4(m) - d4(f)) + full x (full(m) - full(f))`,
+/// layouts. The look-ahead's mean splits into the part from value reads `v` and
+/// the part from results reached inside the round `r` (Task 57), and its value
+/// reads use the reference's `value_head`. A move's EV less the network's first
+/// choice f's is
+///
+/// `liking x ln(p(m) / p(f)) + d4_value x (v(m) - v(f)) + d4_result x (r(m) - r(f)) + full x (full(m) - full(f))`,
+///
 /// cut off at 0 (f's) when the reference sets `cap_first_choice` (Task 55).
 /// `stop` (or `time_limit`) ending the play-outs to the end early leaves the
 /// liking and the look-ahead with the `if_stopped` multipliers; a reference
@@ -507,31 +544,38 @@ pub fn review_with(
     extra: &[Action],
     stop: &Arc<AtomicBool>,
 ) -> Result<Reviewed, String> {
-    let run = |s: &SearchSpec, limit: Option<Duration>| {
-        // The seed as `ranked_with` hands it on, so the look-ahead is steady's own.
-        search(net, s, belief, seed ^ 0x5EED, limit, Some(stop)).analyse(state, extra)
-    };
     let d4 = if spec.d4_layouts > 0 {
-        check_value_head(net)?;
-        Some(run(&reading_spec(spec, true), time_limit))
+        let s = reading_search(spec, net, belief, seed, time_limit, Some(stop), true)?;
+        Some(s.analyse(state, extra))
     } else {
         None
     };
     let d4_done = d4.as_ref().is_none_or(|a| a.samples >= spec.d4_layouts);
-    let full = (d4_done && !stop.load(std::sync::atomic::Ordering::Relaxed)).then(|| {
+    let full = if d4_done && !stop.load(std::sync::atomic::Ordering::Relaxed) {
         let spent = d4.as_ref().map_or(Duration::ZERO, |a| a.elapsed);
-        run(
-            &reading_spec(spec, false),
-            time_limit.map(|t| t.saturating_sub(spent)),
-        )
-    });
+        let limit = time_limit.map(|t| t.saturating_sub(spent));
+        let s = reading_search(spec, net, belief, seed, limit, Some(stop), false)?;
+        Some(s.analyse(state, extra))
+    } else {
+        None
+    };
     Ok(review_from(spec, d4.as_ref(), full.as_ref()))
 }
 
-/// The search settings of one reading of `spec`: the look-ahead (`d4`) or the
-/// play-outs to the end.
-fn reading_spec(spec: &ReviewSpec, d4: bool) -> SearchSpec {
-    SearchSpec {
+/// The search of one reading of `spec`: the look-ahead (`d4`, read by the
+/// review's value head) or the play-outs to the end. The seed is handed on as
+/// `ranked_with` does, so the look-ahead plays steady's own layouts. Errors
+/// when the look-ahead needs a value head the network lacks or cannot read.
+fn reading_search(
+    spec: &ReviewSpec,
+    net: &Arc<Mlp>,
+    belief: Option<&Arc<BeliefModel>>,
+    seed: u64,
+    time_limit: Option<Duration>,
+    stop: Option<&Arc<AtomicBool>>,
+    d4: bool,
+) -> Result<NetSearch, String> {
+    let reading = SearchSpec {
         candidates: spec.candidates,
         samples: if d4 {
             spec.d4_layouts
@@ -541,13 +585,14 @@ fn reading_spec(spec: &ReviewSpec, d4: bool) -> SearchSpec {
         rollout: spec.rollout.clone(),
         leaf_depth: d4.then_some(spec.leaf_depth),
         z: 0.0,
+    };
+    if d4 && net.output("value").is_none() {
+        return Err("the review reads the value head, and the network has none".into());
     }
-}
-
-fn check_value_head(net: &Arc<Mlp>) -> Result<(), String> {
-    match net.output("value") {
-        Some(_) => Ok(()),
-        None => Err("the review reads the value head, and the network has none".into()),
+    let s = search(net, &reading, belief, seed ^ 0x5EED, time_limit, stop);
+    match (&spec.value_head, d4) {
+        (Some(name), true) => s.with_value_head(value_head(name)?),
+        _ => Ok(s),
     }
 }
 
@@ -563,23 +608,15 @@ pub fn review_searches(
     belief: Option<&Arc<BeliefModel>>,
     seed: u64,
 ) -> Result<(Option<NetSearch>, NetSearch), String> {
-    let make = |d4: bool| {
-        search(
-            net,
-            &reading_spec(spec, d4),
-            belief,
-            seed ^ 0x5EED,
-            None,
-            None,
-        )
-    };
     let d4 = if spec.d4_layouts > 0 {
-        check_value_head(net)?;
-        Some(make(true))
+        Some(reading_search(spec, net, belief, seed, None, None, true)?)
     } else {
         None
     };
-    Ok((d4, make(false)))
+    Ok((
+        d4,
+        reading_search(spec, net, belief, seed, None, None, false)?,
+    ))
 }
 
 /// The review's sum of the readings `d4` and `full` (either may be missing or
@@ -593,17 +630,19 @@ pub fn review_from(
     let full_done = full.is_some_and(|a| a.samples >= spec.full_layouts);
     // The play-outs to the end count when finished, or when they are the only reading.
     let use_full = full_done || (d4.is_none() && full.is_some());
-    let (k_liking, k_d4, k_full) = if use_full {
-        (spec.liking, spec.d4, spec.full)
+    let (k_liking, k_value, k_result, k_full) = if use_full {
+        (spec.liking, spec.d4_value, spec.d4_result, spec.full)
     } else {
         let s = spec
             .if_stopped
             .as_ref()
             .expect("a review with a look-ahead names its if_stopped multipliers");
-        (s.liking, s.d4, 0.0)
+        (s.liking, s.d4_value, s.d4_result, 0.0)
     };
     let base = d4.or(full).expect("a review runs at least one reading");
     let mean = |a: Option<&NetAnalysis>, m: Action| a.and_then(|a| a.get(m)).map(|o| o.mean);
+    let value_reads = |m: Action| d4.and_then(|a| a.get(m)).map(|o| o.value_reads);
+    let results = |m: Action| d4.and_then(|a| a.get(m)).map(|o| o.results);
     let f = base.network;
     let ln_liking = |p: f64| p.max(LIKING_FLOOR).ln();
     let liking_f = base.get(f).expect("the network's move is scored").prior;
@@ -619,7 +658,8 @@ pub fn review_from(
                 _ => 0.0,
             };
             let sum = k_liking * (ln_liking(o.prior) - ln_liking(liking_f))
-                + k_d4 * diff(d4_m, mean(d4, f))
+                + k_value * diff(value_reads(o.action), value_reads(f))
+                + k_result * diff(results(o.action), results(f))
                 + if use_full {
                     k_full * diff(full_m, mean(full, f))
                 } else {
@@ -636,6 +676,8 @@ pub fn review_from(
                 action: o.action,
                 liking: o.prior,
                 d4: d4_m,
+                d4_value: value_reads(o.action),
+                d4_result: results(o.action),
                 full: full_m.filter(|_| use_full),
                 ev,
                 loss: 0.0,
@@ -743,23 +785,42 @@ mod tests {
 
     #[test]
     fn the_review_references_are_the_studys_fit() {
-        // Task 55: the fit on 1,974 new positions against play-outs from the real
-        // hands, 512 play-outs to the end, the cut on (review-exact.md, section 8).
+        // Task 55: 512 play-outs to the end, the cut on (review-exact.md, section 8).
+        // Task 57: the result head, value reads and results multiplied apart, the
+        // fit on the 1,974 fitting positions (review-late.md, section 8).
         let r = review_spec("review");
         assert_eq!(
             (r.candidates, r.rollout.as_str(), r.leaf_depth),
             (3, "fast", 4)
         );
         assert_eq!((r.d4_layouts, r.full_layouts), (64, 512));
-        assert_eq!((r.liking, r.d4, r.full), (0.107, 0.779, 0.374));
+        assert_eq!(r.value_head.as_deref(), Some("result"));
+        assert_eq!(
+            (r.liking, r.d4_value, r.d4_result, r.full),
+            (0.070, 0.761, 0.618, 0.150)
+        );
         let s = r
             .if_stopped
             .as_ref()
             .expect("a look-ahead names if_stopped");
-        assert_eq!((s.liking, s.d4), (0.191, 1.356));
+        assert_eq!((s.liking, s.d4_value, s.d4_result), (0.085, 0.923, 0.725));
+        // Every other search is unchanged.
         let n = review_spec("review-no-value");
         assert_eq!((n.d4_layouts, n.full_layouts), (0, 1024));
-        assert_eq!((n.liking, n.full), (0.107, 0.632));
+        assert_eq!(n.value_head, None);
+        assert_eq!(
+            (n.liking, n.d4_value, n.d4_result, n.full),
+            (0.107, 0.0, 0.0, 0.632)
+        );
+        assert_eq!(engine_settings().reviews.len(), 2);
+        // The shipped head reads 512 merged outputs, as the app network's trunk gives.
+        let head = value_head("result").unwrap();
+        let bytes = include_bytes!("../../../models/value-result.head");
+        // "MJNN", the name `value`, 11 u32 of header, then 512 -> 256 -> 4 in f32.
+        let floats = 256 * 512 + 256 + 4 * 256 + 4;
+        assert_eq!(bytes.len(), 4 + 5 + 4 * (11 + floats));
+        assert!(value_head("distilled").is_err());
+        assert!(head.fits(&tiny_value_net()).is_err());
         assert!(r.cap_first_choice && n.cap_first_choice);
         assert_eq!(engine_settings().accuracy_scale, 8.66);
         // The look-ahead is steady's own search.
@@ -819,29 +880,45 @@ mod tests {
         s
     }
 
-    /// A small reference (fewer layouts) with the study's multipliers.
+    /// A small reference (fewer layouts) with the study's multipliers. The tiny
+    /// dense network has no trunk for the result head, so its value reads are the
+    /// network's own (the head is tested in the search crate and below on a CNN).
     fn small(d4_layouts: usize, full_layouts: usize) -> ReviewSpec {
         ReviewSpec {
             d4_layouts,
             full_layouts,
+            value_head: None,
             ..review_spec("review").clone()
         }
     }
 
+    /// `review`'s multipliers (liking, value reads, results, play-outs to the end).
+    const K: (f64, f64, f64, f64) = (0.070, 0.761, 0.618, 0.150);
+    /// Its multipliers when stopped before the play-outs to the end.
+    const K_STOPPED: (f64, f64, f64, f64) = (0.085, 0.923, 0.725, 0.0);
+
     /// Checks every move against the sum with multipliers `k`, cut off at the
     /// first choice's EV (0) as every reference of the settings does.
-    fn check_sum(r: &Reviewed, k: (f64, f64, f64)) {
+    fn check_sum(r: &Reviewed, k: (f64, f64, f64, f64)) {
         check_sum_cut(r, k, true);
     }
 
-    fn check_sum_cut(r: &Reviewed, k: (f64, f64, f64), cap: bool) {
+    fn check_sum_cut(r: &Reviewed, k: (f64, f64, f64, f64), cap: bool) {
         let f = r.get(r.network).expect("the network's move");
         let ln = |p: f64| p.max(LIKING_FLOOR).ln();
         let best = r.best().ev;
         for m in &r.moves {
+            // The two parts of the look-ahead add up to the whole reading.
+            match (m.d4, m.d4_value, m.d4_result) {
+                (Some(d), Some(v), Some(x)) => assert!((v + x - d).abs() < 1e-9),
+                (None, None, None) => {}
+                other => panic!("{other:?}"),
+            }
+            let part = |x: Option<f64>, y: Option<f64>| x.unwrap_or(0.0) - y.unwrap_or(0.0);
             let sum = k.0 * (ln(m.liking) - ln(f.liking))
-                + k.1 * (m.d4.unwrap_or(0.0) - f.d4.unwrap_or(0.0))
-                + k.2 * (m.full.unwrap_or(0.0) - f.full.unwrap_or(0.0));
+                + k.1 * part(m.d4_value, f.d4_value)
+                + k.2 * part(m.d4_result, f.d4_result)
+                + k.3 * part(m.full, f.full);
             let want = if cap { sum.min(0.0) } else { sum };
             assert!(
                 (m.ev - want).abs() < 1e-9,
@@ -856,7 +933,11 @@ mod tests {
         assert_eq!(f.ev, 0.0);
         assert_eq!((r.best().percent, r.best().grade), (100.0, "best"));
         if cap {
-            assert_eq!(r.best().action, r.network, "the first choice is listed best");
+            assert_eq!(
+                r.best().action,
+                r.network,
+                "the first choice is listed best"
+            );
         }
     }
 
@@ -878,8 +959,8 @@ mod tests {
             let legal = s.legal_actions_vec();
             let r0 = review_with(&uncut, &net, None, &s, seed, None, &legal, &stop).unwrap();
             let r1 = review_with(&cut, &net, None, &s, seed, None, &legal, &stop).unwrap();
-            check_sum_cut(&r0, (0.107, 0.779, 0.374), false);
-            check_sum(&r1, (0.107, 0.779, 0.374));
+            check_sum_cut(&r0, K, false);
+            check_sum(&r1, K);
             for m in r0.moves.iter().filter(|m| m.ev > 0.0) {
                 ahead += 1;
                 let c = r1.get(m.action).unwrap();
@@ -909,7 +990,7 @@ mod tests {
                 legal.len(),
                 "every legal move as an extra move"
             );
-            check_sum(&r, (0.107, 0.779, 0.374));
+            check_sum(&r, K);
             // The look-ahead is the steady search's own numbers for the same seed.
             let steady = SearchSpec {
                 samples: 8,
@@ -919,7 +1000,56 @@ mod tests {
             for m in &ranked.analysis.moves {
                 assert_eq!(r.get(m.action).unwrap().d4, Some(m.mean));
             }
+            // Equal multipliers for the two parts give Task 55's single reading.
+            let one = ReviewSpec {
+                d4_value: 0.779,
+                d4_result: 0.779,
+                liking: 0.107,
+                full: 0.374,
+                ..spec.clone()
+            };
+            let r = review_with(&one, &net, None, &s, seed, None, &legal, &stop).unwrap();
+            let f = r.get(r.network).unwrap();
+            let ln = |p: f64| p.max(LIKING_FLOOR).ln();
+            for m in &r.moves {
+                let old = 0.107 * (ln(m.liking) - ln(f.liking))
+                    + 0.779 * (m.d4.unwrap() - f.d4.unwrap())
+                    + 0.374 * (m.full.unwrap() - f.full.unwrap());
+                assert!((m.ev - old.min(0.0)).abs() < 1e-9, "{} != {old}", m.ev);
+            }
         }
+    }
+
+    #[test]
+    fn the_result_head_changes_the_value_reads_only() {
+        // Task 57: on a network with the app's shape, the review's look-ahead reads
+        // its value reads through the shipped result head; the layouts, the play
+        // and the results reached inside the round stay the same.
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../models/stage-imitation.mjnn");
+        let net = Arc::new(Mlp::load(path).expect("models/stage-imitation.mjnn is in git"));
+        let stop = Arc::new(AtomicBool::new(false));
+        let own = small(8, 4);
+        let result = ReviewSpec {
+            value_head: Some("result".into()),
+            ..own.clone()
+        };
+        let s = position(6, 30);
+        let (a, b) = (
+            review_with(&own, &net, None, &s, 3, None, &[], &stop).unwrap(),
+            review_with(&result, &net, None, &s, 3, None, &[], &stop).unwrap(),
+        );
+        check_sum(&b, K);
+        let mut differ = 0;
+        for m in &a.moves {
+            let n = b.get(m.action).unwrap();
+            assert_eq!((m.d4_result, m.full), (n.d4_result, n.full));
+            differ += usize::from(m.d4_value != n.d4_value);
+        }
+        assert!(
+            differ > 0,
+            "the result head read what the network's own head read"
+        );
     }
 
     #[test]
@@ -946,11 +1076,11 @@ mod tests {
         let r = review_from(&spec, Some(&d4), Some(&full));
         assert!(!r.complete);
         assert!(r.moves.iter().all(|m| m.full.is_none() && m.d4.is_some()));
-        check_sum(&r, (0.191, 1.356, 0.0));
+        check_sum(&r, K_STOPPED);
         // Finished, the same readings give the three-part sum.
         let r = review_from(&spec, Some(&d4), Some(&run(16, None, false)));
         assert!(r.complete);
-        check_sum(&r, (0.107, 0.779, 0.374));
+        check_sum(&r, K);
         // A stop during the look-ahead: no play-outs to the end at all.
         let stop = Arc::new(AtomicBool::new(true));
         let r = review_with(&spec, &net, None, &s, 7, None, &legal, &stop).unwrap();
@@ -970,7 +1100,7 @@ mod tests {
         let r = review_with(&spec, &net, None, &s, 1, None, &legal, &stop).unwrap();
         assert!(r.complete && r.d4_layouts == 0 && r.full_layouts == 16);
         assert!(r.moves.iter().all(|m| m.d4.is_none() && m.full.is_some()));
-        check_sum(&r, (0.107, 0.0, 0.632));
+        check_sum(&r, (0.107, 0.0, 0.0, 0.632));
         // The look-ahead reference refuses a network without a value head.
         assert!(review("review", &tiny_net(false), None, &s, 1, None, &[], &stop).is_err());
     }
