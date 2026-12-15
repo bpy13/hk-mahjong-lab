@@ -550,6 +550,11 @@ pub struct SeatStats {
     /// Those of them in which the discard's drawn-or-from-hand mark could not
     /// be kept.
     pub unmarked: usize,
+    /// A listed seat's count of the states its exact sum would visit
+    /// ([`Seat::exact_size`]); 0 if it was not counted, the cap if past it.
+    pub exact_states: usize,
+    /// The count passed [`Seat::list_cap`]: the seat was not listed.
+    pub exact_over: bool,
 }
 
 /// What [`Seat::carry`] keeps of one line from one decision of a hand to the
@@ -606,6 +611,12 @@ pub struct Seat<'a> {
     /// bit for bit; a larger batch costs less a call but may price factors
     /// past the point where a walk stops.
     pub look: usize,
+    /// [`Seat::listed`] first counts the states [`Seat::exact`] would visit
+    /// ([`Seat::exact_size`], no network call) and lists nothing past this
+    /// many: the caller samples the seat then. Without the drawn-tile mark a
+    /// seat down to one concealed tile can need millions, each a network call
+    /// or more. `usize::MAX` (the default): no cap.
+    pub list_cap: usize,
 }
 
 /// What identifies a turn factor in the cache: the item, the hand, the tile
@@ -675,6 +686,7 @@ impl<'a> Seat<'a> {
             win: HashMap::new(),
             stats: SeatStats::default(),
             look: 1,
+            list_cap: usize::MAX,
         }
     }
 
@@ -696,6 +708,7 @@ impl<'a> Seat<'a> {
             win: factors.win,
             stats: SeatStats::default(),
             look: 1,
+            list_cap: usize::MAX,
         }
     }
 
@@ -1625,16 +1638,7 @@ impl<'a> Seat<'a> {
         if hand.total() != base.size[self.seat] {
             return f64::NEG_INFINITY;
         }
-        // The tiles given up from hidden positions before each script index.
-        let mut before = vec![[0i32; NUM_KINDS]; script.len() + 1];
-        for (ix, op) in script.iter().enumerate() {
-            before[ix + 1] = before[ix];
-            match *op {
-                Op::Give(t) => before[ix + 1][t.index() as usize] += 1,
-                Op::Draw { known: Some(t), .. } => before[ix + 1][t.index() as usize] -= 1,
-                _ => {}
-            }
-        }
+        let before = self.given_before();
         let mut out = self.exact_rec(script.len(), *hand, &before, memo);
         if out == f64::NEG_INFINITY {
             return out;
@@ -1651,6 +1655,108 @@ impl<'a> Seat<'a> {
             out -= ln_fact(m);
         }
         out + ln_fact(total)
+    }
+
+    /// The tiles given up from hidden positions before each script index.
+    fn given_before(&self) -> Vec<[i32; NUM_KINDS]> {
+        let script = &self.base.scripts[self.seat];
+        let mut before = vec![[0i32; NUM_KINDS]; script.len() + 1];
+        for (ix, op) in script.iter().enumerate() {
+            before[ix + 1] = before[ix];
+            match *op {
+                Op::Give(t) => before[ix + 1][t.index() as usize] += 1,
+                Op::Draw { known: Some(t), .. } => before[ix + 1][t.index() as usize] -= 1,
+                _ => {}
+            }
+        }
+        before
+    }
+
+    /// How many states [`Seat::exact`] would visit to sum the whole weight of
+    /// every hand of `hands` with one memo, as [`Seat::listed`] does, counted
+    /// without the network: `None` once past `cap`. No factor is priced, so
+    /// none prunes: the count is an upper bound. Each state the sum visits
+    /// costs a network call or more, so this tells before any call whether a
+    /// list is affordable.
+    pub fn exact_size(&self, hands: &[TileCounts], cap: usize) -> Option<usize> {
+        let size = self.base.size[self.seat];
+        let start = self.base.scripts[self.seat].len();
+        let before = self.given_before();
+        let mut seen = HashSet::new();
+        for hand in hands {
+            if hand.total() == size && !self.count_rec(start, *hand, &before, &mut seen, cap) {
+                return None;
+            }
+        }
+        Some(seen.len())
+    }
+
+    /// The states [`Seat::exact_rec`] visits below index `ix` from the hand
+    /// `cur`, put in `seen` (index and hand packed in one number); `false`
+    /// once there are more than `cap`.
+    fn count_rec(
+        &self,
+        ix: usize,
+        cur: TileCounts,
+        before: &[[i32; NUM_KINDS]],
+        seen: &mut HashSet<u128>,
+        cap: usize,
+    ) -> bool {
+        fn less(mut c: TileCounts, t: Tile) -> TileCounts {
+            c.remove(t);
+            c
+        }
+        if ix == 0 {
+            return true;
+        }
+        let key = cur.0.iter().fold(ix as u128, |k, &c| k * 5 + c as u128);
+        if !seen.insert(key) {
+            return true;
+        }
+        if seen.len() > cap {
+            return false;
+        }
+        // The kinds a hidden draw may have been, as in `exact_rec`.
+        let kinds = |not: Option<Tile>| -> Vec<Tile> {
+            let skip = not.map_or(usize::MAX, |t| t.index() as usize);
+            (0..NUM_KINDS)
+                .filter(|&k| k != skip && cur.0[k] > 0 && cur.0[k] as i32 + before[ix - 1][k] > 0)
+                .map(|k| Tile::from_index(k as u8))
+                .collect()
+        };
+        let script = &self.base.scripts[self.seat];
+        match script[ix - 1] {
+            Op::Give(t) => {
+                if cur[t] >= 4 {
+                    return true;
+                }
+                let mut c = cur;
+                c.add(t);
+                self.count_rec(ix - 1, c, before, seen, cap)
+            }
+            Op::Window { .. } | Op::Turn { draw: None, .. } => {
+                self.count_rec(ix - 1, cur, before, seen, cap)
+            }
+            Op::Turn { draw: Some(d), .. } => match script[d] {
+                Op::Draw { known: Some(k), .. } => {
+                    cur[k] == 0 || self.count_rec(d, less(cur, k), before, seen, cap)
+                }
+                Op::Draw {
+                    known: None, not, ..
+                } => kinds(not)
+                    .into_iter()
+                    .all(|t| self.count_rec(d, less(cur, t), before, seen, cap)),
+                _ => true,
+            },
+            Op::Draw { known: Some(k), .. } => {
+                cur[k] == 0 || self.count_rec(ix - 1, less(cur, k), before, seen, cap)
+            }
+            Op::Draw {
+                known: None, not, ..
+            } => kinds(not)
+                .into_iter()
+                .all(|t| self.count_rec(ix - 1, less(cur, t), before, seen, cap)),
+        }
     }
 
     /// The log of the summed weight of the script below index `ix` from the
@@ -1792,8 +1898,9 @@ impl<'a> Seat<'a> {
     /// lines, one for each of `tries` blind fill-ins of its hidden draws that
     /// works ([`Seat::backward`]), and its weight is split among them by how
     /// much each story counts. Returns the lines and the log weight of each.
-    /// `None`: no hand can have played the record, or one that can found no
-    /// story in `tries` fill-ins (the caller samples the seat then).
+    /// `None`: no hand can have played the record, one that can found no story
+    /// in `tries` fill-ins, or the sums would visit more than
+    /// [`Seat::list_cap`] states (the caller samples the seat then).
     pub fn listed<R: Rng + ?Sized>(
         &mut self,
         hands: &[TileCounts],
@@ -1802,6 +1909,16 @@ impl<'a> Seat<'a> {
         tries: usize,
         rng: &mut R,
     ) -> Option<(Vec<Line>, Vec<f64>)> {
+        if self.list_cap < usize::MAX {
+            match self.exact_size(hands, self.list_cap) {
+                Some(n) => self.stats.exact_states = n,
+                None => {
+                    self.stats.exact_states = self.list_cap;
+                    self.stats.exact_over = true;
+                    return None;
+                }
+            }
+        }
         let mut memo = HashMap::new();
         let mut lines = Vec::new();
         let mut weights = Vec::new();

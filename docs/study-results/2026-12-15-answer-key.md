@@ -174,6 +174,33 @@ one of them and counts each by its whole weight: `Seat::exact` sums every story 
 default). Such a seat is not sampled at all. The play does narrow it to a few hands: in a
 population of 128 a one-tile seat shows 2 different hands at the median, 7 at most.
 
+**When the list costs too much.** Without the drawn-tile mark every hidden draw of a seat may
+have been any tile the seat then held, so the stories behind one final tile multiply. The sum
+of `Seat::exact` visits one state for each index of the seat's play and hand it could have
+held there, and each state costs a network call or more. `Seat::exact_size` counts those
+states without the network (an upper bound: nothing prunes). The one-tile seats of the late
+positions queued for the key:
+
+| position | states without the mark | with the mark |
+|---:|---:|---:|
+| 129 | 146,000 | 17,700 |
+| 330 | 4.3 million | 5,700 |
+| 45 | 6.6 million | 233,000 |
+| 434 | 6.9 million | 173,000 |
+| 545 | 13.6 million | 262,000 |
+| 103 | 20.7 million | 87,000 |
+
+About 0.7 network calls a state (with the mark the runs made 190,600 calls for 545's 262,000
+states and 110,500 for 434's 173,000), at about 2.5 ms a call on one thread, puts 545 at about
+6.5 hours a half and 103 at about 10. The first late part of the key had run 7 to 8 hours on
+545, 45 and 434 without ending. So the key now counts first and lists a seat only up to
+`list_cap` states (1,000,000 by default; an option of `run` and of `exact`); past it the seat
+is sampled like the others. Of the six, 129 is still listed and the other five are sampled;
+with the mark all six stay listed. The sampler against the exact list where both exist:
+section 3, check 3 (with the mark), and the same check without the mark on the bench's
+one-tile seats under the cap (`evkey cmd=exact marks=0`, `key/exact-m0`).
+TODO(exact-m0 result)
+
 From four tiles on the hands cannot be listed. One seat has tens of thousands of possible
 hands, each with many orders of arrival, and the three seats multiply. They are not few after
 the play either. From the 48th discard a population of 128 holds this many different hands
@@ -445,8 +472,10 @@ TODO(results: how close the small network plays, and the phone designs with it)
 
 **Files** (in the main checkout's `runs/evgap/key`, not in git): `m0-bench` and `m0-fresh` hold
 the key without the mark; `bench` holds the first version with the mark (late positions only);
-`heavy-<stage>-ids.json` are the heavy lists; `code-11` is the frozen program that made the
-files. A key file has the old key's shape, so the earlier scorer reads it too. New in a half:
+`heavy-<stage>-ids.json` are the heavy lists. `code-11` is the frozen program that made the
+first files; `code-15` adds the batched network passes (the same files bit for bit on four late
+positions, both with and without the mark), and `code-16` the listing cap (the same files
+wherever no seat passes it). A key file has the old key's shape, so the earlier scorer reads it too. New in a half:
 `hands` (the three other hands of every layout), `seats` (what each seat's sampling cost and
 found) and `reweigh` (the mark-free step: proposals, effective number, spread).
 

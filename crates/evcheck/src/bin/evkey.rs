@@ -5,11 +5,11 @@
 //! ```text
 //! evkey cmd=run   net=<net.mjnn> positions=<file> out=<dir> [tables=<file.jsonl>]
 //!       [old=<dir>[,<dir>]] [halves=2] [layouts=128] [islands=2] [checks=4] [late_first=0]
-//!       [list_max=1] [fills=8] [rescue=0] [rescue_n=n] [rescue_always=0] [reweigh=1] [play=1]
+//!       [list_max=1] [list_cap=1000000] [fills=8] [rescue=0] [rescue_n=n] [rescue_always=0] [reweigh=1] [play=1]
 //!       [look=8] [seat_net=<net.mjnn>]
 //! evkey cmd=diff  ... [halves=2] [layouts=128] [islands=1] [list_max=1] [fills=8]
 //! evkey cmd=rank  ... [halves=1] [layouts=256] [islands=2] [list_max=0]
-//! evkey cmd=exact ... [max_size=1] [runs=16] [weigh=1]
+//! evkey cmd=exact ... [max_size=1] [runs=16] [weigh=1] [list_cap=1000000]
 //! evkey cmd=pop   ... [runs=2] [truth=0]
 //! evkey cmd=probe ... [checks=20]
 //! evkey cmd=walk  net=<net.mjnn> positions=<file> out=<dir> [halves=2] [layouts=128] [burn=5000] [thin=100]
@@ -43,7 +43,11 @@
 //! as the three lie together, and plays every legal move to the end on
 //! `layouts` such layouts. A seat with `list_max` concealed tiles or fewer is
 //! not sampled: its hands are few, so every one is listed and counted by its
-//! whole weight (`Seat::listed`, `fills` stories a hand). The real wall is
+//! whole weight (`Seat::listed`, `fills` stories a hand), unless that sum would
+//! visit more than `list_cap` states (counted first, with no network call:
+//! `Seat::exact_size`). Without the drawn-tile mark a seat down to one tile
+//! can need millions; it is sampled like the others then (`listed` in a seat's
+//! report: `states`, and `over` when past the cap). The real wall is
 //! read for the player's own tiles and the public story only: the hidden part
 //! is replaced by a layout made from public facts before any sampling.
 //! `checks` layouts a half are weighed again by `Record::replay`; a position
@@ -61,7 +65,8 @@
 //! read the real hands on purpose, to see where those fall among the layouts
 //! (`rank` samples every seat unless told otherwise: it tests the sampling).
 //! `exact` lists every hand of a seat with `max_size` concealed tiles or fewer
-//! and compares the population with the list. It also states where the real
+//! and compares the population with the list (a seat whose list would visit
+//! more than `list_cap` states is only counted: `over`). It also states where the real
 //! hand falls in the list (read on purpose: a fair list gives the real hand
 //! its own chance, which tests the weights themselves); `weigh=0` states only
 //! that, without weighing the list. `probe` measures how many tries one fair
@@ -829,6 +834,8 @@ struct RunArgs {
     checks: usize,
     /// A seat with this many concealed tiles or fewer is listed, not sampled.
     list_max: usize,
+    /// ... unless its exact sums would visit more states than this.
+    list_cap: usize,
     /// The stories written for each hand of a listed seat.
     fills: usize,
     old: Vec<PathBuf>,
@@ -942,6 +949,7 @@ fn sample_seats<'a>(
         let ts = Instant::now();
         let mut seat = Seat::new(rec, cfg.seat_model.as_ref().unwrap_or(model), base, s);
         seat.look = cfg.look;
+        seat.list_cap = cfg.list_cap;
         let mut lines: Vec<Line> = Vec::new();
         let mut lw: Vec<f64> = Vec::new();
         let mut runs = Vec::with_capacity(cfg.islands);
@@ -959,12 +967,19 @@ fn sample_seats<'a>(
                         ls.iter().map(|l| l.hand.0).collect();
                     list = json!({
                         "hands": hands.len(), "possible": possible.len(), "lines": ls.len(),
+                        "states": seat.stats.exact_states,
                     });
                     lines = ls;
                     lw = ws;
                 }
-                // A hand found no story: the seat is sampled like the others.
-                None => list = json!({ "hands": hands.len(), "failed": true }),
+                // A hand found no story, or the sums would visit too many
+                // states: the seat is sampled like the others.
+                None => {
+                    list = json!({
+                        "hands": hands.len(), "failed": true,
+                        "states": seat.stats.exact_states, "over": seat.stats.exact_over,
+                    })
+                }
             }
         }
         let is_listed = !lines.is_empty();
@@ -1445,6 +1460,7 @@ fn cmd_run(args: &Args) {
         islands: args.num("islands", 2usize).max(1),
         checks: args.num("checks", 4usize),
         list_max: args.num("list_max", 1usize),
+        list_cap: args.num("list_cap", 1_000_000usize),
         fills: args.num("fills", 8usize),
         old: args
             .0
@@ -1716,6 +1732,7 @@ fn exact_position(
     cfg: &PopArgs,
     max_size: usize,
     weigh: bool,
+    list_cap: usize,
 ) -> Option<Value> {
     let rec = record_new(RuleSet::default(), &p.wall, &p.actions)
         .unwrap_or_else(|e| fail(&format!("position {}: {e}", p.id)));
@@ -1743,6 +1760,14 @@ fn exact_position(
             seats.push(json!({ "seat": s, "size": size, "hands": hands.len(), "real": real }));
             continue;
         }
+        // A list past the cap is not summed: without the drawn-tile mark one
+        // can need millions of states (`Seat::exact_size`).
+        let Some(counted) = seat.exact_size(&hands, list_cap) else {
+            seats.push(json!({
+                "seat": s, "size": size, "hands": hands.len(), "over": true, "states": list_cap,
+            }));
+            continue;
+        };
         let lw: Vec<f64> = hands
             .iter()
             .map(|h| seat.exact(h, &unseen, &mut memo))
@@ -1791,6 +1816,7 @@ fn exact_position(
             "possible": prob.iter().filter(|&&x| x > 0.0).count(),
             "prob": prob.iter().enumerate().filter(|x| *x.1 > 1e-12).map(|(i, &x)| json!([i, x])).collect::<Vec<_>>(),
             "exact_evals": exact_evals, "exact_seconds": exact_s, "states": memo.len(),
+            "counted": counted,
             "exact_log_z": z, "real": real,
             "runs": runs,
         }));
@@ -1831,6 +1857,7 @@ fn cmd_exact(args: &Args) {
     };
     let max_size = args.num("max_size", 1usize);
     let weigh = args.num("weigh", 1usize) == 1;
+    let list_cap = args.num("list_cap", 1_000_000usize);
     let threads = args.threads();
     eprintln!(
         "exact: {} positions, seats of at most {max_size} tiles, {threads} threads",
@@ -1843,7 +1870,8 @@ fn cmd_exact(args: &Args) {
         if f.exists() {
             return;
         }
-        if let Some(v) = exact_position(p, &model, tables.as_ref(), &cfg, max_size, weigh) {
+        if let Some(v) = exact_position(p, &model, tables.as_ref(), &cfg, max_size, weigh, list_cap)
+        {
             write_atomic(&f, &v);
             found.fetch_add(1, Ordering::Relaxed);
         }
@@ -1995,6 +2023,7 @@ fn cmd_diff(args: &Args) {
         islands: args.num("islands", 1usize).max(1),
         checks: 0,
         list_max: args.num("list_max", 1usize),
+        list_cap: args.num("list_cap", 1_000_000usize),
         fills: args.num("fills", 8usize),
         old: Vec::new(),
         rescue: 0,
@@ -2247,6 +2276,7 @@ fn cmd_rank(args: &Args) {
         islands: args.num("islands", 2usize).max(1),
         checks: 0,
         list_max: args.num("list_max", 0usize),
+        list_cap: args.num("list_cap", 1_000_000usize),
         fills: args.num("fills", 8usize),
         old: Vec::new(),
         rescue: 0,

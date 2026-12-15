@@ -766,6 +766,97 @@ fn the_exact_sum_is_the_mean_of_the_blind_fill_ins() {
 }
 
 #[test]
+fn the_listing_count_bounds_the_exact_sum_and_its_cap_leaves_the_seat_to_sampling() {
+    // `Seat::exact_size` counts, with no network call, the states the exact
+    // sums of a listed seat visit (`Seat::exact`, one memo for all its hands):
+    // never fewer than they do visit. Past `list_cap` states `Seat::listed`
+    // lists nothing, so the key samples the seat; at the count itself it
+    // lists exactly as with no cap. With the drawn-tile mark and without.
+    let m = model(5, 1.0);
+    for marks in [true, false] {
+        MARKS.with(|c| c.set(marks));
+        let mut checked = 0;
+        for p in positions(&m, 15, 40, 30) {
+            if checked >= 4 {
+                break;
+            }
+            if p.discards > 14 {
+                continue;
+            }
+            let rec = record(&p);
+            let mut rng = ChaCha8Rng::seed_from_u64(p.id as u64);
+            let Ok(base) = Base::new(&rec, &mut rng) else {
+                continue;
+            };
+            let unseen = unseen_now(&rec);
+            let s = others(&rec)[0];
+            let guide = Guide::from(HandDist::prior(&unseen, base.size[s]).unwrap());
+            let mut seat = Seat::new(&rec, &m, &base, s);
+            let Some((lines, _)) = seat.population(&guide, &unseen, &QUICK, &mut rng) else {
+                continue;
+            };
+            let mut hands: Vec<TileCounts> = Vec::new();
+            for l in &lines {
+                if !hands.contains(&l.hand) {
+                    hands.push(l.hand);
+                }
+            }
+            let count = seat.exact_size(&hands, usize::MAX).unwrap();
+            if count == 0 {
+                // No turn of the seat yet: nothing to sum.
+                continue;
+            }
+            let mut memo = HashMap::new();
+            for h in &hands {
+                seat.exact(h, &unseen, &mut memo);
+            }
+            assert!(
+                count >= memo.len(),
+                "position {}: counted {count}, visited {}",
+                p.id,
+                memo.len()
+            );
+            assert_eq!(seat.exact_size(&hands, count), Some(count));
+            assert_eq!(seat.exact_size(&hands, count - 1), None);
+            let seed = p.id as u64 + 7;
+            let free = seat.listed(
+                &hands,
+                &unseen,
+                3,
+                200,
+                &mut ChaCha8Rng::seed_from_u64(seed),
+            );
+            seat.list_cap = count;
+            let at = seat.listed(
+                &hands,
+                &unseen,
+                3,
+                200,
+                &mut ChaCha8Rng::seed_from_u64(seed),
+            );
+            assert_eq!(seat.stats.exact_states, count);
+            assert!(!seat.stats.exact_over);
+            match (free, at) {
+                (Some((la, wa)), Some((lb, wb))) => {
+                    assert_eq!(la.len(), lb.len());
+                    for i in 0..la.len() {
+                        assert_eq!(la[i].hand, lb[i].hand);
+                        assert_eq!(wa[i].to_bits(), wb[i].to_bits());
+                    }
+                }
+                (None, None) => {}
+                _ => panic!("position {}: the cap at the count changed the list", p.id),
+            }
+            seat.list_cap = count - 1;
+            assert!(seat.listed(&hands, &unseen, 3, 200, &mut rng).is_none());
+            assert!(seat.stats.exact_over);
+            checked += 1;
+        }
+        assert!(checked >= 4, "only {checked} seats checked");
+    }
+}
+
+#[test]
 fn a_listed_seat_counts_each_hand_by_its_whole_weight() {
     // Where a seat's hands are few the key lists them and samples nothing
     // about which hand it is (`Seat::listed`). The lines of a hand must count
