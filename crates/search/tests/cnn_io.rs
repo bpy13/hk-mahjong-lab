@@ -3,7 +3,7 @@
 //! numbers against its own forward pass (`python/tests/test_cnn.py`).
 
 use mahjong_games::{play_out, Game, Policy};
-use mahjong_hk::{RuleSet, State};
+use mahjong_hk::{Action, RuleSet, State};
 use mahjong_search::agent::DEFAULT_LEAF_DEPTH;
 use mahjong_search::cnn::{OUTPUT_LEN, POLICY_LEN, TARGET_LEN, UNUSED_TARGET};
 use mahjong_search::features::{
@@ -636,4 +636,62 @@ fn the_exported_test_network_loads_when_present() {
     assert_eq!(net.version(), 3);
     let f = &positions(1)[0];
     assert!(net.forward(f).iter().all(|v| v.is_finite()));
+}
+
+fn bits(v: &[f32]) -> Vec<u32> {
+    v.iter().map(|x| x.to_bits()).collect()
+}
+
+#[test]
+fn a_batch_gives_each_input_the_outputs_it_gets_alone() {
+    // `Mlp::forward_batch` runs several inputs through the suit-shared CNN at
+    // once, its matrix products tiled so that each weight is loaded once for a
+    // few inputs. Every output must be the single pass's, bit for bit, for any
+    // batch size, any tile and every kind of file (int8, passed and history
+    // blocks); and so must the scores of the legal moves.
+    let files = [
+        file(false, "suitcnn-1", |_| {}),
+        file(true, "suitcnn-1", |_| {}),
+        file_with(false, "suitcnn-1", Passed::Yes, |_| {}),
+        file_blocks(true, "suitcnn-1", Passed::Yes, true, |_| {}),
+    ];
+    let states = live_states(23, 4);
+    for bytes in &files {
+        let net = Mlp::from_bytes(bytes).unwrap();
+        let xs: Vec<Vec<f32>> = states.iter().map(|s| net.encode_input(s)).collect();
+        let alone: Vec<Vec<u32>> = xs.iter().map(|x| bits(&net.forward(x))).collect();
+        for size in [1, 2, 3, 5, 8, 23] {
+            for (k, chunk) in xs.chunks(size).enumerate() {
+                let refs: Vec<&[f32]> = chunk.iter().map(Vec::as_slice).collect();
+                let together = net.forward_batch(&refs);
+                assert_eq!(together.len(), chunk.len());
+                for (j, y) in together.iter().enumerate() {
+                    let i = k * size + j;
+                    assert_eq!(bits(y), alone[i], "batch of {size}, input {i}");
+                }
+            }
+        }
+        // Other tiles than the build's own, edges included (6 channels, 23 inputs).
+        let refs: Vec<&[f32]> = xs.iter().map(Vec::as_slice).collect();
+        let cnn = net.cnn().expect("a suit-shared CNN");
+        for (name, ys) in [
+            ("1x1", cnn.forward_tiled::<1, 1>(&refs)),
+            ("1x4", cnn.forward_tiled::<1, 4>(&refs)),
+            ("3x2", cnn.forward_tiled::<3, 2>(&refs)),
+            ("4x4", cnn.forward_tiled::<4, 4>(&refs)),
+        ] {
+            for (i, y) in ys.iter().enumerate() {
+                assert_eq!(bits(y), alone[i], "tile {name}, input {i}");
+            }
+        }
+        let legal: Vec<Vec<Action>> = states.iter().map(|s| s.legal_actions_vec()).collect();
+        let items: Vec<(&State, &[Action])> = states
+            .iter()
+            .zip(&legal)
+            .map(|(s, l)| (s, l.as_slice()))
+            .collect();
+        for (got, (s, l)) in net.scores_batch(&items).iter().zip(&items) {
+            assert_eq!(bits(got), bits(&net.scores(s, l)));
+        }
+    }
 }

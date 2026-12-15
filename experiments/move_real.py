@@ -13,7 +13,11 @@ Data: `crates/evcheck/src/bin/evpos.rs` writes decisions of self-play hands (sev
 and `evgrid labels=N` reads every legal move of each on the real hands, the undrawn wall in
 N orders: the value head's reads after the 4-discard round (`h`), the real points of the
 rounds that ended first (`r`), the fast play-outs' ends (`e`) and, with `labels_net`, the
-same two for the network's own round (`nh`, `nr`); each as two halves of the orders.
+same two for the network's own round (`nh`, `nr`); each as two halves of the orders. With
+`net_full=1` the network's round is played on to the end of the hand and `ne` is its real
+points: one draw of what the benchmark without the real hands averages (the real hands of a
+self-play decision are a fair draw of the hands its play allows), so a fit to `ne` learns
+that benchmark's value of each move from what the player sees.
 
     python experiments/move_real.py rows --out <dir> --positions <pos.jsonl> \
         --labels <label dir> --name p0
@@ -34,6 +38,13 @@ are held out; the epoch that states most of the held-out `h` and `r` readings is
 `read` writes the fitted readings of every action code for the decisions of a positions file.
 `train --cache <folder>` keeps each data file's tile features there, so a second fit on the
 same files does not compute them again (about 7 kB a decision).
+
+`ne` is far noisier than the round's readings (one play-out to the end a wall order). `train
+--residual` fits, beside the readings, what `ne` leaves over them, `nc = ne - nh - nr`: the
+round's two readings carry most of `ne` with little noise, and `nh + nr + nc` states `ne`.
+`--weights ne=0.1,nc=0.1` scales a reading's squared error in the loss, so the noisy ones do
+not drown the others in the shared layers. `--judge` names what the kept epoch is chosen by:
+readings, or a sum of the held-out table (`nh+nr`, `nh+nr+nc`: each scored against `ne`).
 """
 
 from __future__ import annotations
@@ -54,7 +65,7 @@ from torch import nn
 #: Stages by discards made, as the review study's tables.
 STAGES = ((0, 24), (24, 48), (48, 60), (60, 999))
 #: The readings `evgrid labels=` writes, in the order they are stored.
-READINGS = ("h", "r", "e", "nh", "nr")
+READINGS = ("h", "r", "e", "nh", "nr", "ne")
 #: Hands held out of a fit: numbers that are a multiple of this.
 HOLD = 20
 META = ("id", "hand", "seat", "discards", "call")
@@ -408,11 +419,17 @@ def predict(
     return centred(got, place_t, n), centred(want, place_t, n)
 
 
-def held_table(model: MoveNet, data: dict[str, np.ndarray], held: np.ndarray) -> dict:
+def held_table(
+    model: MoveNet,
+    data: dict[str, np.ndarray],
+    held: np.ndarray,
+    sums: tuple[tuple[str, list[int], int], ...] = (),
+) -> dict:
     """On the held-out positions, by stage and reading: the share of the labels' differences
     the fit states, with the luck of the wall's order taken out by the two halves
     (`1 - sum (a - x)(b - x) / sum a b`), the same at the fit's best scale (`best`), and the
-    labels' mean square a position."""
+    labels' mean square a position. `sums` are `(name, readings added up, reading stated)`:
+    the share of the stated reading's labels that the sum of the fitted readings states."""
     model.eval()
     disc = data["meta"][held, 3]
     r = len(model.config["readings"])
@@ -426,6 +443,7 @@ def held_table(model: MoveNet, data: dict[str, np.ndarray], held: np.ndarray) ->
             base = torch.zeros(r, dtype=torch.float64)
             cross = torch.zeros(r, dtype=torch.float64)
             own = torch.zeros(r, dtype=torch.float64)
+            added = {label: [0.0, 0.0] for label, _, _ in sums}
             for at in range(0, len(part), 2048):
                 got, want = predict(model, data, part[at : at + 2048])
                 a, b = want[..., 0].double(), want[..., 1].double()
@@ -433,6 +451,10 @@ def held_table(model: MoveNet, data: dict[str, np.ndarray], held: np.ndarray) ->
                 base += (a * b).sum(0)
                 cross += (got * (a + b) / 2).sum(0)
                 own += (got * got).sum(0)
+                for label, cols, target in sums:
+                    x = got[:, cols].sum(1).double()
+                    added[label][0] += float(((a[:, target] - x) * (b[:, target] - x)).sum())
+                    added[label][1] += float((a[:, target] * b[:, target]).sum())
             name = "all" if hi == 999 and lo == 0 else f"{lo}+" if hi == 999 else f"{lo}-{hi - 1}"
             table[name] = {
                 "positions": int(len(part)),
@@ -446,6 +468,10 @@ def held_table(model: MoveNet, data: dict[str, np.ndarray], held: np.ndarray) ->
                 ],
                 "square": [round(float(b) / len(part), 2) for b in base],
             }
+            if sums:
+                table[name]["sums"] = {
+                    label: round(1 - m / b, 4) if b > 0 else None for label, (m, b) in added.items()
+                }
     return table
 
 
@@ -462,12 +488,29 @@ def train(
     threads: int,
     part: float,
     cache: Path | None = None,
+    judge: tuple[str, ...] = ("h", "r"),
+    weights: dict[str, float] | None = None,
+    residual: bool = False,
 ) -> None:
     torch.set_num_threads(threads)
     data = load(out, names, kind, cache)
     # Seeded here, so the fit does not depend on whether the features came from the cache.
     torch.manual_seed(0)
     readings = [str(k) for k in data["readings"]]
+    if residual:
+        if any(k not in readings for k in ("ne", "nh", "nr")):
+            raise SystemExit("--residual needs the readings ne, nh and nr in every data file")
+        y = data["y"]
+        e, h, r = (readings.index(k) for k in ("ne", "nh", "nr"))
+        data["y"] = np.concatenate([y, (y[:, e] - y[:, h] - y[:, r])[:, None, :]], 1)
+        readings.append("nc")
+    sums: tuple[tuple[str, list[int], int], ...] = ()
+    if all(k in readings for k in ("ne", "nh", "nr")):
+        round_ = [readings.index("nh"), readings.index("nr")]
+        sums = (("nh+nr", round_, readings.index("ne")),)
+        if "nc" in readings:
+            sums += (("nh+nr+nc", [*round_, readings.index("nc")], readings.index("ne")),)
+    scale = torch.tensor([(weights or {}).get(k, 1.0) for k in readings], dtype=torch.float32)
     hands = data["meta"][:, 1]
     fit, held = np.flatnonzero(hands % HOLD != 0), np.flatnonzero(hands % HOLD == 0)
     if part < 1.0:
@@ -479,7 +522,10 @@ def train(
     steps = epochs * math.ceil(len(fit) / batch)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, steps)
     rng = np.random.default_rng(0)
-    judged = [k for k, name in enumerate(readings) if name in ("h", "r")] or [0]
+    judged = [k for k, name in enumerate(readings) if name in judge]
+    judged_sums = [label for label, _, _ in sums if label in judge]
+    if not judged and not judged_sums:
+        judged = [0]
     best: tuple[float, dict] | None = None
     history = []
     t0 = time.perf_counter()
@@ -497,25 +543,27 @@ def train(
             got, want = predict(model, data, picked)
             err = ((got - want.mean(-1)) ** 2).sum(0) / len(picked)
             opt.zero_grad()
-            err.sum().backward()
+            (err * scale).sum().backward()
             opt.step()
             sched.step()
             total += err.detach().numpy() * len(picked)
-        table = held_table(model, data, held)
+        table = held_table(model, data, held, sums)
         shares = table["all"]["share"]
-        score = float(np.mean([shares[k] if shares[k] is not None else -1.0 for k in judged]))
+        marks = [shares[k] for k in judged] + [table["all"]["sums"][s] for s in judged_sums]
+        score = float(np.mean([m if m is not None else -1.0 for m in marks]))
         if best is None or score > best[0]:
             best = (score, {n: v.clone() for n, v in model.state_dict().items()})
         history.append({"epoch": epoch + 1, "fit": (total / len(fit)).round(3).tolist(), **table})
         late = table.get("48-59", {}).get("share")
+        both = f", sums {table['all']['sums']}" if sums else ""
         print(
             f"{tag} epoch {epoch + 1}: fit {(total / len(fit)).round(1).tolist()}, held-out "
-            f"share {shares}, at 48-59 {late}, {time.perf_counter() - t0:.0f} s",
+            f"share {shares}, at 48-59 {late}{both}, {time.perf_counter() - t0:.0f} s",
             flush=True,
         )
     if best is not None:
         model.load_state_dict(best[1])
-    final = held_table(model, data, held)
+    final = held_table(model, data, held, sums)
     torch.save({"config": model.config, "state": model.state_dict()}, out / f"move-{tag}.pt")
     rec = {
         "tag": tag,
@@ -527,6 +575,8 @@ def train(
         "epochs": epochs,
         "hidden": hidden,
         "rate": lr,
+        "judge": list(judge),
+        "weights": weights or {},
         "kept": final,
         "history": history,
         "seconds": time.perf_counter() - t0,
@@ -590,6 +640,9 @@ def main() -> None:
     ap.add_argument("--batch", type=int, default=512)
     ap.add_argument("--part", type=float, default=1.0, help="train: share of the hands used")
     ap.add_argument("--cache", type=Path, help="train: a folder that keeps the tile features")
+    ap.add_argument("--judge", default="h,r", help="train: what the kept epoch is chosen by")
+    ap.add_argument("--weights", default="", help="train: loss weights, as ne=0.1,nc=0.1")
+    ap.add_argument("--residual", action="store_true", help="train: also fit nc = ne - nh - nr")
     args = ap.parse_args()
     if args.stage == "rows":
         if args.positions is None or not args.name:
@@ -610,6 +663,9 @@ def main() -> None:
             args.threads,
             args.part,
             args.cache,
+            tuple(args.judge.split(",")),
+            {k: float(v) for k, v in (w.split("=") for w in args.weights.split(",") if w)},
+            args.residual,
         )
     else:
         if args.positions is None or args.to is None:

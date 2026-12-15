@@ -10,7 +10,7 @@
 //!        [read_layouts=all] [net_belief=1] [draws=16] [tilt=0.8] [layouts_dir=<dir>]
 //!        [walks=post:0:3000:100:64] [seed=1] [from=0] [to=N] [step=1] [offset=0]
 //!        [only=all|window|other] [hands=0] [threads=T]
-//!        [labels=0] [labels_net=0] [pack=1000]
+//!        [labels=0] [labels_net=0] [pack=1000] [batch=1]
 //! ```
 //!
 //! For every position `i` with `from <= i < to` and `(i - from) % step == offset`,
@@ -116,8 +116,11 @@
 //! the orders (even, odd) and move, the means `h` (the value head's reads; a
 //! play-out that ended first counts 0), `r` (the real points of the play-outs
 //! that ended before the reading; the others count 0), `e` (the fast play-outs'
-//! ends), and `nh`, `nr` (as `h`, `r`, the network's round). A position where a
-//! win is legal gets no line.
+//! ends), and `nh`, `nr` (as `h`, `r`, the network's round). With `net_full=1`
+//! the network's round is played on to the end of the hand and `ne` is the mean
+//! of its real points: for each order one draw of what the benchmark averages,
+//! because the real hands of a self-play decision are a fair draw of the hands
+//! its play allows. A position where a win is legal gets no line.
 //!
 //! One file a position (`grid-00012.json`); files already written are skipped,
 //! so the same command resumes a stopped run. A position where a win is legal is
@@ -444,6 +447,15 @@ impl<'a> Marks<'a> {
         self.values.len() == self.depths.len()
     }
 
+    /// Whether [`Marks::read`] would ask the value head in this state: a
+    /// depth is due and no reading was made at this choice count.
+    fn due(&self, player: usize, discards: usize, choices: u64) -> bool {
+        !self.done()
+            && discards >= self.depths[self.values.len()]
+            && player == self.seat
+            && !matches!(self.last, Some((at, _)) if at == choices)
+    }
+
     /// Reads every depth that `state` (with `player` to act after `discards`
     /// discards and `choices` choices) is the leaf of.
     fn read(
@@ -480,6 +492,226 @@ impl<'a> Marks<'a> {
             self.values.push(points);
         }
     }
+}
+
+/// One play-out of a family played in step ([`fast_marks_all`],
+/// [`net_marks_all`]).
+struct Run<'a> {
+    s: State,
+    marks: Marks<'a>,
+    seat_choices: [u64; 4],
+    discards: usize,
+    choices: u64,
+    /// Still being played.
+    live: bool,
+    /// The fast bots' generator (unused by the network's play-outs).
+    rng: Option<ChaCha8Rng>,
+}
+
+/// Makes every reading the live runs are due for in their states, those of
+/// the value head together ([`LeafValue::points_batch`]): each run then reads
+/// its depths as [`Marks::read`] would, with the value it would have found.
+/// Returns the seconds spent reading.
+fn read_due(runs: &mut [Run<'_>], leaf: &LeafValue, cost: &mut Cost) -> f64 {
+    let t = Instant::now();
+    let due: Vec<usize> = (0..runs.len())
+        .filter(|&i| {
+            let r = &runs[i];
+            r.live
+                && r.s
+                    .current_player()
+                    .is_some_and(|p| r.marks.due(p, r.discards, r.choices))
+        })
+        .collect();
+    if !due.is_empty() {
+        let items: Vec<(&State, usize)> = due
+            .iter()
+            .map(|&i| (&runs[i].s, runs[i].marks.seat))
+            .collect();
+        let values = leaf.points_batch(&items);
+        for (&i, v) in due.iter().zip(values) {
+            let r = &mut runs[i];
+            r.marks.last = Some((r.choices, v));
+            cost.reads += 1;
+        }
+    }
+    let read_s = t.elapsed().as_secs_f64();
+    for r in runs.iter_mut().filter(|r| r.live) {
+        if let Some(p) = r.s.current_player() {
+            r.marks.read(&r.s, p, r.discards, r.choices, cost);
+        }
+    }
+    read_s
+}
+
+/// The end of a family played in step: each run's readings (the real points
+/// for the depths its hand ended before) and, with `full`, its real points.
+fn finish_all(
+    runs: Vec<Run<'_>>,
+    observer: usize,
+    full: bool,
+    cost: &mut Cost,
+) -> Vec<(Vec<f64>, Option<f64>)> {
+    runs.into_iter()
+        .map(|mut r| {
+            let end = r.s.result().map(|x| x.deltas[observer] as f64);
+            if let Some(points) = end {
+                r.marks.end(points, r.choices, cost);
+            }
+            cost.playouts += 1;
+            cost.choices += r.choices;
+            (r.marks.values, if full { end } else { None })
+        })
+        .collect()
+}
+
+/// [`fast_marks`] after each of `moves`, the play-outs in step so that their
+/// readings go through the value head together: the same readings, bit for
+/// bit (each play-out keeps its own generator, `rngs`).
+fn fast_marks_all(
+    world: &State,
+    moves: &[Action],
+    seat: usize,
+    leaf: &LeafValue,
+    depths: &[usize],
+    rngs: Vec<ChaCha8Rng>,
+    cost: &mut Cost,
+) -> Vec<(Vec<f64>, f64)> {
+    assert_eq!(world.current_player(), Some(seat), "the observer acts");
+    let t0 = Instant::now();
+    let fast = Rollout::for_seat(seat);
+    let mut runs: Vec<Run> = moves
+        .iter()
+        .zip(rngs)
+        .map(|(&mv, rng)| {
+            let mut s = world.clone();
+            s.apply(mv);
+            Run {
+                s,
+                marks: Marks::new(leaf, depths, seat),
+                seat_choices: [0; 4],
+                discards: 0,
+                choices: 0,
+                live: true,
+                rng: Some(rng),
+            }
+        })
+        .collect();
+    let mut legal = Vec::new();
+    let mut read_s = 0.0;
+    loop {
+        for r in runs.iter_mut() {
+            r.live = r.live && r.s.current_player().is_some();
+        }
+        if !runs.iter().any(|r| r.live) {
+            break;
+        }
+        read_s += read_due(&mut runs, leaf, cost);
+        for r in runs.iter_mut().filter(|r| r.live) {
+            r.s.legal_actions(&mut legal);
+            let a = fast.choose(&r.s, &legal, r.rng.as_mut().expect("a generator"));
+            r.choices += 1;
+            if matches!(a, Action::Discard(_)) {
+                r.discards += 1;
+            }
+            r.s.apply(a);
+        }
+    }
+    let out = finish_all(runs, seat, true, cost)
+        .into_iter()
+        .map(|(m, end)| (m, end.expect("the hand is over")))
+        .collect();
+    cost.read_s += read_s;
+    cost.play_s += t0.elapsed().as_secs_f64() - read_s;
+    out
+}
+
+/// [`net_marks`] after each of `moves`, the play-outs in step so that their
+/// network calls (moves and readings) go through together: the same
+/// readings, bit for bit (each play-out's uniform numbers are keyed by its own
+/// choices, so the order across play-outs changes nothing).
+#[allow(clippy::too_many_arguments)]
+fn net_marks_all(
+    state: &State,
+    seat_choices: [u64; 4],
+    observer: usize,
+    moves: &[Action],
+    model: &Model,
+    leaf: &LeafValue,
+    seed: u64,
+    depths: &[usize],
+    full: bool,
+    cost: &mut Cost,
+) -> Vec<(Vec<f64>, Option<f64>)> {
+    assert_eq!(state.current_player(), Some(observer), "the observer acts");
+    let t0 = Instant::now();
+    let mut runs: Vec<Run> = moves
+        .iter()
+        .map(|&mv| {
+            let mut s = state.clone();
+            s.apply(mv);
+            Run {
+                s,
+                marks: Marks::new(leaf, depths, observer),
+                seat_choices,
+                discards: 0,
+                choices: 0,
+                live: true,
+                rng: None,
+            }
+        })
+        .collect();
+    let mut read_s = 0.0;
+    loop {
+        for r in runs.iter_mut() {
+            r.live = r.live && r.s.current_player().is_some();
+        }
+        if !runs.iter().any(|r| r.live) {
+            break;
+        }
+        read_s += read_due(&mut runs, leaf, cost);
+        // The moves: a single legal one at once, the others through the
+        // network together.
+        let mut asks: Vec<(usize, Vec<Action>, f64)> = Vec::new();
+        for (i, r) in runs.iter_mut().enumerate() {
+            if !r.live {
+                continue;
+            }
+            if r.marks.done() && !full {
+                r.live = false;
+                continue;
+            }
+            let p = r.s.current_player().expect("live");
+            let legal = r.s.legal_actions_vec();
+            if legal.len() == 1 {
+                if matches!(legal[0], Action::Discard(_)) {
+                    r.discards += 1;
+                }
+                r.s.apply(legal[0]);
+                continue;
+            }
+            let u = unit(keyed(seed, p as u64, r.seat_choices[p], 31));
+            r.seat_choices[p] += 1;
+            r.choices += 1;
+            asks.push((i, legal, u));
+        }
+        let items: Vec<(&State, &[Action], f64)> = asks
+            .iter()
+            .map(|(i, legal, u)| (&runs[*i].s, legal.as_slice(), *u))
+            .collect();
+        let chosen = model.choose_at_batch(&items);
+        for ((i, _, _), a) in asks.iter().zip(chosen) {
+            let r = &mut runs[*i];
+            if matches!(a, Action::Discard(_)) {
+                r.discards += 1;
+            }
+            r.s.apply(a);
+        }
+    }
+    let out = finish_all(runs, observer, full, cost);
+    cost.read_s += read_s;
+    cost.play_s += t0.elapsed().as_secs_f64() - read_s;
+    out
 }
 
 /// The fast bots' play-out after `mv`: its reading at each of `depths`
@@ -737,6 +969,10 @@ struct Cfg {
     layouts: usize,
     net_layouts: usize,
     net_full: bool,
+    /// The play-outs after the moves of one layout played in step, their
+    /// network calls together (the same readings, bit for bit); off: one
+    /// play-out after another.
+    batch: bool,
     /// The depths are read in the first `read_layouts` layouts of a source only.
     read_layouts: usize,
     /// The network's play-outs in the belief source too.
@@ -820,46 +1056,74 @@ fn value_source(
             ahead += 1;
         }
         let t = Instant::now();
-        fast.push(
-            moves
+        // Past `read_layouts` a play-out reads no depth: the value head
+        // draws no random number, so its end is the same.
+        let depths: &[usize] = if l < cfg.read_layouts {
+            &cfg.depths
+        } else {
+            &[]
+        };
+        if cfg.batch {
+            let rngs = moves
                 .iter()
-                .map(|&a| {
-                    let mut rng = rollout_rng(search_seed(seed_k), l, a);
-                    // Past `read_layouts` a play-out reads no depth: the value head
-                    // draws no random number, so its end is the same.
-                    let depths: &[usize] = if l < cfg.read_layouts {
-                        &cfg.depths
-                    } else {
-                        &[]
-                    };
-                    let (m, end) =
-                        fast_marks(&start, a, obs, leaf, depths, &mut rng, &mut fast_cost);
-                    (m, Some(end))
-                })
-                .collect::<Vec<_>>(),
-        );
-        fast_s += t.elapsed().as_secs_f64();
-        if l < cfg.net_layouts && (source != 0 || cfg.net_belief) {
-            let t = Instant::now();
-            net.push(
+                .map(|&a| rollout_rng(search_seed(seed_k), l, a))
+                .collect();
+            fast.push(
+                fast_marks_all(&start, moves, obs, leaf, depths, rngs, &mut fast_cost)
+                    .into_iter()
+                    .map(|(m, end)| (m, Some(end)))
+                    .collect::<Vec<_>>(),
+            );
+        } else {
+            fast.push(
                 moves
                     .iter()
                     .map(|&a| {
-                        net_marks(
-                            &start,
-                            choices,
-                            obs,
-                            a,
-                            model,
-                            leaf,
-                            net_seed,
-                            &cfg.depths,
-                            cfg.net_full,
-                            &mut net_cost,
-                        )
+                        let mut rng = rollout_rng(search_seed(seed_k), l, a);
+                        let (m, end) =
+                            fast_marks(&start, a, obs, leaf, depths, &mut rng, &mut fast_cost);
+                        (m, Some(end))
                     })
                     .collect::<Vec<_>>(),
             );
+        }
+        fast_s += t.elapsed().as_secs_f64();
+        if l < cfg.net_layouts && (source != 0 || cfg.net_belief) {
+            let t = Instant::now();
+            if cfg.batch {
+                net.push(net_marks_all(
+                    &start,
+                    choices,
+                    obs,
+                    moves,
+                    model,
+                    leaf,
+                    net_seed,
+                    &cfg.depths,
+                    cfg.net_full,
+                    &mut net_cost,
+                ));
+            } else {
+                net.push(
+                    moves
+                        .iter()
+                        .map(|&a| {
+                            net_marks(
+                                &start,
+                                choices,
+                                obs,
+                                a,
+                                model,
+                                leaf,
+                                net_seed,
+                                &cfg.depths,
+                                cfg.net_full,
+                                &mut net_cost,
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                );
+            }
             net_s += t.elapsed().as_secs_f64();
         }
     }
@@ -1280,7 +1544,8 @@ fn round2(x: f64) -> f64 {
 }
 
 /// One position's labels (`labels=n`, module docs): `sums[reading][half][move]`
-/// for the readings h, r, e, nh, nr, already divided by the half's play-outs.
+/// for the readings h, r, e, nh, nr, ne, already divided by the half's play-outs
+/// (`ne` stays 0 without `net_full`).
 /// `None` where a win is legal.
 fn label_sums(
     rec: &Record,
@@ -1302,7 +1567,7 @@ fn label_sums(
     let depths = &cfg.depths[..1];
     let leaf = LeafValue::new(Arc::clone(model.net()), depths[0])
         .unwrap_or_else(|e| fail(&format!("the network has no value head: {e}")));
-    let mut sums = vec![vec![vec![0.0f64; legal.len()]; 2]; 5];
+    let mut sums = vec![vec![vec![0.0f64; legal.len()]; 2]; 6];
     let (mut fast_cost, mut net_cost) = (Cost::new(1), Cost::new(1));
     for (j, world) in real_worlds(rec, cfg.seed, id, n).iter().enumerate() {
         let net_seed = keyed(cfg.seed, id, 1, 2000 + j as u64);
@@ -1316,7 +1581,7 @@ fn label_sums(
             sums[2][j % 2][k] += end;
             if j < net_n {
                 let before = net_cost.ended[0];
-                let (marks, _) = net_marks(
+                let (marks, end) = net_marks(
                     &start,
                     choices,
                     obs,
@@ -1325,11 +1590,12 @@ fn label_sums(
                     &leaf,
                     net_seed,
                     depths,
-                    false,
+                    cfg.net_full,
                     &mut net_cost,
                 );
                 let part = 3 + usize::from(net_cost.ended[0] > before);
                 sums[part][j % 2][k] += marks[0];
+                sums[5][j % 2][k] += end.unwrap_or(0.0);
             }
         }
     }
@@ -1367,6 +1633,9 @@ fn label_position(p: &Position, model: &Model, cfg: &Cfg, n: usize, net_n: usize
     if net_n > 0 {
         v["nh"] = json!(rows(3));
         v["nr"] = json!(rows(4));
+        if cfg.net_full {
+            v["ne"] = json!(rows(5));
+        }
     }
     Some(v)
 }
@@ -1451,6 +1720,7 @@ fn main() {
         layouts: args.num("layouts", 256usize).max(1),
         net_layouts: args.num("net_layouts", 64usize),
         net_full: args.num("net_full", 0u8) != 0,
+        batch: args.num("batch", 1u8) != 0,
         read_layouts: args.num("read_layouts", usize::MAX),
         net_belief: args.num("net_belief", 1u8) != 0,
         top: args.num("top", 0usize),
@@ -1948,6 +2218,81 @@ mod tests {
     /// every order keeps the real hands, and the network's round fills `nh`, `nr`
     /// for the orders it was asked for only.
     #[test]
+    fn the_play_outs_in_step_read_what_they_read_one_by_one() {
+        // `fast_marks_all` and `net_marks_all` play the play-outs after every
+        // move of a layout in step and put their network calls through
+        // together: every reading must be the one-by-one play-out's, bit for
+        // bit, and so must the counts of the cost.
+        let model = tiny_model();
+        let rec = records(&model, 1).remove(0);
+        let leaf = LeafValue::new(Arc::clone(model.net()), 4).unwrap();
+        let obs = rec.observer;
+        let depths = [2usize, 4, 8];
+        let seed_k = keyed(9, 3, 0, 77);
+        let counts = |c: &Cost| {
+            (
+                c.playouts,
+                c.choices,
+                c.choices_to.clone(),
+                c.reads,
+                c.ended.clone(),
+            )
+        };
+        let bits = |r: &[(Vec<f64>, Option<f64>)]| -> Vec<(Vec<u64>, Option<u64>)> {
+            r.iter()
+                .map(|(m, e)| (m.iter().map(|x| x.to_bits()).collect(), e.map(f64::to_bits)))
+                .collect()
+        };
+        let worlds = real_worlds(&rec, 9, 3, 4);
+        assert_eq!(worlds.len(), 4);
+        for (l, w) in worlds.iter().enumerate() {
+            let (mut c1, mut c2) = (Cost::new(3), Cost::new(3));
+            let one: Vec<(Vec<f64>, Option<f64>)> = rec
+                .legal
+                .iter()
+                .map(|&a| {
+                    let mut rng = rollout_rng(search_seed(seed_k), l, a);
+                    let (m, e) = fast_marks(w, a, obs, &leaf, &depths, &mut rng, &mut c1);
+                    (m, Some(e))
+                })
+                .collect();
+            let rngs = rec
+                .legal
+                .iter()
+                .map(|&a| rollout_rng(search_seed(seed_k), l, a))
+                .collect();
+            let all: Vec<(Vec<f64>, Option<f64>)> =
+                fast_marks_all(w, &rec.legal, obs, &leaf, &depths, rngs, &mut c2)
+                    .into_iter()
+                    .map(|(m, e)| (m, Some(e)))
+                    .collect();
+            assert_eq!(bits(&one), bits(&all), "fast, layout {l}");
+            assert_eq!(counts(&c1), counts(&c2), "fast, layout {l}");
+            for full in [false, true] {
+                let net_seed = keyed(9, 3, 0, 2000 + l as u64);
+                let (start, choices) = to_observer(w, obs, &model, net_seed);
+                let (mut c1, mut c2) = (Cost::new(3), Cost::new(3));
+                let one: Vec<(Vec<f64>, Option<f64>)> = rec
+                    .legal
+                    .iter()
+                    .map(|&a| {
+                        net_marks(
+                            &start, choices, obs, a, &model, &leaf, net_seed, &depths, full,
+                            &mut c1,
+                        )
+                    })
+                    .collect();
+                let all = net_marks_all(
+                    &start, choices, obs, &rec.legal, &model, &leaf, net_seed, &depths, full,
+                    &mut c2,
+                );
+                assert_eq!(bits(&one), bits(&all), "net, layout {l}, full {full}");
+                assert_eq!(counts(&c1), counts(&c2), "net, layout {l}, full {full}");
+            }
+        }
+    }
+
+    #[test]
     fn the_labels_are_readings_on_the_real_hands() {
         let model = tiny_model();
         let rec = records(&model, 1).remove(0);
@@ -1956,6 +2301,7 @@ mod tests {
             layouts: 1,
             net_layouts: 0,
             net_full: false,
+            batch: true,
             read_layouts: usize::MAX,
             net_belief: false,
             top: 0,
@@ -2015,6 +2361,35 @@ mod tests {
         let plain = label_sums(&rec, id, &model, &cfg, n, 0).unwrap();
         assert!(plain[3].iter().flatten().all(|&x| x == 0.0));
         assert_eq!(plain[0], sums[0]);
+        // Played on to the end, the same round keeps its readings and `ne` is the
+        // hand's real points of each order.
+        assert!(sums[5].iter().flatten().all(|&x| x == 0.0));
+        let full_cfg = Cfg {
+            net_full: true,
+            ..cfg
+        };
+        let full = label_sums(&rec, id, &model, &full_cfg, n, net_n).unwrap();
+        assert_eq!(full[..5], sums[..5]);
+        for (k, &a) in rec.legal.iter().enumerate() {
+            for (j, w) in worlds.iter().enumerate().take(net_n) {
+                let net_seed = keyed(full_cfg.seed, id, 1, 2000 + j as u64);
+                let mut cost = Cost::new(1);
+                let (_, end) = net_marks(
+                    w,
+                    [0; 4],
+                    obs,
+                    a,
+                    &model,
+                    &leaf,
+                    net_seed,
+                    &[4],
+                    true,
+                    &mut cost,
+                );
+                let points = end.expect("a play-out to the end");
+                assert!((full[5][j % 2][k] - points).abs() < 1e-9);
+            }
+        }
     }
 
     #[test]

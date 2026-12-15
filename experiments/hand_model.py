@@ -27,6 +27,8 @@ input row alone (the yardstick: what the joint model adds over separate guesses)
     python experiments/hand_model.py check --out <dir> --tag a [--tries 1]
     python experiments/hand_model.py sample --out <dir> --tag a --positions <file> --to <dir>
         [--layouts 256] [--ids 0:860] [--one-at-a-time] [--tries 1]
+    python experiments/hand_model.py tables --out <dir> --tag a --positions <file>
+        --to <file.jsonl> [--ids 0:860]
 
 `train` holds out the hands whose seed is a multiple of 20. `check` scores a fit on them:
 the log chance of the real hands (joint and one at a time), the danger output against the
@@ -38,6 +40,10 @@ guess the two are equal), and how often a drawn hand is ready against the real h
 `--tries` above 1, before the refilling) and the
 danger output for the 34 tile kinds (`dealin`: the chance that a discard of the kind is won
 at once; `pay`: the player's points then).
+`tables` writes one line a position to `<to>` (a `.jsonl` file): `p`, the one-at-a-time
+guess as 102 rows of five chances (the seat after the player, across, before; 34 kinds
+each; a count of 0 to 4). The answer key's hand sampler draws its candidate hands from them
+(`crates/evcheck/src/hands.rs`); nothing in them reads a hidden tile.
 """
 
 from __future__ import annotations
@@ -828,6 +834,52 @@ def sample(
     print(f"{done} positions written to {to}", flush=True)
 
 
+def tables(
+    out: Path,
+    tag: str,
+    positions: Path,
+    to: Path,
+    threads: int,
+    ids: tuple[int, int | None] = (0, None),
+) -> None:
+    from mahjong import drawluck
+    from mahjong._core import HkState, net_inputs
+
+    torch.set_num_threads(threads)
+    model = load_model(out / f"hand-{tag}.pt")
+    model.eval()
+    to.parent.mkdir(parents=True, exist_ok=True)
+    lines = [json.loads(s) for s in positions.read_text(encoding="utf-8").splitlines() if s]
+    lines = [p for p in lines if p["id"] >= ids[0] and (ids[1] is None or p["id"] < ids[1])]
+    t0 = time.perf_counter()
+    rows_out: list[str] = []
+    for lo in range(0, len(lines), 64):
+        part = lines[lo : lo + 64]
+        states = []
+        for p in part:
+            s = HkState.from_wall(p["wall"])
+            for a in p["actions"]:
+                s.apply(a)
+            seat = s.current_player()
+            if seat != p["seat"]:
+                raise SystemExit(f"position {p['id']}: seat {seat} is to act, not {p['seat']}")
+            states.append(s)
+        xb, _, (inp, _) = net_inputs(drawluck.NET, states)
+        ptr, idx, val = dense_rows(np.frombuffer(xb, dtype="<f4").reshape(len(states), inp))
+        i, o, v = sparse_batch(ptr, idx, val, np.arange(len(states)))
+        with torch.no_grad():
+            marg = model.heads(model.encode(i, o, v))[2]
+            prob = torch.softmax(marg, dim=-1).numpy()
+        for k, p in enumerate(part):
+            flat = [float(f"{x:.4e}") for x in prob[k].reshape(-1).tolist()]
+            rows_out.append(json.dumps({"id": p["id"], "seat": p["seat"], "p": flat}))
+    tmp = to.with_suffix(".tmp")
+    tmp.write_text("\n".join(rows_out) + "\n", encoding="utf-8")
+    tmp.replace(to)
+    took = time.perf_counter() - t0
+    print(f"{len(rows_out)} positions written to {to}, {took:.0f} s", flush=True)
+
+
 def chunk_range(text: str) -> tuple[int, int | None]:
     lo, _, hi = text.partition(":")
     return int(lo or 0), int(hi) if hi else None
@@ -836,13 +888,13 @@ def chunk_range(text: str) -> tuple[int, int | None]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="stage", required=True)
-    for name in ("train", "check", "sample"):
+    for name in ("train", "check", "sample", "tables"):
         p = sub.add_parser(name)
         p.add_argument("--out", type=Path, required=True)
         p.add_argument("--tag", required=True)
         p.add_argument("--threads", type=int, default=4)
         p.add_argument("--seed", type=int, default=1)
-        if name != "sample":
+        if name not in ("sample", "tables"):
             p.add_argument("--chunks", type=chunk_range, default=(0, None))
         if name == "train":
             p.add_argument("--epochs", type=int, default=8)
@@ -854,7 +906,7 @@ def main() -> None:
             p.add_argument("--scan", action="store_true")
             p.add_argument("--ready", action="store_true")
             p.add_argument("--watch", type=int, default=20000)
-        if name != "train":
+        if name not in ("train", "tables"):
             p.add_argument("--tries", type=int, default=1)
         if name == "check":
             p.add_argument("--layouts", type=int, default=64)
@@ -865,6 +917,10 @@ def main() -> None:
             p.add_argument("--layouts", type=int, default=256)
             p.add_argument("--ids", type=chunk_range, default=(0, None))
             p.add_argument("--one-at-a-time", action="store_true")
+        if name == "tables":
+            p.add_argument("--positions", type=Path, required=True)
+            p.add_argument("--to", type=Path, required=True)
+            p.add_argument("--ids", type=chunk_range, default=(0, None))
     args = parser.parse_args()
     if args.stage == "train":
         train(
@@ -893,6 +949,8 @@ def main() -> None:
             args.positions,
             args.tries,
         )
+    elif args.stage == "tables":
+        tables(args.out, args.tag, args.positions, args.to, args.threads, args.ids)
     else:
         sample(
             args.out,

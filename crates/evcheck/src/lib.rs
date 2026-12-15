@@ -13,12 +13,16 @@
 //! * [`walk`]: the Metropolis walk that samples layouts by weight.
 //! * [`seq`]: a sampler that switches the weight on one turn at a time from
 //!   starts built without the real layout.
+//! * [`hands`]: the other seats' tiles sampled one seat at a time from public facts
+//!   (the answer key that never reads the real hidden tiles).
 //! * [`positions`]: self-play hands of the model and the decisions drawn from them.
 //! * [`playout`]: a move played out in a layout.
 //!
 //! Nothing here is used by the app: the crate only reads the app's own search
 //! through `mahjong_app_api::solver::ranked`.
 
+pub mod batch;
+pub mod hands;
 pub mod model;
 pub mod playout;
 pub mod positions;

@@ -423,6 +423,35 @@ impl Mlp {
         x
     }
 
+    /// [`Mlp::forward`] on several inputs at once: the same outputs, bit for bit.
+    /// The suit-shared CNN runs them as one batch ([`SuitCnn::forward_batch`]),
+    /// which loads each weight once per few inputs instead of once per input.
+    pub fn forward_batch(&self, features: &[&[f32]]) -> Vec<Vec<f32>> {
+        let Body::Cnn(c) = &self.body else {
+            return features.iter().map(|f| self.forward(f)).collect();
+        };
+        let xs: Vec<Vec<f32>> = features
+            .iter()
+            .map(|f| {
+                let mut x = f.to_vec();
+                x.resize(self.input_len(), 0.0);
+                x
+            })
+            .collect();
+        let refs: Vec<&[f32]> = xs.iter().map(Vec::as_slice).collect();
+        c.forward_batch(&refs)
+    }
+
+    /// The suit-shared CNN itself (`None` for a dense network), for timing its
+    /// batched pass with other tiles.
+    #[doc(hidden)]
+    pub fn cnn(&self) -> Option<&SuitCnn> {
+        match &self.body {
+            Body::Cnn(c) => Some(c),
+            Body::Dense(_) => None,
+        }
+    }
+
     /// The suit-shared CNN's merged output, the input of its heads (`None` for a
     /// dense network). Input as [`Mlp::forward`].
     pub fn merged(&self, features: &[f32]) -> Option<Vec<f32>> {
@@ -469,6 +498,30 @@ impl Mlp {
         legal
             .iter()
             .map(|a| out[policy.start + a.code() as usize])
+            .collect()
+    }
+
+    /// [`Mlp::scores`] of several positions with one batched pass
+    /// ([`Mlp::forward_batch`]): the same scores, bit for bit.
+    ///
+    /// # Panics
+    /// As [`Mlp::scores`].
+    pub fn scores_batch(&self, items: &[(&State, &[Action])]) -> Vec<Vec<f32>> {
+        let policy = self
+            .output("policy")
+            .filter(|r| r.len() == NUM_ACTION_CODES)
+            .expect("a policy network (an MJNN v1 file or a v2 `policy` slice)");
+        let inputs: Vec<Vec<f32>> = items.iter().map(|(s, _)| self.encode_input(s)).collect();
+        let refs: Vec<&[f32]> = inputs.iter().map(Vec::as_slice).collect();
+        self.forward_batch(&refs)
+            .iter()
+            .zip(items)
+            .map(|(out, (_, legal))| {
+                legal
+                    .iter()
+                    .map(|a| out[policy.start + a.code() as usize])
+                    .collect()
+            })
             .collect()
     }
 }

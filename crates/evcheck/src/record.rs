@@ -83,6 +83,11 @@ pub struct Key {
     pub drawn: u8,
     /// Its passed-win lock, one bit a tile kind.
     pub passed: u64,
+    /// How the discards so far were thrown (摸打 or 入章), hashed; 0 in a
+    /// record that reads the mark, where that is the same in every layout.
+    /// In a record without the mark it differs from layout to layout and a
+    /// model may read it, so it is part of what identifies the factor.
+    pub thrown: u64,
 }
 
 /// A factor the cache does not hold yet.
@@ -96,6 +101,17 @@ pub struct Pending {
 
 /// The cache of factors of one record: key to log-probability.
 pub type Cache = HashMap<Key, f64>;
+
+/// What [`Record::log_weights`] finds.
+#[derive(Clone, Debug)]
+pub struct Weights {
+    /// The log weight of each wall, as [`Record::log_weight`] gives it.
+    pub logw: Vec<Option<f64>>,
+    /// The network calls made: one for each distinct factor the network answers.
+    pub calls: usize,
+    /// The network calls [`Record::log_weight`] makes on the walls one by one.
+    pub single_calls: usize,
+}
 
 /// One observer's view of a hand up to a decision (see the module docs).
 #[derive(Clone)]
@@ -124,6 +140,9 @@ pub struct Record {
     pub hidden_drawn: Vec<usize>,
     /// Positions still in the wall.
     pub undrawn: Vec<usize>,
+    /// Whether the record reads how each discard was thrown (摸打 or 入章):
+    /// `true` from [`Record::new`], `false` after [`Record::without_marks`].
+    pub marks: bool,
 }
 
 fn is_win(a: Action) -> bool {
@@ -134,16 +153,27 @@ fn in_window(s: &State) -> bool {
     matches!(s.phase_name(), "claim" | "rob")
 }
 
-fn key_of(slot: u32, s: &State, seat: usize) -> Key {
+fn key_of(slot: u32, s: &State, seat: usize, marks: bool) -> Key {
     let mut passed = 0u64;
     for t in s.passed_win_lock(seat) {
         passed |= 1 << t.index();
+    }
+    let mut thrown = 0u64;
+    if !marks {
+        for e in s.events() {
+            if let Event::Discard { from_hand, .. } = e {
+                thrown = thrown
+                    .wrapping_mul(0x0000_0100_0000_01B3)
+                    .wrapping_add(1 + u64::from(*from_hand));
+            }
+        }
     }
     Key {
         slot,
         hand: s.hand(seat).0,
         drawn: s.last_drawn().map_or(255, |t| t.index()),
         passed,
+        thrown,
     }
 }
 
@@ -286,13 +316,59 @@ impl Record {
             owner,
             hidden_drawn,
             undrawn,
+            marks: true,
         })
+    }
+
+    /// The same record for an observer who cannot tell a tile thrown straight
+    /// from the draw (摸打) from one thrown from the hand (入章). The owner ruled
+    /// on 2026-11-20 that nobody is supposed to tell the two apart ("at a real
+    /// table you can also deliberately put the drawn tile in your hand"), so an
+    /// answer key must not read it. A tile thrown at once is then no longer
+    /// known to have been the draw: its wall position is hidden like any other
+    /// draw of that seat, a layout is consistent whichever tile of the kind
+    /// left the hand, and [`Record::free_layout`] may put the thrown tile at any
+    /// position the seat had drawn.
+    pub fn without_marks(mut self) -> Record {
+        self.marks = false;
+        let mut hidden = Vec::new();
+        for pos in 0..WALL {
+            if let Some(p) = self.owner[pos] {
+                self.pinned[pos] = p as usize == self.observer || self.wall[pos].is_bonus();
+                if !self.pinned[pos] {
+                    hidden.push(pos);
+                }
+            }
+        }
+        self.hidden_drawn = hidden;
+        self
+    }
+
+    /// Whether an event of a layout's replay is the record's event: the same
+    /// event, but for how a discard was thrown when the record does not read it.
+    pub fn same_event(&self, a: &Event, b: &Event) -> bool {
+        match (a, b) {
+            (
+                Event::Discard {
+                    seat: s1, tile: t1, ..
+                },
+                Event::Discard {
+                    seat: s2, tile: t2, ..
+                },
+            ) if !self.marks => s1 == s2 && t1 == t2,
+            _ => a == b,
+        }
     }
 
     /// Whether the engine's events so far equal the record's (from `seen` on).
     fn events_match(&self, s: &State, seen: &mut usize) -> bool {
         let ev = s.events();
-        if ev.len() > self.events.len() || ev[*seen..] != self.events[*seen..ev.len()] {
+        if ev.len() > self.events.len()
+            || !ev[*seen..]
+                .iter()
+                .zip(&self.events[*seen..ev.len()])
+                .all(|(a, b)| self.same_event(a, b))
+        {
             return false;
         }
         *seen = ev.len();
@@ -343,7 +419,7 @@ impl Record {
             if item >= upto {
                 return;
             }
-            let key = key_of(slot, s, seat);
+            let key = key_of(slot, s, seat, self.marks);
             match cache.get(&key) {
                 Some(lp) if item + 1 == upto && last_power != 1.0 => *known += lp * last_power,
                 Some(lp) => *known += lp,
@@ -461,19 +537,44 @@ impl Record {
     pub fn eval(model: &Model, p: &Pending) -> f64 {
         let legal = p.state.legal_actions_vec();
         let lp = model.log_probs(&p.state, &legal);
-        match p.ask {
+        Record::answer(p.ask, &legal, &lp)
+    }
+
+    /// What `ask` asks for, from the log-probabilities `lp` of the moves `legal`.
+    fn answer(ask: Ask, legal: &[Action], lp: &[f64]) -> f64 {
+        match ask {
             Ask::Action(a) => legal
                 .iter()
                 .position(|&x| x == a)
                 .map_or(f64::NEG_INFINITY, |i| lp[i]),
             Ask::NotMeld => legal
                 .iter()
-                .zip(&lp)
+                .zip(lp)
                 .filter(|(a, _)| !matches!(a, Action::Pung | Action::ClaimKong))
                 .map(|(_, l)| l.exp())
                 .sum::<f64>()
                 .ln(),
         }
+    }
+
+    /// [`Record::eval`] of several factors with batched network passes
+    /// ([`Model::log_probs_batch`]): the same values, bit for bit. Also returns
+    /// which factors went through the network.
+    pub fn eval_batch(model: &Model, ps: &[Pending]) -> (Vec<f64>, Vec<usize>) {
+        let legal: Vec<Vec<Action>> = ps.iter().map(|p| p.state.legal_actions_vec()).collect();
+        let items: Vec<(&State, &[Action])> = ps
+            .iter()
+            .zip(&legal)
+            .map(|(p, l)| (&p.state, l.as_slice()))
+            .collect();
+        let (lps, asked) = model.log_probs_batch(&items);
+        let values = ps
+            .iter()
+            .zip(&legal)
+            .zip(&lps)
+            .map(|((p, l), lp)| Record::answer(p.ask, l, lp))
+            .collect();
+        (values, asked)
     }
 
     /// The log weight of `wall` with no cache: `None` if it is inconsistent or
@@ -483,6 +584,52 @@ impl Record {
         let (_, known) = self.replay(wall, &Cache::new(), &mut pending)?;
         let total: f64 = known + pending.iter().map(|p| Record::eval(model, p)).sum::<f64>();
         total.is_finite().then_some(total)
+    }
+
+    /// [`Record::log_weight`] of several walls with batched network passes
+    /// ([`Record::eval_batch`]): the same weights, bit for bit. A factor that
+    /// walls share (the same [`Key`], so the same probability, as in a
+    /// [`Cache`]) goes through the network once.
+    pub fn log_weights(&self, model: &Model, walls: &[Vec<Tile>]) -> Weights {
+        let empty = Cache::new();
+        let mut index: HashMap<Key, usize> = HashMap::new();
+        let mut unique: Vec<Pending> = Vec::new();
+        let mut uses: Vec<usize> = Vec::new();
+        let mut each: Vec<Option<(f64, Vec<usize>)>> = Vec::with_capacity(walls.len());
+        for wall in walls {
+            let mut pending = Vec::new();
+            let Some((_, known)) = self.replay(wall, &empty, &mut pending) else {
+                each.push(None);
+                continue;
+            };
+            let ids = pending
+                .into_iter()
+                .map(|p| {
+                    let i = *index.entry(p.key).or_insert_with(|| {
+                        unique.push(p);
+                        uses.push(0);
+                        unique.len() - 1
+                    });
+                    uses[i] += 1;
+                    i
+                })
+                .collect();
+            each.push(Some((known, ids)));
+        }
+        let (values, asked) = Record::eval_batch(model, &unique);
+        let logw = each
+            .into_iter()
+            .map(|w| {
+                let (known, ids) = w?;
+                let total: f64 = known + ids.iter().map(|&i| values[i]).sum::<f64>();
+                total.is_finite().then_some(total)
+            })
+            .collect();
+        Weights {
+            logw,
+            calls: asked.len(),
+            single_calls: asked.iter().map(|&i| uses[i]).sum(),
+        }
     }
 
     /// The state at the decision in a consistent `wall` (in an open window:
@@ -533,8 +680,10 @@ impl Record {
                     tile,
                     from_hand,
                 } => {
-                    if from_hand {
-                        let past = if fresh[seat as usize] {
+                    // Without the mark a thrown tile may be the one just drawn or
+                    // one held before: it only has to sit where the seat had drawn.
+                    if from_hand || !self.marks {
+                        let past = if self.marks && fresh[seat as usize] {
                             last_draw[seat as usize]
                         } else {
                             None

@@ -52,6 +52,21 @@ pub fn time_setting(net: &[u8], belief: &[u8], setting: &str, count: usize, seed
     time_setting_impl(net, belief, setting, count, seed)
 }
 
+/// Times the network's single and batched passes (plan 2026-11-16 Task 61) on
+/// `count` inputs, the batched pass at each size in `batches` (comma-separated):
+/// [`mahjong_evcheck::batch::timing_json`]'s JSON, or an object with an `error` key.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn time_batch(net: &[u8], count: usize, batches: &str, reps: usize, seed: u64) -> String {
+    match Mlp::from_bytes(net) {
+        Ok(net) => {
+            let sizes: Vec<usize> = batches.split(',').filter_map(|b| b.parse().ok()).collect();
+            mahjong_evcheck::batch::timing_json(&net, count, &sizes, reps, seed)
+        }
+        Err(e) => format!("{{\"error\":{e:?}}}"),
+    }
+}
+
 /// The `review_*` calls: one [`review::Reviewer`] an instance (a worker thread).
 #[cfg(target_arch = "wasm32")]
 mod bindings {

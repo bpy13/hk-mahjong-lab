@@ -153,6 +153,277 @@ impl Conv {
     }
 }
 
+/// Tile of [`product`], rows × outputs: each loaded chunk of inputs serves
+/// `TILE_OUTS` products and each chunk of weights `TILE_ROWS`. Without vector
+/// instructions the tile is one product, which is [`dot`] itself.
+#[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
+const TILE: (usize, usize) = (2, 4);
+#[cfg(any(
+    all(target_arch = "x86_64", not(target_feature = "avx")),
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+const TILE: (usize, usize) = (2, 4);
+#[cfg(not(any(
+    target_arch = "x86_64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+)))]
+const TILE: (usize, usize) = (1, 1);
+const TILE_ROWS: usize = TILE.0;
+const TILE_OUTS: usize = TILE.1;
+
+/// The rows and weights a tile reads: `x[at[r]..at[r] + n]` and
+/// `w[(o0 + o) * n..(o0 + o + 1) * n]`.
+#[inline(always)]
+fn tile_slices<'a, const R: usize, const O: usize>(
+    x: &'a [f32],
+    at: [usize; R],
+    w: &'a [f32],
+    o0: usize,
+    n: usize,
+) -> ([&'a [f32]; R], [&'a [f32]; O]) {
+    (
+        std::array::from_fn(|r| &x[at[r]..at[r] + n]),
+        std::array::from_fn(|o| &w[(o0 + o) * n..(o0 + o + 1) * n]),
+    )
+}
+
+/// The end of [`dot`]'s sum from its eight lane sums: the lanes in order, then
+/// the tail past the last whole chunk.
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+#[inline(always)]
+fn finish<const R: usize, const O: usize>(
+    lanes: &[[[f32; 8]; O]; R],
+    xr: &[&[f32]; R],
+    wo: &[&[f32]; O],
+) -> [[f32; O]; R] {
+    std::array::from_fn(|r| {
+        std::array::from_fn(|o| {
+            let full = xr[r].len() / 8 * 8;
+            let tail: f32 = wo[o][full..]
+                .iter()
+                .zip(&xr[r][full..])
+                .map(|(a, b)| a * b)
+                .sum();
+            lanes[r][o].iter().sum::<f32>() + tail
+        })
+    })
+}
+
+/// `s[r][o] = dot(w_o, x_r)` for `R` rows and `O` outputs ([`tile_slices`]).
+/// Each lane adds the same products in the same order as [`dot`]'s eight lanes
+/// (a product, then a sum, never fused), so every result is bit for bit
+/// [`dot`]'s.
+#[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
+#[inline(always)]
+fn tile<const R: usize, const O: usize>(
+    x: &[f32],
+    at: [usize; R],
+    w: &[f32],
+    o0: usize,
+    n: usize,
+) -> [[f32; O]; R] {
+    use std::arch::x86_64::{
+        __m256, _mm256_add_ps, _mm256_loadu_ps, _mm256_mul_ps, _mm256_setzero_ps, _mm256_storeu_ps,
+    };
+    let (xr, wo) = tile_slices::<R, O>(x, at, w, o0, n);
+    let nch = n / 8;
+    let mut lanes = [[[0.0f32; 8]; O]; R];
+    // SAFETY: AVX is on at compile time; every load reads floats `8 t..8 t + 8`
+    // with `t < n / 8` of a slice of `n` floats, and every store writes eight.
+    unsafe {
+        let mut acc: [[__m256; O]; R] = [[_mm256_setzero_ps(); O]; R];
+        for t in 0..nch {
+            let wv: [__m256; O] =
+                std::array::from_fn(|o| _mm256_loadu_ps(wo[o].as_ptr().add(8 * t)));
+            for r in 0..R {
+                let xv = _mm256_loadu_ps(xr[r].as_ptr().add(8 * t));
+                for o in 0..O {
+                    acc[r][o] = _mm256_add_ps(acc[r][o], _mm256_mul_ps(wv[o], xv));
+                }
+            }
+        }
+        for r in 0..R {
+            for o in 0..O {
+                _mm256_storeu_ps(lanes[r][o].as_mut_ptr(), acc[r][o]);
+            }
+        }
+    }
+    finish(&lanes, &xr, &wo)
+}
+
+/// Four-lane vectors: SSE on x86-64 without AVX, SIMD128 in WebAssembly.
+#[cfg(all(target_arch = "x86_64", not(target_feature = "avx")))]
+mod lane4 {
+    use std::arch::x86_64::{
+        __m128, _mm_add_ps, _mm_loadu_ps, _mm_mul_ps, _mm_setzero_ps, _mm_storeu_ps,
+    };
+    pub type V = __m128;
+    #[inline(always)]
+    pub fn zero() -> V {
+        // SAFETY: SSE is part of x86-64.
+        unsafe { _mm_setzero_ps() }
+    }
+    /// # Safety
+    /// `p` must be valid for reading four floats.
+    #[inline(always)]
+    pub unsafe fn load(p: *const f32) -> V {
+        unsafe { _mm_loadu_ps(p) }
+    }
+    #[inline(always)]
+    pub fn mul_add(acc: V, a: V, b: V) -> V {
+        // SAFETY: SSE is part of x86-64.
+        unsafe { _mm_add_ps(acc, _mm_mul_ps(a, b)) }
+    }
+    #[inline(always)]
+    pub fn store(v: V, out: &mut [f32]) {
+        assert!(out.len() >= 4);
+        // SAFETY: `out` holds at least four floats.
+        unsafe { _mm_storeu_ps(out.as_mut_ptr(), v) }
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+mod lane4 {
+    use std::arch::wasm32::{f32x4_add, f32x4_mul, f32x4_splat, v128, v128_store};
+    pub type V = v128;
+    #[inline(always)]
+    pub fn zero() -> V {
+        f32x4_splat(0.0)
+    }
+    /// # Safety
+    /// `p` must be valid for reading four floats.
+    #[inline(always)]
+    pub unsafe fn load(p: *const f32) -> V {
+        unsafe { std::ptr::read_unaligned(p as *const v128) }
+    }
+    #[inline(always)]
+    pub fn mul_add(acc: V, a: V, b: V) -> V {
+        f32x4_add(acc, f32x4_mul(a, b))
+    }
+    #[inline(always)]
+    pub fn store(v: V, out: &mut [f32]) {
+        assert!(out.len() >= 4);
+        // SAFETY: `out` holds at least four floats.
+        unsafe { v128_store(out.as_mut_ptr() as *mut v128, v) }
+    }
+}
+
+/// [`tile`] with four-lane vectors: lanes 0-3 of [`dot`]'s eight over every
+/// chunk, then lanes 4-7, so only `R × O` sums are live at once.
+#[cfg(any(
+    all(target_arch = "x86_64", not(target_feature = "avx")),
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+#[inline(always)]
+fn tile<const R: usize, const O: usize>(
+    x: &[f32],
+    at: [usize; R],
+    w: &[f32],
+    o0: usize,
+    n: usize,
+) -> [[f32; O]; R] {
+    use lane4::{load, mul_add, store, zero, V};
+    let (xr, wo) = tile_slices::<R, O>(x, at, w, o0, n);
+    let nch = n / 8;
+    let mut lanes = [[[0.0f32; 8]; O]; R];
+    for half in 0..2 {
+        let mut acc: [[V; O]; R] = [[zero(); O]; R];
+        for t in 0..nch {
+            let i = 8 * t + 4 * half;
+            // SAFETY: floats `i..i + 4` lie inside every slice of `n` floats.
+            let wv: [V; O] = std::array::from_fn(|o| unsafe { load(wo[o].as_ptr().add(i)) });
+            for r in 0..R {
+                // SAFETY: as above.
+                let xv = unsafe { load(xr[r].as_ptr().add(i)) };
+                for o in 0..O {
+                    acc[r][o] = mul_add(acc[r][o], wv[o], xv);
+                }
+            }
+        }
+        for r in 0..R {
+            for o in 0..O {
+                store(acc[r][o], &mut lanes[r][o][4 * half..]);
+            }
+        }
+    }
+    finish(&lanes, &xr, &wo)
+}
+
+/// [`tile`] without vector instructions: one [`dot`] per row and output.
+#[cfg(not(any(
+    target_arch = "x86_64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+)))]
+#[inline(always)]
+fn tile<const R: usize, const O: usize>(
+    x: &[f32],
+    at: [usize; R],
+    w: &[f32],
+    o0: usize,
+    n: usize,
+) -> [[f32; O]; R] {
+    let (xr, wo) = tile_slices::<R, O>(x, at, w, o0, n);
+    std::array::from_fn(|r| std::array::from_fn(|o| dot(wo[o], xr[r])))
+}
+
+/// `y[r * out + o] = b[o] + dot(w[o * n..(o + 1) * n], x[at[r]..at[r] + n])` for
+/// every row `r` of `at` and output `o < out = b.len()` (ReLU after when `relu`):
+/// bit for bit what [`Dense::apply`] and [`Conv::apply`] give, computed in tiles
+/// of `R` rows by `O` outputs.
+fn product<const R: usize, const O: usize>(
+    x: &[f32],
+    at: &[usize],
+    n: usize,
+    (w, b): (&[f32], &[f32]),
+    y: &mut [f32],
+    relu: bool,
+) {
+    let (out, rows) = (b.len(), at.len());
+    let put = |v: f32| if relu { v.max(0.0) } else { v };
+    let (rf, of) = (rows - rows % R, out - out % O);
+    for o0 in (0..of).step_by(O) {
+        for r0 in (0..rf).step_by(R) {
+            let s = tile::<R, O>(x, std::array::from_fn(|r| at[r0 + r]), w, o0, n);
+            for (r, sr) in s.iter().enumerate() {
+                for (o, &v) in sr.iter().enumerate() {
+                    y[(r0 + r) * out + o0 + o] = put(b[o0 + o] + v);
+                }
+            }
+        }
+        for (r, &a) in at.iter().enumerate().skip(rf) {
+            let s = tile::<1, O>(x, [a], w, o0, n);
+            for (o, &v) in s[0].iter().enumerate() {
+                y[r * out + o0 + o] = put(b[o0 + o] + v);
+            }
+        }
+    }
+    for o in of..out {
+        for r0 in (0..rf).step_by(R) {
+            let s = tile::<R, 1>(x, std::array::from_fn(|r| at[r0 + r]), w, o, n);
+            for (r, sr) in s.iter().enumerate() {
+                y[(r0 + r) * out + o] = put(b[o] + sr[0]);
+            }
+        }
+        for (r, &a) in at.iter().enumerate().skip(rf) {
+            y[r * out + o] = put(b[o] + tile::<1, 1>(x, [a], w, o, n)[0][0]);
+        }
+    }
+}
+
+impl Dense {
+    /// [`Self::apply`] on `x.len() / self.inp` inputs laid one after another.
+    fn apply_rows<const R: usize, const O: usize>(&self, x: &[f32], relu: bool) -> Vec<f32> {
+        let rows = x.len() / self.inp;
+        let at: Vec<usize> = (0..rows).map(|r| r * self.inp).collect();
+        let mut y = vec![0.0f32; rows * self.out];
+        product::<R, O>(x, &at, self.inp, (&self.w, &self.b), &mut y, relu);
+        y
+    }
+}
+
 #[derive(Debug)]
 struct Block {
     ctx: Dense,
@@ -607,5 +878,205 @@ impl SuitCnn {
             *o = x - mean;
         }
         out
+    }
+
+    /// [`Self::pool`] for one input of a batch: `y` is its three suits' cells
+    /// (`3 × SUIT_LEN × channels`, suit-major); the same sums in the same order.
+    fn pool_flat(&self, y: &[f32], h: &[f32]) -> ([Vec<f32>; 3], Vec<f32>) {
+        let c = self.channels;
+        let pooled: [Vec<f32>; 3] = std::array::from_fn(|s| {
+            let mut p = vec![0.0f32; c];
+            let ys = &y[s * SUIT_LEN * c..(s + 1) * SUIT_LEN * c];
+            for i in 0..SUIT_LEN {
+                for (pc, v) in p.iter_mut().zip(&ys[i * c..(i + 1) * c]) {
+                    *pc += v;
+                }
+            }
+            p.iter_mut().for_each(|v| *v /= SUIT_LEN as f32);
+            p
+        });
+        let mut ctx = Vec::with_capacity(2 * c + h.len());
+        ctx.extend((0..c).map(|j| pooled[0][j] + pooled[1][j] + pooled[2][j]));
+        ctx.extend((0..c).map(|j| pooled[0][j].max(pooled[1][j]).max(pooled[2][j])));
+        ctx.extend_from_slice(h);
+        (pooled, ctx)
+    }
+
+    /// Forward passes of several inputs at once: for each input, bit for bit what
+    /// [`Self::forward`] gives. Each layer runs as one product over the whole
+    /// batch, in register tiles, so a weight is loaded once per few rows instead
+    /// of once per product.
+    ///
+    /// # Panics
+    /// Panics if an input is shorter than [`Self::input_len`].
+    pub fn forward_batch(&self, inputs: &[&[f32]]) -> Vec<Vec<f32>> {
+        self.forward_tiled::<TILE_ROWS, TILE_OUTS>(inputs)
+    }
+
+    /// [`Self::forward_batch`] with a chosen tile (`R` rows × `O` outputs), for
+    /// timing the choice.
+    #[doc(hidden)]
+    pub fn forward_tiled<const R: usize, const O: usize>(
+        &self,
+        inputs: &[&[f32]],
+    ) -> Vec<Vec<f32>> {
+        let nb = inputs.len();
+        let (c, k) = (self.channels, self.kernel);
+        let pad = k / 2;
+        let planes = self.planes;
+        let plen = SUIT_LEN + k - 1; // a suit's rows with the zero padding
+        let nseq = 3 * nb; // suits in the batch
+        let cells = nseq * SUIT_LEN;
+        let item = 3 * SUIT_LEN * c; // one input's cells × channels
+                                     // Where each cell's window starts in a padded buffer of `nseq` suits.
+        let windows = |inp: usize| -> Vec<usize> {
+            (0..nseq)
+                .flat_map(|q| (0..SUIT_LEN).map(move |i| (q * plen + i) * inp))
+                .collect()
+        };
+        let conv = |l: &Conv, padded: &[f32], at: &[usize], y: &mut [f32], relu: bool| {
+            product::<R, O>(padded, at, l.k * l.inp, (&l.w, &l.b), y, relu)
+        };
+
+        // Split each input; the honour branch.
+        let mut suits = Vec::with_capacity(nb * 3 * SUIT_LEN * planes);
+        let mut rest = Vec::with_capacity(nb * self.honour1.inp);
+        for x in inputs {
+            let (s, r) = self.split(x);
+            suits.extend_from_slice(&s);
+            rest.extend_from_slice(&r);
+        }
+        let h1 = self.honour1.apply_rows::<R, O>(&rest, true);
+        let h = self.honour2.apply_rows::<R, O>(&h1, true);
+        let hh = self.honour2.out;
+
+        // Stem, per suit (shared weights).
+        let mut padded = vec![0.0f32; nseq * plen * planes];
+        for q in 0..nseq {
+            padded[(q * plen + pad) * planes..(q * plen + pad + SUIT_LEN) * planes]
+                .copy_from_slice(&suits[q * SUIT_LEN * planes..(q + 1) * SUIT_LEN * planes]);
+        }
+        let mut y = vec![0.0f32; cells * c];
+        conv(&self.stem, &padded, &windows(planes), &mut y, true);
+
+        // Residual blocks with the cross-suit context.
+        let at = windows(c);
+        let mut padded = vec![0.0f32; nseq * plen * c];
+        let mut t1 = vec![0.0f32; cells * c];
+        let mut t2 = vec![0.0f32; cells * c];
+        let mut ctx_in = Vec::with_capacity(nb * (2 * c + hh));
+        for blk in &self.blocks {
+            ctx_in.clear();
+            for b in 0..nb {
+                let (_, ci) =
+                    self.pool_flat(&y[b * item..(b + 1) * item], &h[b * hh..(b + 1) * hh]);
+                ctx_in.extend_from_slice(&ci);
+            }
+            let ctx = blk.ctx.apply_rows::<R, O>(&ctx_in, false);
+            for q in 0..nseq {
+                let cx = &ctx[q / 3 * c..(q / 3 + 1) * c];
+                for i in 0..SUIT_LEN {
+                    let row = &mut padded[(q * plen + pad + i) * c..(q * plen + pad + i + 1) * c];
+                    let ys = &y[(q * SUIT_LEN + i) * c..(q * SUIT_LEN + i + 1) * c];
+                    for ((p, v), x) in row.iter_mut().zip(ys).zip(cx) {
+                        *p = (v + x).max(0.0);
+                    }
+                }
+            }
+            conv(&blk.conv1, &padded, &at, &mut t1, false);
+            for q in 0..nseq {
+                let row = &mut padded[(q * plen + pad) * c..(q * plen + pad + SUIT_LEN) * c];
+                for (p, v) in row
+                    .iter_mut()
+                    .zip(&t1[q * SUIT_LEN * c..(q + 1) * SUIT_LEN * c])
+                {
+                    *p = v.max(0.0);
+                }
+            }
+            conv(&blk.conv2, &padded, &at, &mut t2, false);
+            for (v, d) in y.iter_mut().zip(&t2) {
+                *v = (*v + d).max(0.0);
+            }
+        }
+
+        // Merge.
+        let mut pooled = Vec::with_capacity(nb);
+        let mut merge_in = Vec::with_capacity(nb * (2 * c + hh));
+        for b in 0..nb {
+            let (p, mi) = self.pool_flat(&y[b * item..(b + 1) * item], &h[b * hh..(b + 1) * hh]);
+            pooled.push(p);
+            merge_in.extend_from_slice(&mi);
+        }
+        let z = self.merge.apply_rows::<R, O>(&merge_in, true);
+        let m = self.merge.out;
+
+        // Heads: the suited cells' policy, then everything read from `z`.
+        let zp = self.zproj.apply_rows::<R, O>(&z, false);
+        let mut cell = vec![0.0f32; cells * c];
+        for (q, (cq, yq)) in cell
+            .chunks_mut(SUIT_LEN * c)
+            .zip(y.chunks(SUIT_LEN * c))
+            .enumerate()
+        {
+            let zq = &zp[q / 3 * c..(q / 3 + 1) * c];
+            for (ci, yi) in cq.chunks_mut(c).zip(yq.chunks(c)) {
+                for ((o, v), x) in ci.iter_mut().zip(yi).zip(zq) {
+                    *o = (v + x).max(0.0);
+                }
+            }
+        }
+        let logits = self.suit_policy.apply_rows::<R, O>(&cell, false);
+        let hp = self.honour_policy.apply_rows::<R, O>(&z, false);
+        let mut fin = Vec::with_capacity(nseq * (c + m));
+        for (b, p) in pooled.iter().enumerate() {
+            for ps in p {
+                fin.extend_from_slice(ps);
+                fin.extend_from_slice(&z[b * m..(b + 1) * m]);
+            }
+        }
+        let f6 = self.flush_target.apply_rows::<R, O>(&fin, false);
+        let o9 = self.other_target.apply_rows::<R, O>(&z, false);
+        let vh = self.value1.apply_rows::<R, O>(&z, true);
+        let v4 = self.value2.apply_rows::<R, O>(&vh, false);
+
+        (0..nb)
+            .map(|b| {
+                let mut out = vec![0.0f32; OUTPUT_LEN];
+                for tile in 0..3 * SUIT_LEN {
+                    let l = &logits[(b * 3 * SUIT_LEN + tile) * 4..][..4];
+                    out[tile] = l[0];
+                    out[35 + tile] = l[1];
+                    out[69 + tile] = l[2];
+                    out[107 + tile] = l[3];
+                }
+                let hp = &hp[b * HONOUR_POLICY..(b + 1) * HONOUR_POLICY];
+                for j in 0..HONOUR_KINDS {
+                    out[27 + j] = hp[j];
+                    out[62 + j] = hp[HONOUR_KINDS + j];
+                    out[96 + j] = hp[2 * HONOUR_KINDS + j];
+                }
+                for (g, &code) in GLOBAL_CODES.iter().enumerate() {
+                    out[code] = hp[3 * HONOUR_KINDS + g];
+                }
+                let target = &mut out[POLICY_LEN..POLICY_LEN + TARGET_LEN];
+                target.fill(UNUSED_TARGET);
+                for s in 0..3 {
+                    for (j, &v) in f6[(b * 3 + s) * 6..(b * 3 + s + 1) * 6].iter().enumerate() {
+                        let kind = 1 + j / 3;
+                        target[kind * 9 + s * 3 + j % 3] = v;
+                    }
+                }
+                for (j, &v) in o9[b * 9..(b + 1) * 9].iter().enumerate() {
+                    let kind = [0, 3, 4][j / 3];
+                    target[kind * 9 + j % 3] = v;
+                }
+                let v = &v4[b * VALUE_LEN..(b + 1) * VALUE_LEN];
+                let mean = v.iter().sum::<f32>() / VALUE_LEN as f32;
+                for (o, x) in out[POLICY_LEN + TARGET_LEN..].iter_mut().zip(v) {
+                    *o = x - mean;
+                }
+                out
+            })
+            .collect()
     }
 }

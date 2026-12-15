@@ -13,3 +13,4 @@ mahjong-app-api = { path = "../app-api" }
 rand.workspace = true
 rand_chacha.workspace = true
 serde_json = "1"
+web-time.workspace = true

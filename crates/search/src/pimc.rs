@@ -252,6 +252,37 @@ impl LeafValue {
         y.signum() * VALUE_LOG_SCALE * y.abs().exp_m1()
     }
 
+    /// [`LeafValue::points`] of several states (each with its seat) with one
+    /// batched pass ([`Mlp::forward_batch`]): the same values, bit for bit. A
+    /// leaf with a value head of its own reads them one by one.
+    ///
+    /// # Panics
+    /// Panics if a hand is over.
+    pub fn points_batch(&self, items: &[(&State, usize)]) -> Vec<f64> {
+        if self.head.is_some() {
+            return items
+                .iter()
+                .map(|&(s, seat)| self.points(s, seat))
+                .collect();
+        }
+        let range = self.net.output("value").expect("checked in new");
+        let xs: Vec<Vec<f32>> = items
+            .iter()
+            .map(|(s, _)| self.net.encode_input(s))
+            .collect();
+        let refs: Vec<&[f32]> = xs.iter().map(Vec::as_slice).collect();
+        self.net
+            .forward_batch(&refs)
+            .iter()
+            .zip(items)
+            .map(|(out, &(s, seat))| {
+                let me = s.current_player().expect("hand in progress");
+                let y = out[range.start + (seat + 4 - me) % 4] as f64;
+                y.signum() * VALUE_LOG_SCALE * y.abs().exp_m1()
+            })
+            .collect()
+    }
+
     /// Plays `state` with `rollout` to the leaf: the first time `seat` is to act
     /// after at least `depth` discards. Returns `false` if the hand ended first.
     ///
