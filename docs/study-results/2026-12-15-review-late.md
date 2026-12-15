@@ -10,6 +10,59 @@ the phone's time for one hand. Three ideas came with the first request: spend th
 of the hand's time, carry a guess of the hands through the hand (as the Dou Dizhu review does),
 and finish the test of weighting by standard error.
 
+## Newest: the result head built into the engine (Task 57, 15 December)
+
+The engine's `review` now reads its 4-discard round with the result head (section 8) and
+multiplies the value reads and the results reached inside the round apart (section 3).
+`crates/search`: a value head can be stored apart from its network (`ValueHead`, read on the
+trunk's merged output), and each layout of a leaf search is marked as a value read or a result,
+so a move's mean splits into two parts that add up to it. `crates/app-api`: the head ships as
+`models/value-result.head` (530 KB, compiled into the engine), the review setting
+`"value_head": "result"` names it, and the multipliers are this note's: liking 0.070, value reads
+0.761, results 0.618, to the end 0.150 (512 layouts); stopped early 0.085, 0.923, 0.725. The
+head was exported from `value-real-ft.mjnn` after a check on 300 positions that its trunk and
+policy equal the app network's bit for bit (`crates/search/examples/export_value_head.rs`).
+Nothing in hk-games, `ranked`, the hint, the grade or live play changed; a test pins the hint and
+the grade bit for bit on a stored position (`crates/app-api/tests/steady_pin.rs`).
+
+**The engine's own answers**, every legal move scored (queue jobs 1934 and 1935, rows in
+`runs/evgap/t57-review.jsonl` and `t57-review-fresh.jsonl`; today's are Task 55's rows; reports
+in `runs/evgap/t57/`). The study's scorer, K = 3, pair shares of the model humans:
+
+| positions | measure | `review` today | `review` now | the study's forecast |
+|---|---|---|---|---|
+| benchmark (856) | share over every legal move | 0.610 | **0.637** | 0.637 |
+| | beginner | 0.634 | **0.655** | 0.655 |
+| | second choice | 0.669 | **0.738** | 0.738 |
+| | club | 0.494 | **0.563** | 0.563 |
+| fresh (218) | share over every legal move | 0.606 | **0.705** | 0.705 |
+| | beginner | 0.556 | **0.677** | 0.677 |
+| | second choice | 0.427 | **0.579** | 0.579 |
+| | club | 0.286 | **0.375** | 0.375 |
+
+Share over every legal move, now less today (90 % range from resampling positions within each
+set; `experiments/review_pooled_share.py`): 856 +0.027 [+0.002, +0.057], fresh +0.099
+[+0.060, +0.139], both sets together 0.609 -> 0.650, **+0.041 [+0.017, +0.069]**. The engine
+gives the study's figures to the third digit. On the scorer's true-loss share the club human
+goes 0.191 -> 0.210 (856) and 0.097 -> 0.114 (fresh).
+
+**Time** (queue jobs 1937, 1939 and 1941 in that order, `experiments/review_phone_timing.mjs`,
+SIMD build, Node 22, Task 55's 60 benchmark positions; phone = Node x 3, an estimate; data in
+`docs/study-results/data/review-timing/simd-review-t57.json`, `simd-t55-review-t57run1.json`,
+`simd-t55-review-t57run2.json` and `timing-t57.log`). Today's package is Task 55's frozen build,
+run before and after the new one; the test suite (job 1940) ran beside the first two runs:
+
+| threads | a hand of 23, phone s, median (9 in 10): today, first run | new | today, second run |
+|---|---|---|---|
+| 1 | 119 (126) | 117 (124) | 117 (124) |
+| 4 | 35 (37) | 32 (34) | 31 (33) |
+| **6** | 26 (27) | **25 (26)** | 23 (24) |
+
+The new review costs the same: the two runs of today's build differ by more than either differs
+from the new one, and the reads are the same in number (the result head skips the policy and
+plan outputs, so a read is no dearer). Six phone threads take about 25 s of the 127 s of the
+shortest hand (estimate). The PC was less loaded than for Task 55's 59 s.
+
 ## The answer in short
 
 **0.90 over every move is not reached. On this benchmark no review that cannot see the hidden
