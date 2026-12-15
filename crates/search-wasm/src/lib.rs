@@ -121,7 +121,7 @@ mod bindings {
         ))
     }
 
-    /// Worker `part` of `parts`' rows of `reading` (`d4` or `full`) of the
+    /// Worker `part` of `parts`' rows of `reading` (`d4`, `full` or `second`) of the
     /// reference `review` (`review`, `review-no-value`); `app` as in `decision`.
     #[wasm_bindgen]
     pub fn review_part(
@@ -154,6 +154,27 @@ mod bindings {
             Ok(reviewed_json(
                 d.id,
                 &r.merge(spec(review)?, &d, d4_rows, full_rows)?,
+            ))
+        })
+    }
+
+    /// The review with its second pass (Task 58) as JSON, from every part's
+    /// rows of each reading (`second`: the rows of `review_part`'s `second`).
+    #[wasm_bindgen]
+    pub fn review_merge_second(
+        position: &str,
+        seed: u64,
+        review: &str,
+        d4_rows: &[f64],
+        full_rows: &[f64],
+        second_rows: &[f64],
+        app: bool,
+    ) -> Result<String, JsError> {
+        with(|r| {
+            let d = decision(r, position, seed, app)?;
+            Ok(reviewed_json(
+                d.id,
+                &r.merge_second(spec(review)?, &d, d4_rows, full_rows, second_rows)?,
             ))
         })
     }

@@ -54,7 +54,7 @@
 use crate::belief::BeliefModel;
 use crate::bots::{Bot, Fast, Value};
 use crate::ev::{load_belief, Belief, EvBot, EvConfig, HeuristicBelief};
-use crate::net::{top_actions, Mlp, NetPolicy};
+use crate::net::{top_actions, Mlp, NetAtTemperature, NetPolicy};
 use crate::netsearch::{NetSearch, RolloutKind, SearchSettings};
 use crate::pimc::{pimc, pimc_anchored, pimc_sampled, pimc_with_leaf, Analysis, PimcConfig};
 use crate::pimc::{LeafValue, Rollout};
@@ -607,9 +607,11 @@ impl Policy<State> for Agent {
         match self {
             Agent::Bot(b) => b.choose(state, legal, rng),
             Agent::Net(n) => n.choose(state, legal, rng),
-            Agent::NetSampled { net, temperature } => {
-                sample_at_temperature(net, *temperature, state, legal, rng)
+            Agent::NetSampled { net, temperature } => NetAtTemperature {
+                net: Arc::clone(&net.0),
+                temperature: *temperature,
             }
+            .choose(state, legal, rng),
             Agent::NetSearch(s) => s.choose_with_seed(state, legal, rng.gen()),
             Agent::NetPimc { .. } => {
                 if let Some(&w) = legal
@@ -627,42 +629,6 @@ impl Policy<State> for Agent {
             }
         }
     }
-}
-
-/// A legal move drawn from `softmax(scores / temperature)` over `legal` (a legal win
-/// is declared outright, as [`NetPolicy`] does). The draw takes one `f64` from `rng`,
-/// so the same seed gives the same move.
-fn sample_at_temperature<R: Rng + ?Sized>(
-    net: &NetPolicy,
-    temperature: f64,
-    state: &State,
-    legal: &[Action],
-    rng: &mut R,
-) -> Action {
-    if let Some(&w) = legal
-        .iter()
-        .find(|a| matches!(a, Action::Win | Action::SelfDrawnWin))
-    {
-        return w;
-    }
-    if legal.len() == 1 {
-        return legal[0];
-    }
-    let scores = net.0.scores(state, legal);
-    let top = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max) as f64;
-    let weights: Vec<f64> = scores
-        .iter()
-        .map(|&x| ((x as f64 - top) / temperature).exp())
-        .collect();
-    let total: f64 = weights.iter().sum();
-    let mut u = rng.gen::<f64>() * total;
-    for (a, w) in legal.iter().zip(&weights) {
-        if u < *w {
-            return *a;
-        }
-        u -= w;
-    }
-    legal[legal.len() - 1]
 }
 
 #[cfg(test)]

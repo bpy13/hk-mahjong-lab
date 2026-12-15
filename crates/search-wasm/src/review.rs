@@ -15,7 +15,8 @@
 //! `keyed(seed, id, 0, 77)`, so the answers equal Task 51's rows.
 
 use mahjong_app_api::solver::{
-    engine_settings, review_from, review_searches, ReviewSpec, Reviewed,
+    engine_settings, review_from, review_searches, second_pass_from, second_pass_search,
+    ReviewSpec, Reviewed,
 };
 use mahjong_evcheck::keyed;
 use mahjong_evcheck::positions::Position;
@@ -53,6 +54,9 @@ pub enum Reading {
     D4,
     /// Fast-bot play-outs to the end of the hand.
     Full,
+    /// The second pass (Task 58): the network plays the look-ahead round for
+    /// the scored moves outside the top choices and the first choice.
+    Second,
 }
 
 impl Reading {
@@ -61,7 +65,8 @@ impl Reading {
         match s {
             "d4" => Ok(Reading::D4),
             "full" => Ok(Reading::Full),
-            _ => Err(format!("reading {s:?} is not d4 or full")),
+            "second" => Ok(Reading::Second),
+            _ => Err(format!("reading {s:?} is not d4, full or second")),
         }
     }
 }
@@ -121,10 +126,13 @@ impl Reviewer {
         d: &Decision,
         reading: Reading,
     ) -> Result<NetSearch, String> {
+        if reading == Reading::Second {
+            return second_pass_search(spec, &self.net, Some(&self.belief), d.seed, None, None);
+        }
         let (d4, full) = review_searches(spec, &self.net, Some(&self.belief), d.seed)?;
         match reading {
             Reading::D4 => d4.ok_or("this review has no look-ahead".to_string()),
-            Reading::Full => Ok(full),
+            _ => Ok(full),
         }
     }
 
@@ -139,6 +147,9 @@ impl Reviewer {
     ) -> Result<Vec<f64>, String> {
         if part >= parts {
             return Err(format!("part {part} of {parts}"));
+        }
+        if reading == Reading::Second && !self.needs_second(d) {
+            return Ok(Vec::new());
         }
         Ok(self
             .reading(spec, d, reading)?
@@ -161,6 +172,40 @@ impl Reviewer {
         };
         let full = full.merge_parts(&d.state, &d.forced, full_rows)?;
         Ok(review_from(spec, d4.as_ref(), Some(&full)))
+    }
+
+    /// Whether the decision's second pass has a move to play: a scored move
+    /// beside the network's first choice (the human left it).
+    pub fn needs_second(&self, d: &Decision) -> bool {
+        let scores = self.net.scores(&d.state, &d.legal);
+        let first = (0..d.legal.len())
+            .max_by(|&a, &b| scores[a].total_cmp(&scores[b]))
+            .map(|i| d.legal[i]);
+        d.forced.iter().any(|&a| Some(a) != first)
+    }
+
+    /// [`Reviewer::merge`] with the second pass's rows: the human's move (every
+    /// scored move outside the first choice) read from the network's round
+    /// (`second_pass_from`). The first pass's review when the decision needs
+    /// no second pass.
+    pub fn merge_second(
+        &self,
+        spec: &ReviewSpec,
+        d: &Decision,
+        d4_rows: &[f64],
+        full_rows: &[f64],
+        second_rows: &[f64],
+    ) -> Result<Reviewed, String> {
+        let first = self.merge(spec, d, d4_rows, full_rows)?;
+        if !self.needs_second(d) {
+            return Ok(first);
+        }
+        let round = self.reading(spec, d, Reading::Second)?.merge_parts(
+            &d.state,
+            &d.forced,
+            second_rows,
+        )?;
+        Ok(second_pass_from(spec, &first, &d.forced, &round))
     }
 
     /// The decision as the app reviews it: the network's top moves and the

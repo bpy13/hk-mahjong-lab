@@ -1,6 +1,7 @@
 // One worker thread of review-pool.mjs: its own instance of crates/search-wasm.
 // Messages: {kind: "part", position, seed, review, app, reading, part, parts} -> rows;
-// {kind: "merge", position, seed, review, app, d4, full} -> the review as JSON.
+// {kind: "merge", position, seed, review, app, d4, full} -> the review as JSON;
+// {kind: "merge2", ..., second} -> the review with its second pass (Task 58) as JSON.
 // Replies {ok, out, ms} (ms: the call's time on this thread) or {ok: false, error}.
 import { parentPort, workerData } from "node:worker_threads";
 import { createRequire } from "node:module";
@@ -17,7 +18,9 @@ try {
       const out =
         m.kind === "part"
           ? pkg.review_part(m.position, m.seed, m.review, m.reading, m.part, m.parts, m.app)
-          : pkg.review_merge(m.position, m.seed, m.review, m.d4, m.full, m.app);
+          : m.kind === "merge2"
+            ? pkg.review_merge_second(m.position, m.seed, m.review, m.d4, m.full, m.second, m.app)
+            : pkg.review_merge(m.position, m.seed, m.review, m.d4, m.full, m.app);
       const ms = performance.now() - t0;
       parentPort.postMessage({ ok: true, out, ms }, out instanceof Float64Array ? [out.buffer] : []);
     } catch (e) {

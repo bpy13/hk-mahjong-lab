@@ -235,6 +235,19 @@ ode_modules` is missing, npx asks whether to
   (`runs/evcheck/main`, `big`) and the fresh set (`runs/evcheck/fresh`), so the two cannot share
   one run; `experiments/review_pooled_share.py` pools the share over every legal move.
 
+## Task 58 (the review's second pass), 2026-12-15
+
+- **Worktrees of this repo must not share one `CARGO_TARGET_DIR`.** Cargo keys workspace crates
+  by their relative path, so a second checkout's build reuses the first one's stale `mahjong-search`
+  rlib ("no variant `NetSampled`" while `cargo check` passed). Give each checkout its own target folder.
+- **`jobq.ps1 add -ScriptArgs "... -Threads 4,6"` fails** ("Cannot convert value to type
+  System.String"): PowerShell reads `4,6` as an array. Quote it: `-Threads '4,6'`.
+- **A review pin by exact bits passes on Windows and fails in WSL**: the last bits of the EVs
+  differ between the platforms' maths. Pin EVs within 1e-9 (`the_first_pass_answers_as_task_57`).
+- **In the timing harness every decision gets the second pass**: its played move is the network's
+  fourth choice, never the first. The app runs it only where the human left the first choice, so
+  the harness's times are an upper bound.
+
 ## Task 53 (the review timed as a phone would run it), 2026-12-13
 
 - **Build the SIMD WebAssembly in its own target folder.** `RUSTFLAGS="-C target-feature=+simd128"`

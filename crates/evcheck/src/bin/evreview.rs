@@ -7,6 +7,7 @@
 //! evreview net=<value net .mjnn> belief=<belief .mjnn> positions=<positions.jsonl>
 //!          out=<rows.jsonl> [review=review] [d4_layouts=N] [full_layouts=N]
 //!          [seed=1] [from=0] [to=N] [threads=T] [value_head=result|own]
+//!          [second_pass=0]
 //! ```
 //!
 //! One row a position: `{"id", "moves": [{"move", "ev", "liking", "d4", "d4_value",
@@ -20,10 +21,17 @@
 //! too). `d4_layouts` and `full_layouts` override the reference's layouts (tests);
 //! `value_head` names the head the value reads use (`own`: the network's own;
 //! Task 57's `review` names `result`, which fits the app network's trunk only).
+//! `second_pass=1` (Task 58) reads every move outside the first choice with the
+//! reference's second pass (the network plays the look-ahead round on the same
+//! first layouts, `solver::second_pass_from`), as the app would for a human who
+//! played it; `s` then includes the second pass, and the row carries
+//! `"second_pass": true`.
 //! Rows already in `out` are kept and their positions skipped, so the same
 //! command resumes a stopped run. `threads` defaults to `HKQ_THREADS`, else 1.
 
-use mahjong_app_api::solver::{review_spec, review_with, ReviewSpec};
+use mahjong_app_api::solver::{
+    review_spec, review_with, second_pass_from, second_pass_search, ReviewSpec,
+};
 use mahjong_evcheck::keyed;
 use mahjong_evcheck::positions::Position;
 use mahjong_evcheck::Record;
@@ -75,6 +83,7 @@ fn review_row(
     net: &Arc<Mlp>,
     belief: &Arc<BeliefModel>,
     seed: u64,
+    second: bool,
 ) -> Option<Value> {
     let rec = Record::new(RuleSet::default(), &p.wall, &p.actions)
         .unwrap_or_else(|e| fail(&format!("position {}: {e}", p.id)));
@@ -99,6 +108,14 @@ fn review_row(
         &stop,
     )
     .unwrap_or_else(|e| fail(&e));
+    let r = if second {
+        let round = second_pass_search(spec, net, Some(belief), seed_k, None, None)
+            .unwrap_or_else(|e| fail(&e))
+            .analyse(&rec.state, &legal);
+        second_pass_from(spec, &r, &legal, &round)
+    } else {
+        r
+    };
     let s = t.elapsed().as_secs_f64();
     let moves: Vec<Value> = r
         .moves
@@ -114,7 +131,7 @@ fn review_row(
     Some(json!({
         "id": p.id, "moves": moves, "network": r.network.code(), "best": r.best().action.code(),
         "complete": r.complete, "d4_layouts": r.d4_layouts, "full_layouts": r.full_layouts,
-        "s": s,
+        "s": s, "second_pass": second,
     }))
 }
 
@@ -134,6 +151,7 @@ fn main() {
         Some(name) => spec.value_head = Some(name.to_string()),
     }
     let seed: u64 = num(&a, "seed", 1);
+    let second = num(&a, "second_pass", 0u8) == 1;
     let path = text(&a, "positions");
     let positions: Vec<Position> = std::fs::read_to_string(path)
         .unwrap_or_else(|e| fail(&format!("{path}: {e}")))
@@ -178,7 +196,7 @@ fn main() {
             scope.spawn(|| loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 let Some(p) = todo.get(i) else { break };
-                if let Some(row) = review_row(p, &spec, &net, &belief, seed) {
+                if let Some(row) = review_row(p, &spec, &net, &belief, seed, second) {
                     let mut f = file.lock().expect("the output file");
                     writeln!(f, "{row}").expect("write a row");
                     f.flush().expect("flush");

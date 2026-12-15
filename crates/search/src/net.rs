@@ -550,6 +550,46 @@ impl Policy<State> for NetPolicy {
     }
 }
 
+/// Draws each move from `softmax(scores / temperature)` over the legal moves
+/// (always declaring a legal win, like [`NetPolicy`]). The draw takes one `f64`
+/// from the generator, so the same seed gives the same move. The `net:...,
+/// temperature=τ` agent, and at temperature 1 the review's second pass (plan
+/// 2026-11-16 Task 58: the network's own play, as the benchmark's truth).
+#[derive(Clone, Debug)]
+pub struct NetAtTemperature {
+    pub net: Arc<Mlp>,
+    pub temperature: f64,
+}
+
+impl Policy<State> for NetAtTemperature {
+    fn choose<R: Rng + ?Sized>(&self, state: &State, legal: &[Action], rng: &mut R) -> Action {
+        if let Some(&w) = legal
+            .iter()
+            .find(|a| matches!(a, Action::Win | Action::SelfDrawnWin))
+        {
+            return w;
+        }
+        if legal.len() == 1 {
+            return legal[0];
+        }
+        let scores = self.net.scores(state, legal);
+        let top = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max) as f64;
+        let weights: Vec<f64> = scores
+            .iter()
+            .map(|&x| ((x as f64 - top) / self.temperature).exp())
+            .collect();
+        let total: f64 = weights.iter().sum();
+        let mut u = rng.gen::<f64>() * total;
+        for (a, w) in legal.iter().zip(&weights) {
+            if u < *w {
+                return *a;
+            }
+            u -= w;
+        }
+        legal[legal.len() - 1]
+    }
+}
+
 /// A value head stored apart from its network (plan 2026-11-16 Task 57): the
 /// suit-shared CNN's two value layers trained anew on the same frozen trunk, read
 /// from that trunk's merged output ([`Mlp::merged`]). Its file is MJNN v2 with no

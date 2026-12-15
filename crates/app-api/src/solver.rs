@@ -208,6 +208,36 @@ pub struct ReviewSpec {
     /// fitted a multiplier of zero or less). Applies to the stopped answer too;
     /// `false` gives the uncut sum for studies.
     pub cap_first_choice: bool,
+    /// The second pass (Task 58): `None` for a reference without one.
+    #[serde(default)]
+    pub second_pass: Option<SecondPass>,
+}
+
+/// [`ReviewSpec::second_pass`] (plan 2026-11-16 Task 58,
+/// `docs/study-results/2026-12-15-review-late.md` sections 4 and 8): after the
+/// review of a decision, in the hand's spare time, the network plays the
+/// look-ahead round for the human's move and the first choice, on the first
+/// pass's look-ahead layouts, and the review's value head reads where the round
+/// stops. For those two moves the second pass's reading takes the place of the
+/// first pass's ([`review_second_pass`]); every other move keeps its figures.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SecondPass {
+    /// Off by default: the app runs the second pass only when on. The functions
+    /// below run it whatever this says (studies and tests).
+    pub on: bool,
+    /// Who plays the round: `net-t1`, the network at temperature 1 in every seat.
+    pub rollout: String,
+    /// Layouts of the round: the first pass's look-ahead's first layouts.
+    pub layouts: usize,
+    /// The multipliers of the sum, as [`ReviewSpec`]'s; `full` multiplies the
+    /// first pass's play-outs to the end.
+    pub liking: f64,
+    pub d4_value: f64,
+    pub d4_result: f64,
+    pub full: f64,
+    /// The multipliers when the first pass stopped before the play-outs to the end.
+    pub if_stopped: StoppedMultipliers,
 }
 
 /// [`ReviewSpec::if_stopped`].
@@ -316,10 +346,10 @@ fn settings(
     SearchSettings {
         candidates: spec.candidates,
         samples: spec.samples,
-        rollout: if spec.rollout == "net" {
-            RolloutKind::Net
-        } else {
-            RolloutKind::Fast
+        rollout: match spec.rollout.as_str() {
+            "net" => RolloutKind::Net,
+            "net-t1" => RolloutKind::NetSampled,
+            _ => RolloutKind::Fast,
         },
         leaf_depth: spec.leaf_depth,
         belief: belief.map_or(WorldSampler::BestOfK, |m| {
@@ -686,6 +716,19 @@ pub fn review_from(
             }
         })
         .collect();
+    rank(&mut moves);
+    Reviewed {
+        moves,
+        network: f,
+        d4_layouts: d4.map_or(0, |a| a.samples),
+        full_layouts: full.map_or(0, |a| a.samples),
+        complete: d4_done && full_done,
+    }
+}
+
+/// Sorts `moves` best EV first (stable: equal EVs keep their order) and sets
+/// each move's loss against the best, percentage and grade.
+fn rank(moves: &mut [ReviewMove]) {
     moves.sort_by(|a, b| b.ev.total_cmp(&a.ev));
     let top = moves[0].ev;
     let scale = engine_settings().accuracy_scale;
@@ -698,13 +741,126 @@ pub fn review_from(
         };
         m.grade = grade_for(i == 0, m.loss);
     }
-    Reviewed {
-        moves,
-        network: f,
-        d4_layouts: d4.map_or(0, |a| a.samples),
-        full_layouts: full.map_or(0, |a| a.samples),
-        complete: d4_done && full_done,
+}
+
+/// The search of `spec`'s second pass: the network's first choice and the
+/// caller's forced moves, on the first pass's look-ahead layouts (the same seed
+/// as its look-ahead, so layout `i` is the same), the round played by
+/// [`SecondPass::rollout`] and read by the review's value head. Errors when
+/// `spec` has no second pass, or as [`review_searches`].
+pub fn second_pass_search(
+    spec: &ReviewSpec,
+    net: &Arc<Mlp>,
+    belief: Option<&Arc<BeliefModel>>,
+    seed: u64,
+    time_limit: Option<Duration>,
+    stop: Option<&Arc<AtomicBool>>,
+) -> Result<NetSearch, String> {
+    let pass = spec
+        .second_pass
+        .as_ref()
+        .ok_or("this review has no second pass")?;
+    let round = ReviewSpec {
+        candidates: 1,
+        rollout: pass.rollout.clone(),
+        d4_layouts: pass.layouts,
+        ..spec.clone()
+    };
+    reading_search(&round, net, belief, seed, time_limit, stop, true)
+}
+
+/// The first pass's review `first` with the second pass's reading `round` (a
+/// [`second_pass_search`] analysis) in place of the first pass's for each move
+/// of `moves` other than the first choice. A move's EV less the first choice
+/// f's is then
+///
+/// `liking x ln(p(m) / p(f)) + d4_value x (v(m) - v(f)) + d4_result x (r(m) - r(f)) + full x (full(m) - full(f))`
+///
+/// with the second pass's multipliers, `v` and `r` the round's value reads and
+/// results, `full` the first pass's play-outs to the end (`if_stopped` when it
+/// has none), cut at 0 as the reference cuts. Every other move keeps its EV.
+/// A round that did not play all its layouts leaves `first` as it is.
+///
+/// # Panics
+/// Panics if `spec` has no second pass.
+pub fn second_pass_from(
+    spec: &ReviewSpec,
+    first: &Reviewed,
+    moves: &[Action],
+    round: &NetAnalysis,
+) -> Reviewed {
+    let pass = spec.second_pass.as_ref().expect("a second pass");
+    let mut out = first.clone();
+    if round.samples < pass.layouts {
+        return out;
     }
+    let f = first.network;
+    let (Some(rf), Some(mf)) = (round.get(f), first.get(f)) else {
+        return out;
+    };
+    let ln_liking = |p: f64| p.max(LIKING_FLOOR).ln();
+    for m in out.moves.iter_mut() {
+        let Some(rm) = round.get(m.action) else {
+            continue;
+        };
+        if m.action == f || !moves.contains(&m.action) {
+            continue;
+        }
+        let (k_liking, k_value, k_result, full) = match (m.full, mf.full) {
+            (Some(x), Some(y)) => (
+                pass.liking,
+                pass.d4_value,
+                pass.d4_result,
+                pass.full * (x - y),
+            ),
+            _ => {
+                let s = &pass.if_stopped;
+                (s.liking, s.d4_value, s.d4_result, 0.0)
+            }
+        };
+        let sum = k_liking * (ln_liking(m.liking) - ln_liking(mf.liking))
+            + k_value * (rm.value_reads - rf.value_reads)
+            + k_result * (rm.results - rf.results)
+            + full;
+        m.ev = if spec.cap_first_choice {
+            sum.min(0.0)
+        } else {
+            sum
+        };
+    }
+    rank(&mut out.moves);
+    out
+}
+
+/// The second pass of one decision (plan 2026-11-16 Task 58): `first` (this
+/// reference's [`review_with`] of `state` with `seed`) with the network's
+/// round in place of the first pass's for the human's move `human` and the
+/// first choice. Runs nothing when `human` is the first choice or the reference
+/// has no second pass. `stop` (or `time_limit`) ending the round early leaves
+/// `first` as it is: a decision whose second pass has not run shows the first
+/// pass's figures.
+#[allow(clippy::too_many_arguments)]
+pub fn review_second_pass(
+    spec: &ReviewSpec,
+    net: &Arc<Mlp>,
+    belief: Option<&Arc<BeliefModel>>,
+    state: &State,
+    seed: u64,
+    first: &Reviewed,
+    human: Action,
+    time_limit: Option<Duration>,
+    stop: &Arc<AtomicBool>,
+) -> Result<Reviewed, String> {
+    if human == first.network || spec.second_pass.is_none() {
+        return Ok(first.clone());
+    }
+    let s = second_pass_search(spec, net, belief, seed, time_limit, Some(stop))?;
+    Ok(second_pass_from(
+        spec,
+        first,
+        &[human],
+        &s.analyse(state, &[human]),
+    ))
 }
 
 #[cfg(test)]
@@ -892,6 +1048,39 @@ mod tests {
         }
     }
 
+    /// Task 57's review (commit c68dd7b) of [`tests::the_first_pass_answers_as_task_57`]'s
+    /// positions: (move, EV, grade), best first.
+    const TASK_57_REVIEW: [&[(u16, f64, &str)]; 3] = [
+        &[(105, 0.0, "best"), (103, -2.685565499339921, "inaccuracy")],
+        &[
+            (26, 0.0, "best"),
+            (16, 0.0, "great"),
+            (9, 0.0, "great"),
+            (4, 0.0, "great"),
+            (0, -0.31927100443712053, "great"),
+            (7, -5.032228684724099, "inaccuracy"),
+            (6, -8.72801352086324, "mistake"),
+            (5, -12.284567563768316, "blunder"),
+            (29, -20.297763910258187, "blunder"),
+            (32, -23.70298293070814, "blunder"),
+        ],
+        &[
+            (6, 0.0, "best"),
+            (12, -0.005759504465832177, "great"),
+            (0, -1.2544884891853183, "good"),
+            (13, -1.4933945638712443, "good"),
+            (24, -1.9165846762729124, "good"),
+            (20, -1.9370303645810214, "good"),
+            (18, -2.314873030060121, "inaccuracy"),
+            (11, -2.4040508437667816, "inaccuracy"),
+            (25, -2.4050911723501986, "inaccuracy"),
+            (10, -2.69987166230322, "inaccuracy"),
+            (8, -2.7201756464467164, "inaccuracy"),
+            (26, -3.539654448150512, "inaccuracy"),
+            (31, -4.36740707429747, "inaccuracy"),
+        ],
+    ];
+
     /// `review`'s multipliers (liking, value reads, results, play-outs to the end).
     const K: (f64, f64, f64, f64) = (0.070, 0.761, 0.618, 0.150);
     /// Its multipliers when stopped before the play-outs to the end.
@@ -1018,6 +1207,120 @@ mod tests {
                 assert!((m.ev - old.min(0.0)).abs() < 1e-9, "{} != {old}", m.ev);
             }
         }
+    }
+
+    #[test]
+    fn the_first_pass_answers_as_task_57() {
+        // Task 58 put a second pass beside the review; the review itself (the
+        // first pass) answers as Task 57's code did, on a network of the app's
+        // shape read through the result head.
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../models/stage-imitation.mjnn");
+        let net = Arc::new(Mlp::load(path).expect("models/stage-imitation.mjnn is in git"));
+        let stop = Arc::new(AtomicBool::new(false));
+        let spec = ReviewSpec {
+            d4_layouts: 8,
+            full_layouts: 16,
+            ..review_spec("review").clone()
+        };
+        for ((seed, steps), want) in [(6, 30), (4, 11), (5, 10)].into_iter().zip(TASK_57_REVIEW) {
+            let s = position(seed, steps);
+            let legal = s.legal_actions_vec();
+            let r = review_with(&spec, &net, None, &s, 3, None, &legal, &stop).unwrap();
+            let got: Vec<_> = r
+                .moves
+                .iter()
+                .map(|m| (m.action.code(), m.ev, m.grade))
+                .collect();
+            assert_eq!(got.len(), want.len());
+            // Bit for bit on Windows; Linux's maths differs in the last bits.
+            for (g, w) in got.iter().zip(want) {
+                assert!(
+                    g.0 == w.0 && g.2 == w.2 && (g.1 - w.1).abs() < 1e-9,
+                    "{got:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_second_pass_rereads_the_human_move_against_the_first_choice() {
+        // Task 58: the network's round, read by the review's head, takes the
+        // place of the first pass's look-ahead for the human's move and the first
+        // choice, with the second pass's multipliers; every other move keeps its EV.
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../models/stage-imitation.mjnn");
+        let net = Arc::new(Mlp::load(path).expect("models/stage-imitation.mjnn is in git"));
+        let stop = Arc::new(AtomicBool::new(false));
+        assert!(
+            !review_spec("review").second_pass.as_ref().unwrap().on,
+            "the second pass is off by default"
+        );
+        let mut spec = ReviewSpec {
+            d4_layouts: 8,
+            full_layouts: 16,
+            ..review_spec("review").clone()
+        };
+        spec.second_pass.as_mut().unwrap().layouts = 6;
+        let pass = spec.second_pass.clone().unwrap();
+        let s = position(5, 10);
+        let legal = s.legal_actions_vec();
+        let bits = |r: &Reviewed| -> Vec<(u16, u64)> {
+            r.moves
+                .iter()
+                .map(|m| (m.action.code(), m.ev.to_bits()))
+                .collect()
+        };
+        let first = review_with(&spec, &net, None, &s, 3, None, &legal, &stop).unwrap();
+        let again = |first: &Reviewed, human, stop: &Arc<AtomicBool>| {
+            review_second_pass(&spec, &net, None, &s, 3, first, human, None, stop).unwrap()
+        };
+        // The human played the first choice: nothing to read again.
+        assert_eq!(bits(&again(&first, first.network, &stop)), bits(&first));
+        let ln = |p: f64| p.max(LIKING_FLOOR).ln();
+        let round_of = |human| {
+            second_pass_search(&spec, &net, None, 3, None, None)
+                .unwrap()
+                .analyse(&s, &[human])
+        };
+        // The human's move: the review's worst (a network on a debug build is slow,
+        // so one move).
+        let human = first.moves.last().unwrap().action;
+        let second = again(&first, human, &stop);
+        let round = round_of(human);
+        assert_eq!((round.samples, round.options.len()), (6, 2));
+        let (m, f) = (first.get(human).unwrap(), first.get(first.network).unwrap());
+        let (rm, rf) = (round.get(human).unwrap(), round.get(first.network).unwrap());
+        let want = (pass.liking * (ln(m.liking) - ln(f.liking))
+            + pass.d4_value * (rm.value_reads - rf.value_reads)
+            + pass.d4_result * (rm.results - rf.results)
+            + pass.full * (m.full.unwrap() - f.full.unwrap()))
+        .min(0.0);
+        let got = second.get(human).unwrap();
+        assert!((got.ev - want).abs() < 1e-9, "{} != {want}", got.ev);
+        assert_ne!(
+            got.ev, m.ev,
+            "the round read the move as the first pass did"
+        );
+        for o in first.moves.iter().filter(|o| o.action != human) {
+            assert_eq!(second.get(o.action).unwrap().ev, o.ev);
+        }
+        assert_eq!(second.best().action, first.network);
+        // A stop before the round finishes leaves the first pass's figures.
+        let stopped = Arc::new(AtomicBool::new(true));
+        assert_eq!(bits(&again(&first, human, &stopped)), bits(&first));
+        // A first pass stopped before its play-outs to the end: the stopped multipliers.
+        let (d4, _) = review_searches(&spec, &net, None, 3).unwrap();
+        let cut = review_from(&spec, Some(&d4.unwrap().analyse(&s, &legal)), None);
+        let second = second_pass_from(&spec, &cut, &[human], &round);
+        let (m, f) = (cut.get(human).unwrap(), cut.get(cut.network).unwrap());
+        let (rm, rf) = (round.get(human).unwrap(), round.get(cut.network).unwrap());
+        let k = &pass.if_stopped;
+        let want = (k.liking * (ln(m.liking) - ln(f.liking))
+            + k.d4_value * (rm.value_reads - rf.value_reads)
+            + k.d4_result * (rm.results - rf.results))
+            .min(0.0);
+        assert!((second.get(human).unwrap().ev - want).abs() < 1e-9);
     }
 
     #[test]

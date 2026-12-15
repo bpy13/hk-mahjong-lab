@@ -6,7 +6,7 @@
 //! value head stands in for the app's (not in git), and the layouts are fewer
 //! (8 and 16) to keep the debug build quick.
 
-use mahjong_app_api::solver::{review_spec, review_with, ReviewSpec, Reviewed};
+use mahjong_app_api::solver::{review_second_pass, review_spec, review_with, ReviewSpec, Reviewed};
 use mahjong_search::{BeliefModel, Mlp};
 use mahjong_search_wasm::review::{Decision, Reading, Reviewer};
 use std::sync::atomic::AtomicBool;
@@ -133,4 +133,78 @@ fn parts_merged_equal_the_engines_review() {
     .unwrap();
     assert_eq!(merged.moves.len(), 4);
     assert_eq!(key(&merged), key(&whole));
+}
+
+/// The second pass (Task 58) cut into parts and merged equals the engine's
+/// `review_second_pass` of `review_with`'s answer, as the app reviews (one
+/// played move, the network's fourth choice), bit for bit.
+#[test]
+fn second_pass_parts_merged_equal_the_engines() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let belief_bytes = std::fs::read(root.join("../../models/belief.mjnn")).unwrap();
+    let net_bytes = tiny_value_net();
+    let reviewer = Reviewer::new(&net_bytes, &belief_bytes).unwrap();
+    let net = Arc::new(Mlp::from_bytes(&net_bytes).unwrap());
+    let belief = Arc::new(BeliefModel::from_mlp(Mlp::from_bytes(&belief_bytes).unwrap()).unwrap());
+    let mut spec = ReviewSpec {
+        d4_layouts: 8,
+        full_layouts: 16,
+        value_head: None,
+        ..review_spec("review").clone()
+    };
+    spec.second_pass.as_mut().unwrap().layouts = 6;
+    let lines =
+        std::fs::read_to_string(root.join("../evcheck/tests/data/review-positions.jsonl")).unwrap();
+    let line = lines
+        .lines()
+        .find(|l| Reviewer::decision(l, 1).is_ok())
+        .unwrap();
+    let d = reviewer.as_in_the_app(Reviewer::decision(line, 1).unwrap());
+    assert!(reviewer.needs_second(&d));
+    let rows = |reading| {
+        let mut rows = Vec::new();
+        for part in [1, 0] {
+            rows.extend(reviewer.part(&spec, &d, reading, part, 2).unwrap());
+        }
+        rows
+    };
+    let (d4, full, second) = (
+        rows(Reading::D4),
+        rows(Reading::Full),
+        rows(Reading::Second),
+    );
+    let merged = reviewer
+        .merge_second(&spec, &d, &d4, &full, &second)
+        .unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let first = review_with(
+        &spec,
+        &net,
+        Some(&belief),
+        &d.state,
+        d.seed,
+        None,
+        &d.forced,
+        &stop,
+    )
+    .unwrap();
+    let whole = review_second_pass(
+        &spec,
+        &net,
+        Some(&belief),
+        &d.state,
+        d.seed,
+        &first,
+        d.forced[0],
+        None,
+        &stop,
+    )
+    .unwrap();
+    assert_eq!(key(&merged), key(&whole));
+    let human = d.forced[0];
+    assert_ne!(
+        merged.get(human).unwrap().ev.to_bits(),
+        first.get(human).unwrap().ev.to_bits(),
+        "the second pass rereads the human's move"
+    );
 }

@@ -18,7 +18,9 @@ param(
     [string]$Packages = "pkg-plain,pkg-simd",
     [string]$Reviews = "review,review-no-value",
     [string]$Threads = "1,4,6",
-    [int]$Hands = 3
+    [int]$Hands = 3,
+    # 1: each decision also gets the review's second pass (Task 58); results get "-second".
+    [string]$Second = "0"
 )
 (Get-Process -Id $PID).ProcessorAffinity = [IntPtr]0xFFFF0
 
@@ -44,11 +46,12 @@ $failed = 0
 foreach ($pkg in $Packages -split ',') {
     $label = $pkg -replace '^pkg-', ''
     foreach ($review in $Reviews -split ',') {
-        $json = Join-Path $outDir "$label-$review.json"
+        $suffix = if ($Second -eq "1") { "-second" } else { "" }
+        $json = Join-Path $outDir "$label-$review$suffix.json"
         Write-Output "== $label $review into $json"
         & node $script "pkg=$(Join-Path $outDir $pkg)" "label=$label" "review=$review" `
             "net=$(Resolve-RepoPath $Net)" "belief=$(Resolve-RepoPath $Belief)" `
-            "positions=$(Resolve-RepoPath $Positions)" "out=$json" "threads=$Threads" "hands=$Hands" 2>&1 |
+            "positions=$(Resolve-RepoPath $Positions)" "out=$json" "threads=$Threads" "hands=$Hands" "second=$Second" 2>&1 |
             ForEach-Object { "$_"; Add-Content -Path $log -Value "$_" -Encoding utf8 }
         if ($LASTEXITCODE -ne 0) { $failed++ }
     }
