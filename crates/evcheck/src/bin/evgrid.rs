@@ -10,6 +10,7 @@
 //!        [read_layouts=all] [net_belief=1] [draws=16] [tilt=0.8] [layouts_dir=<dir>]
 //!        [walks=post:0:3000:100:64] [seed=1] [from=0] [to=N] [step=1] [offset=0]
 //!        [only=all|window|other] [hands=0] [threads=T]
+//!        [labels=0] [labels_net=0] [pack=1000]
 //! ```
 //!
 //! For every position `i` with `from <= i < to` and `(i - from) % step == offset`,
@@ -102,6 +103,22 @@
 //! program's play-outs are the app's (absent when `depths` lacks that depth or
 //! `layouts < 64`).
 //!
+//! **Labels.** `labels=N` (an even number) writes no grid: every legal move of a
+//! position is read on the real hands only, the undrawn wall in `N` new orders
+//! (`real_worlds`), by the fast bots' play-out at the first depth of `depths` and
+//! at its end, and with `labels_net=M` in the first `M` orders by the network's
+//! round as well. What a reader that never sees the hands can learn from such
+//! lines is the reading the review would make with a perfect guess of the hands
+//! and no limit on layouts. A line a position, the picked positions in blocks of
+//! `pack`, one file a block (`labels-<index of its first position>.jsonl`; a
+//! block already written is skipped): `id`, `hand`, `seat`, `discards`, `call`,
+//! `moves`, `logp` (the network's log-probability of each move) and, per half of
+//! the orders (even, odd) and move, the means `h` (the value head's reads; a
+//! play-out that ended first counts 0), `r` (the real points of the play-outs
+//! that ended before the reading; the others count 0), `e` (the fast play-outs'
+//! ends), and `nh`, `nr` (as `h`, `r`, the network's round). A position where a
+//! win is legal gets no line.
+//!
 //! One file a position (`grid-00012.json`); files already written are skipped,
 //! so the same command resumes a stopped run. A position where a win is legal is
 //! written as `{"id", "win_legal": true}` only. `threads` defaults to
@@ -118,6 +135,7 @@ use mahjong_search::net::top_actions;
 use mahjong_search::world::{default_tilt, sample_world_from, BELIEF_DRAWS};
 use mahjong_search::{BeliefModel, LeafValue, Mlp, Rollout, WorldSampler};
 use mahjong_tiles::Tile;
+use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use serde_json::{json, Value};
@@ -1237,6 +1255,183 @@ fn grid_position(p: &Position, model: &Model, belief: &Arc<BeliefModel>, cfg: &C
     })
 }
 
+// ----- labels: every move read on the real hands ----------------------------------------
+
+/// The real layout of `rec` with the undrawn wall in a new order, `n` times
+/// (stream `keyed(seed, id, 0, 13)`): the hands are the real ones, only the tiles
+/// to come differ.
+fn real_worlds(rec: &Record, seed: u64, id: u64, n: usize) -> Vec<State> {
+    let mut rng = ChaCha8Rng::seed_from_u64(keyed(seed, id, 0, 13));
+    let mut wall = rec.wall.clone();
+    (0..n)
+        .map(|_| {
+            let mut tiles: Vec<Tile> = rec.undrawn.iter().map(|&q| wall[q]).collect();
+            tiles.shuffle(&mut rng);
+            for (&q, t) in rec.undrawn.iter().zip(tiles) {
+                wall[q] = t;
+            }
+            rec.state_in(&wall).expect("the real hands are consistent")
+        })
+        .collect()
+}
+
+fn round2(x: f64) -> f64 {
+    (x * 100.0).round() / 100.0
+}
+
+/// One position's labels (`labels=n`, module docs): `sums[reading][half][move]`
+/// for the readings h, r, e, nh, nr, already divided by the half's play-outs.
+/// `None` where a win is legal.
+fn label_sums(
+    rec: &Record,
+    id: u64,
+    model: &Model,
+    cfg: &Cfg,
+    n: usize,
+    net_n: usize,
+) -> Option<Vec<Vec<Vec<f64>>>> {
+    let legal = &rec.legal;
+    if legal
+        .iter()
+        .any(|a| matches!(a, Action::Win | Action::SelfDrawnWin))
+    {
+        return None;
+    }
+    let obs = rec.observer;
+    let seed_k = keyed(cfg.seed, id, 0, 77);
+    let depths = &cfg.depths[..1];
+    let leaf = LeafValue::new(Arc::clone(model.net()), depths[0])
+        .unwrap_or_else(|e| fail(&format!("the network has no value head: {e}")));
+    let mut sums = vec![vec![vec![0.0f64; legal.len()]; 2]; 5];
+    let (mut fast_cost, mut net_cost) = (Cost::new(1), Cost::new(1));
+    for (j, world) in real_worlds(rec, cfg.seed, id, n).iter().enumerate() {
+        let net_seed = keyed(cfg.seed, id, 1, 2000 + j as u64);
+        let (start, choices) = to_observer(world, obs, model, net_seed);
+        for (k, &a) in legal.iter().enumerate() {
+            let mut rng = rollout_rng(search_seed(seed_k), j, a);
+            let before = fast_cost.ended[0];
+            let (marks, end) = fast_marks(&start, a, obs, &leaf, depths, &mut rng, &mut fast_cost);
+            let part = usize::from(fast_cost.ended[0] > before);
+            sums[part][j % 2][k] += marks[0];
+            sums[2][j % 2][k] += end;
+            if j < net_n {
+                let before = net_cost.ended[0];
+                let (marks, _) = net_marks(
+                    &start,
+                    choices,
+                    obs,
+                    a,
+                    model,
+                    &leaf,
+                    net_seed,
+                    depths,
+                    false,
+                    &mut net_cost,
+                );
+                let part = 3 + usize::from(net_cost.ended[0] > before);
+                sums[part][j % 2][k] += marks[0];
+            }
+        }
+    }
+    for (r, reading) in sums.iter_mut().enumerate() {
+        let total = if r < 3 { n } else { net_n };
+        for row in reading.iter_mut() {
+            for x in row.iter_mut() {
+                *x /= (total / 2).max(1) as f64;
+            }
+        }
+    }
+    Some(sums)
+}
+
+/// The line of one position (`labels=`), or `None` where a win is legal.
+fn label_position(p: &Position, model: &Model, cfg: &Cfg, n: usize, net_n: usize) -> Option<Value> {
+    let rec = record_of(p);
+    let sums = label_sums(&rec, p.id as u64, model, cfg, n, net_n)?;
+    let rows = |r: usize| -> Vec<Vec<f64>> {
+        sums[r]
+            .iter()
+            .map(|row| row.iter().map(|&x| round2(x)).collect())
+            .collect()
+    };
+    let logp: Vec<f64> = model
+        .log_probs(&rec.state, &rec.legal)
+        .into_iter()
+        .map(round3)
+        .collect();
+    let mut v = json!({
+        "id": p.id, "hand": p.hand, "seat": p.seat, "discards": p.discards, "call": p.call,
+        "moves": codes(&rec.legal), "logp": logp, "n": n, "net_n": net_n,
+        "h": rows(0), "r": rows(1), "e": rows(2),
+    });
+    if net_n > 0 {
+        v["nh"] = json!(rows(3));
+        v["nr"] = json!(rows(4));
+    }
+    Some(v)
+}
+
+/// The `labels=` run: the picked positions in blocks of `pack`, one file a block.
+#[allow(clippy::too_many_arguments)]
+fn label_run(
+    positions: &[Position],
+    picked: &[usize],
+    model: &Model,
+    cfg: &Cfg,
+    n: usize,
+    net_n: usize,
+    pack: usize,
+    out: &Path,
+    threads: usize,
+) {
+    let file = |block: &[usize]| out.join(format!("labels-{:07}.jsonl", block[0]));
+    let todo: Vec<&[usize]> = picked
+        .chunks(pack)
+        .filter(|block| !file(block).exists())
+        .collect();
+    eprintln!(
+        "evgrid: labels for {} blocks of up to {pack} positions; the real layout in {n} orders ({net_n} with the network's round), depth {}, {threads} threads",
+        todo.len(),
+        cfg.depths[0]
+    );
+    let done = AtomicUsize::new(0);
+    let failed = AtomicUsize::new(0);
+    let start = Instant::now();
+    parallel(todo.len(), threads, |i| {
+        let mut text = String::new();
+        for &at in todo[i] {
+            let p = &positions[at];
+            let run = std::panic::AssertUnwindSafe(|| label_position(p, model, cfg, n, net_n));
+            match std::panic::catch_unwind(run) {
+                Ok(Some(v)) => {
+                    text.push_str(&serde_json::to_string(&v).expect("json"));
+                    text.push('\n');
+                }
+                Ok(None) => {}
+                Err(_) => {
+                    failed.fetch_add(1, Ordering::Relaxed);
+                    eprintln!("  position {} panicked (above): left out", p.id);
+                }
+            }
+        }
+        let path = file(todo[i]);
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, text).expect("write");
+        std::fs::rename(&tmp, &path).expect("rename");
+        let d = done.fetch_add(1, Ordering::Relaxed) + 1;
+        eprintln!(
+            "  {d}/{} blocks, {:.0} s",
+            todo.len(),
+            start.elapsed().as_secs_f64()
+        );
+    });
+    let failed = failed.into_inner();
+    if failed > 0 {
+        eprintln!("evgrid: {failed} positions panicked and were left out");
+        std::process::exit(3);
+    }
+}
+
 fn main() {
     let args = Args::parse();
     let model = Model::new(load_net(&args.text("net")));
@@ -1288,6 +1483,19 @@ fn main() {
         .into_iter()
         .filter(|&i| wanted(only, positions[i].call))
         .collect();
+    let labels: usize = args.num("labels", 0);
+    if labels > 0 {
+        let net_n: usize = args.num("labels_net", 0);
+        if labels & 1 == 1 || net_n & 1 == 1 || net_n > labels {
+            fail("bad labels= or labels_net=: even numbers, labels_net at most labels");
+        }
+        let pack = args.num("pack", 1000usize).max(1);
+        let threads = args.threads();
+        label_run(
+            &positions, &picked, &model, &cfg, labels, net_n, pack, &out, threads,
+        );
+        return;
+    }
     let file = |p: &Position| out.join(format!("grid-{:05}.json", p.id));
     let todo: Vec<&Position> = picked
         .iter()
@@ -1733,6 +1941,80 @@ mod tests {
             .map(|(s, k)| digit(&other[s], k).saturating_sub(digit(&real[s], k)))
             .sum();
         assert_eq!(off2, off);
+    }
+
+    /// The labels are the fast play-outs' own readings on the real hands: each half's
+    /// `h + r` is the mean first-depth reading of its orders and `e` the mean end,
+    /// every order keeps the real hands, and the network's round fills `nh`, `nr`
+    /// for the orders it was asked for only.
+    #[test]
+    fn the_labels_are_readings_on_the_real_hands() {
+        let model = tiny_model();
+        let rec = records(&model, 1).remove(0);
+        let cfg = Cfg {
+            depths: vec![4],
+            layouts: 1,
+            net_layouts: 0,
+            net_full: false,
+            read_layouts: usize::MAX,
+            net_belief: false,
+            top: 0,
+            hands: false,
+            walks: Vec::new(),
+            seed: 9,
+            draws: BELIEF_DRAWS,
+            tilt: default_tilt(true),
+            layouts_dir: None,
+        };
+        let (id, n, net_n) = (3u64, 6usize, 2usize);
+        let sums = label_sums(&rec, id, &model, &cfg, n, net_n).expect("no legal win");
+        let worlds = real_worlds(&rec, cfg.seed, id, n);
+        assert_eq!(worlds.len(), n);
+        let obs = rec.observer;
+        for w in &worlds {
+            assert_eq!(hand_distance(&rec.state, w, obs), 0.0);
+            assert_eq!(w.current_player(), Some(obs));
+        }
+        let leaf = LeafValue::new(Arc::clone(model.net()), 4).unwrap();
+        let seed_k = keyed(cfg.seed, id, 0, 77);
+        for (k, &a) in rec.legal.iter().enumerate() {
+            for half in 0..2 {
+                let (mut read, mut end) = (0.0, 0.0);
+                for (j, w) in worlds.iter().enumerate().filter(|(j, _)| j % 2 == half) {
+                    let mut rng = rollout_rng(search_seed(seed_k), j, a);
+                    let mut cost = Cost::new(1);
+                    let (marks, e) = fast_marks(w, a, obs, &leaf, &[4], &mut rng, &mut cost);
+                    read += marks[0];
+                    end += e;
+                }
+                let per = (n / 2) as f64;
+                assert!((sums[0][half][k] + sums[1][half][k] - read / per).abs() < 1e-9);
+                assert!((sums[2][half][k] - end / per).abs() < 1e-9);
+            }
+            // Two orders with the network's round: one in each half.
+            for (j, w) in worlds.iter().enumerate().take(net_n) {
+                let net_seed = keyed(cfg.seed, id, 1, 2000 + j as u64);
+                let mut cost = Cost::new(1);
+                let (marks, _) = net_marks(
+                    w,
+                    [0; 4],
+                    obs,
+                    a,
+                    &model,
+                    &leaf,
+                    net_seed,
+                    &[4],
+                    false,
+                    &mut cost,
+                );
+                let got = sums[3][j % 2][k] + sums[4][j % 2][k];
+                assert!((got - marks[0]).abs() < 1e-9);
+            }
+        }
+        // Without the network's round its readings stay empty.
+        let plain = label_sums(&rec, id, &model, &cfg, n, 0).unwrap();
+        assert!(plain[3].iter().flatten().all(|&x| x == 0.0));
+        assert_eq!(plain[0], sums[0]);
     }
 
     #[test]
