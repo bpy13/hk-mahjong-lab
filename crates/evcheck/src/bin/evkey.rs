@@ -101,11 +101,13 @@ use mahjong_evcheck::hands::{
     assemble, earlier_choices, fitting_pairs, join, ln_fact, replay_seat, resample, unseen_now,
     Base, Factors, Guide, HandDist, Kept, Line, Op, PopCfg, Seat,
 };
-use mahjong_evcheck::playout::play_move;
+use mahjong_evcheck::playout::{
+    play_move, play_move_ahead, play_move_plan, play_move_then, Ahead, AheadRun,
+};
 use mahjong_evcheck::positions::Position;
 use mahjong_evcheck::walk::record_walk_from;
 use mahjong_evcheck::{keyed, Model, Record, RecordTarget};
-use mahjong_hk::{Action, Event, RuleSet};
+use mahjong_hk::{Action, Event, RuleSet, State};
 use mahjong_search::Mlp;
 use mahjong_tiles::{Tile, TileCounts, NUM_KINDS};
 use rand::seq::SliceRandom;
@@ -3035,6 +3037,624 @@ fn cmd_weigh(args: &Args) {
     });
 }
 
+/// The stored layouts of a key file: each half's `hands` (102 digits a layout).
+fn load_key_hands(dirs: &[PathBuf], id: usize) -> Option<Vec<Vec<String>>> {
+    let text = dirs
+        .iter()
+        .find_map(|d| std::fs::read_to_string(d.join(format!("pos-{id:05}.json"))).ok())?;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    Some(
+        v["halves"]
+            .as_array()?
+            .iter()
+            .map(|h| {
+                h["hands"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            })
+            .collect(),
+    )
+}
+
+/// `plans_file=`: a JSON object, position id to the tile kinds its plans may
+/// name (`{"502": [6, 10, 12]}`).
+fn plan_sets(path: &str) -> HashMap<usize, Vec<u16>> {
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| fail(&format!("{path}: {e}")));
+    let v: Value = serde_json::from_str(&text).unwrap_or_else(|e| fail(&format!("{path}: {e}")));
+    let Some(map) = v.as_object() else {
+        fail(&format!("{path}: not a JSON object"));
+    };
+    map.iter()
+        .map(|(id, kinds)| {
+            let id: usize = id
+                .parse()
+                .unwrap_or_else(|_| fail(&format!("{path}: bad position id {id}")));
+            let kinds = kinds
+                .as_array()
+                .unwrap_or_else(|| fail(&format!("{path}: position {id} needs a list")))
+                .iter()
+                .map(|k| {
+                    k.as_u64()
+                        .and_then(|k| u16::try_from(k).ok())
+                        .unwrap_or_else(|| fail(&format!("{path}: bad tile kind {k}")))
+                })
+                .collect();
+            (id, kinds)
+        })
+        .collect()
+}
+
+/// `chain_file=`: a JSON object, position id to its moves and each move's
+/// plans so far (`{"502": {"12": [[10], [null]]}}`: after move 12, the plans
+/// "tile 10 next" and "the model's own next discard"). `cmd=plan` then plays
+/// each of them as it is and with every tile kind as one more step.
+fn chains(path: &str) -> HashMap<usize, Vec<Chain>> {
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| fail(&format!("{path}: {e}")));
+    let v: Value = serde_json::from_str(&text).unwrap_or_else(|e| fail(&format!("{path}: {e}")));
+    let bad = |what: &str| -> ! { fail(&format!("{path}: {what}")) };
+    let Some(map) = v.as_object() else {
+        bad("not a JSON object");
+    };
+    map.iter()
+        .map(|(id, moves)| {
+            let id: usize = id
+                .parse()
+                .unwrap_or_else(|_| bad("a position id is not a number"));
+            let mut list: Vec<Chain> = moves
+                .as_object()
+                .unwrap_or_else(|| bad("a position needs an object of moves"))
+                .iter()
+                .map(|(mv, plans)| {
+                    let mv: u16 = mv.parse().unwrap_or_else(|_| bad("a move is not a code"));
+                    let plans = plans
+                        .as_array()
+                        .unwrap_or_else(|| bad("a move needs a list of plans"))
+                        .iter()
+                        .map(|plan| {
+                            plan.as_array()
+                                .unwrap_or_else(|| bad("a plan is a list of steps"))
+                                .iter()
+                                .map(|step| match step {
+                                    Value::Null => None,
+                                    k => Some(
+                                        k.as_u64()
+                                            .and_then(|k| u16::try_from(k).ok())
+                                            .filter(|&k| usize::from(k) < NUM_KINDS)
+                                            .unwrap_or_else(|| {
+                                                bad("a step is a tile kind or null")
+                                            }),
+                                    ),
+                                })
+                                .collect()
+                        })
+                        .collect();
+                    (mv, plans)
+                })
+                .collect();
+            list.sort();
+            (id, list)
+        })
+        .collect()
+}
+
+/// The settings of `cmd=ahead`.
+struct AheadArgs {
+    ahead: Ahead,
+    /// Only these move codes (empty: every legal move).
+    moves: Vec<u16>,
+    /// At most this many layouts of each half.
+    per_half: usize,
+    /// Layouts a part file.
+    chunk: usize,
+    seed: u64,
+    threads: usize,
+    /// `cmd=plan`: the tile kinds a position's plans may name (`plans_file=`);
+    /// a position left out takes every kind its seat holds.
+    plan_sets: HashMap<usize, Vec<u16>>,
+    /// `cmd=plan`: the plans already chosen, to be made one step longer
+    /// (`chain_file=`); a position left out plays plans of one step.
+    chains: HashMap<usize, Vec<Chain>>,
+}
+
+/// A move and the plans chosen for it so far (`None`: a discard left to the model).
+type Chain = (u16, Vec<Vec<Option<u16>>>);
+/// A move's plans to make longer, as steps of the engine.
+type Steps = Vec<Vec<Option<Action>>>;
+
+impl AheadArgs {
+    /// What a part file must have been made with to be used again.
+    fn tag(&self) -> String {
+        format!(
+            "samples {} depth {:?} looks {} moves {:?} per_half {} chunk {} seed {}",
+            self.ahead.samples,
+            self.ahead.depth,
+            self.ahead.looks,
+            self.moves,
+            self.per_half,
+            self.chunk,
+            self.seed
+        )
+    }
+}
+
+/// `cmd=ahead` for one position: every stored layout of the key played again,
+/// each move once with the key's own player ([`play_move`]) and once with the
+/// observer's later moves chosen by look-ahead ([`play_move_ahead`]), on the
+/// same wall and the same seed, so the two are paired.
+///
+/// The key keeps each layout's hands, not its wall, so a wall is built for the
+/// hands as in `weigh` (a story of the seats' hidden draws, the rest of the
+/// wall shuffled); the old points are therefore played again here instead of
+/// read from the key. The record's wall is replaced by a layout from the public
+/// facts first, as in `run`, so nothing here reads a hidden tile of the real
+/// deal. Finished parts are written as they come (`part-<id>-<n>.json`) and
+/// read back after a restart.
+fn ahead_position(
+    p: &Position,
+    model: &Model,
+    hands: &[Vec<String>],
+    cfg: &AheadArgs,
+    out: &Path,
+) -> Value {
+    let t0 = Instant::now();
+    let mut rec = record_new(RuleSet::default(), &p.wall, &p.actions)
+        .unwrap_or_else(|e| fail(&format!("position {}: {e}", p.id)));
+    let obs = rec.observer;
+    let fail_json = |why: String| json!({ "id": p.id, "discards": p.discards, "error": why });
+    let mut r0 = ChaCha8Rng::seed_from_u64(keyed(cfg.seed, p.id as u64, 0, 7));
+    match rec.free_layout(&mut r0, 20_000) {
+        Some(w) => rec.wall = w,
+        None => return fail_json("no layout fits the public facts".to_string()),
+    }
+    let mut rng = ChaCha8Rng::seed_from_u64(keyed(cfg.seed, p.id as u64, 0, 13));
+    let base = match Base::new(&rec, &mut rng) {
+        Ok(b) => b,
+        Err(e) => return fail_json(e),
+    };
+    let seats: [Seat; 3] =
+        std::array::from_fn(|i| Seat::new(&rec, model, &base, (obs + 1 + i) % 4));
+    let legal = rec.legal.clone();
+    let codes: Vec<u16> = legal.iter().map(|a| a.code()).collect();
+    let moves: Vec<Action> = legal
+        .iter()
+        .copied()
+        .filter(|a| cfg.moves.is_empty() || cfg.moves.contains(&a.code()))
+        .collect();
+    if moves.is_empty() {
+        return fail_json("none of moves= is legal here".to_string());
+    }
+    // A wall for every stored layout, in order, from one generator.
+    let mut jobs: Vec<(usize, usize, State)> = Vec::new();
+    let mut skipped: Vec<[usize; 2]> = Vec::new();
+    for (half, list) in hands.iter().enumerate() {
+        for (l, digits) in list.iter().enumerate().take(cfg.per_half) {
+            let state = hands_of(digits).and_then(|h| {
+                (0..20).find_map(|_| {
+                    let lines: Vec<Line> = seats
+                        .iter()
+                        .zip(&h)
+                        .map(|(seat, hand)| seat.story(hand, &mut rng))
+                        .collect::<Option<_>>()?;
+                    let wall = assemble(
+                        &rec,
+                        &base,
+                        &seats,
+                        [&lines[0], &lines[1], &lines[2]],
+                        &mut rng,
+                    )?;
+                    rec.state_in(&wall)
+                })
+            });
+            match state {
+                Some(s) => jobs.push((half, l, s)),
+                None => skipped.push([half, l]),
+            }
+        }
+    }
+    let setup_s = t0.elapsed().as_secs_f64();
+    let t1 = Instant::now();
+    let chunks: Vec<&[(usize, usize, State)]> = jobs.chunks(cfg.chunk.max(1)).collect();
+    let tag = cfg.tag();
+    let part = |c: usize| out.join(format!("part-{:05}-{c:04}.json", p.id));
+    parallel(chunks.len(), cfg.threads, |c| {
+        if part(c).exists() {
+            return;
+        }
+        let rows: Vec<Value> = chunks[c]
+            .iter()
+            .map(|(half, l, state)| {
+                let seed = keyed(cfg.seed, p.id as u64, *half as u64, 1000 + *l as u64);
+                let plain: Vec<i32> = moves
+                    .iter()
+                    .map(|&mv| play_move(state, obs, mv, model, seed).expect("a legal move"))
+                    .collect();
+                let runs: Vec<AheadRun> = moves
+                    .iter()
+                    .map(|&mv| {
+                        play_move_ahead(state, obs, mv, model, seed, &cfg.ahead)
+                            .expect("a legal move")
+                    })
+                    .collect();
+                json!({
+                    "half": half, "layout": l, "plain": plain,
+                    "ahead": runs.iter().map(|r| r.points).collect::<Vec<_>>(),
+                    "looks": runs.iter().map(|r| r.looks).collect::<Vec<_>>(),
+                    "changed": runs.iter().map(|r| r.changed).collect::<Vec<_>>(),
+                    "picks": runs.iter().map(|r| r.picks).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        write_atomic(&part(c), &json!({ "id": p.id, "tag": tag, "rows": rows }));
+    });
+    let play_s = t1.elapsed().as_secs_f64();
+    let mut halves: Vec<Value> = (0..hands.len())
+        .map(|_| {
+            json!({
+                "layouts": [], "plain": [], "ahead": [], "looks": [], "changed": [], "picks": [],
+            })
+        })
+        .collect();
+    for c in 0..chunks.len() {
+        let text = std::fs::read_to_string(part(c))
+            .unwrap_or_else(|e| fail(&format!("{}: {e}", part(c).display())));
+        let v: Value = serde_json::from_str(&text)
+            .unwrap_or_else(|e| fail(&format!("{}: {e}", part(c).display())));
+        if v["tag"].as_str() != Some(tag.as_str()) {
+            fail(&format!(
+                "{} was made with other settings ({}); use another out= folder",
+                part(c).display(),
+                v["tag"]
+            ));
+        }
+        for row in v["rows"].as_array().into_iter().flatten() {
+            let h = &mut halves[row["half"].as_u64().unwrap_or(0) as usize];
+            for (to, from) in [
+                ("layouts", "layout"),
+                ("plain", "plain"),
+                ("ahead", "ahead"),
+                ("looks", "looks"),
+                ("changed", "changed"),
+                ("picks", "picks"),
+            ] {
+                h[to]
+                    .as_array_mut()
+                    .expect("an array")
+                    .push(row[from].clone());
+            }
+        }
+    }
+    json!({
+        "id": p.id, "hand": p.hand, "seat": p.seat, "discards": p.discards, "call": p.call,
+        "key": "ahead", "legal": codes,
+        "moves": moves.iter().map(|a| a.code()).collect::<Vec<_>>(),
+        "samples": cfg.ahead.samples, "depth": cfg.ahead.depth, "looks": cfg.ahead.looks,
+        "halves": halves, "skipped": skipped, "marks": rec.marks,
+        "threads": cfg.threads,
+        "seconds": { "setup": setup_s, "play": play_s },
+    })
+}
+
+/// `cmd=plan` for one position: every stored layout of the key played again,
+/// each first move with the key's own player and with every two-move plan
+/// ([`play_move_then`]: the first move, then one named tile at the seat's next
+/// discard), on the same wall and seed. The plans are every tile kind the seat
+/// holds. The walls are built as in [`ahead_position`]; nothing reads a hidden
+/// tile of the real deal. Parts are written as they come (`plan-<id>-<n>.json`).
+///
+/// With a `chain_file=` entry for the position, the plans named there are
+/// played instead, each as it is and with every tile kind as one more step
+/// ([`play_move_plan`]), on the same walls and seeds as the run that chose
+/// them: `halves[].chain` is `[layout][move][plan][0 = as it is, 1.. = longer]`.
+fn plan_position(
+    p: &Position,
+    model: &Model,
+    hands: &[Vec<String>],
+    cfg: &AheadArgs,
+    out: &Path,
+) -> Value {
+    let t0 = Instant::now();
+    let mut rec = record_new(RuleSet::default(), &p.wall, &p.actions)
+        .unwrap_or_else(|e| fail(&format!("position {}: {e}", p.id)));
+    let obs = rec.observer;
+    let fail_json = |why: String| json!({ "id": p.id, "discards": p.discards, "error": why });
+    let mut r0 = ChaCha8Rng::seed_from_u64(keyed(cfg.seed, p.id as u64, 0, 7));
+    match rec.free_layout(&mut r0, 20_000) {
+        Some(w) => rec.wall = w,
+        None => return fail_json("no layout fits the public facts".to_string()),
+    }
+    let mut rng = ChaCha8Rng::seed_from_u64(keyed(cfg.seed, p.id as u64, 0, 13));
+    let base = match Base::new(&rec, &mut rng) {
+        Ok(b) => b,
+        Err(e) => return fail_json(e),
+    };
+    let seats: [Seat; 3] =
+        std::array::from_fn(|i| Seat::new(&rec, model, &base, (obs + 1 + i) % 4));
+    let legal = rec.legal.clone();
+    let codes: Vec<u16> = legal.iter().map(|a| a.code()).collect();
+    let moves: Vec<Action> = legal
+        .iter()
+        .copied()
+        .filter(|a| cfg.moves.is_empty() || cfg.moves.contains(&a.code()))
+        .collect();
+    if moves.is_empty() {
+        return fail_json("none of moves= is legal here".to_string());
+    }
+    // The plans: a discard of every tile kind in the seat's hand.
+    // (a discard's code is its tile kind)
+    let held = rec.state.hand(obs);
+    let set = cfg.plan_sets.get(&p.id);
+    let plans: Vec<Action> = (0..NUM_KINDS)
+        .filter(|&k| held.0[k] > 0)
+        .filter(|&k| set.is_none_or(|s| s.contains(&(k as u16))))
+        .filter_map(|k| Action::from_code(k as u16))
+        .filter(|a| matches!(a, Action::Discard(_)))
+        .collect();
+    let mut jobs: Vec<(usize, usize, State)> = Vec::new();
+    let mut skipped: Vec<[usize; 2]> = Vec::new();
+    for (half, list) in hands.iter().enumerate() {
+        for (l, digits) in list.iter().enumerate().take(cfg.per_half) {
+            let state = hands_of(digits).and_then(|h| {
+                (0..20).find_map(|_| {
+                    let lines: Vec<Line> = seats
+                        .iter()
+                        .zip(&h)
+                        .map(|(seat, hand)| seat.story(hand, &mut rng))
+                        .collect::<Option<_>>()?;
+                    let wall = assemble(
+                        &rec,
+                        &base,
+                        &seats,
+                        [&lines[0], &lines[1], &lines[2]],
+                        &mut rng,
+                    )?;
+                    rec.state_in(&wall)
+                })
+            });
+            match state {
+                Some(s) => jobs.push((half, l, s)),
+                None => skipped.push([half, l]),
+            }
+        }
+    }
+    let setup_s = t0.elapsed().as_secs_f64();
+    let t1 = Instant::now();
+    let chunks: Vec<&[(usize, usize, State)]> = jobs.chunks(cfg.chunk.max(1)).collect();
+    // The plans to make one step longer, as moves and steps of the engine.
+    let step = |k: &Option<u16>| k.map(|k| Action::from_code(k).expect("a tile kind"));
+    let chain: Option<Vec<(Action, Steps)>> = cfg.chains.get(&p.id).map(|c| {
+        c.iter()
+            .filter_map(|(mv, plans)| {
+                let mv = legal.iter().copied().find(|a| a.code() == *mv)?;
+                Some((
+                    mv,
+                    plans.iter().map(|x| x.iter().map(step).collect()).collect(),
+                ))
+            })
+            .collect()
+    });
+    // (a part made for other plans must not be read back as this run's)
+    let mut tag = match set {
+        Some(s) => format!("plan {} plans {s:?}", cfg.tag()),
+        None => format!("plan {}", cfg.tag()),
+    };
+    if let Some(c) = cfg.chains.get(&p.id) {
+        tag.push_str(&format!(" chain {c:?}"));
+    }
+    let part = |c: usize| out.join(format!("plan-{:05}-{c:04}.json", p.id));
+    parallel(chunks.len(), cfg.threads, |c| {
+        if part(c).exists() {
+            return;
+        }
+        let rows: Vec<Value> = chunks[c]
+            .iter()
+            .map(|(half, l, state)| {
+                let seed = keyed(cfg.seed, p.id as u64, *half as u64, 1000 + *l as u64);
+                if let Some(chain) = &chain {
+                    // Each plan as it is, then with every tile kind as one more step.
+                    let longer: Vec<Vec<Vec<i32>>> = chain
+                        .iter()
+                        .map(|(mv, plans_so_far)| {
+                            plans_so_far
+                                .iter()
+                                .map(|so_far| {
+                                    let run = |plan: &[Option<Action>]| {
+                                        play_move_plan(state, obs, *mv, plan, model, seed)
+                                            .expect("a legal move")
+                                            .0
+                                    };
+                                    let mut plan = so_far.clone();
+                                    let mut out = vec![run(&plan)];
+                                    for &t in &plans {
+                                        plan.push(Some(t));
+                                        out.push(run(&plan));
+                                        plan.pop();
+                                    }
+                                    out
+                                })
+                                .collect()
+                        })
+                        .collect();
+                    return json!({ "half": half, "layout": l, "chain": longer });
+                }
+                let run = |mv: Action, then: Option<Action>| {
+                    play_move_then(state, obs, mv, then, model, seed).expect("a legal move")
+                };
+                let plain: Vec<i32> = moves.iter().map(|&mv| run(mv, None).0).collect();
+                let then: Vec<Vec<(i32, bool)>> = moves
+                    .iter()
+                    .map(|&mv| plans.iter().map(|&t| run(mv, Some(t))).collect())
+                    .collect();
+                json!({
+                    "half": half, "layout": l, "plain": plain,
+                    "then": then.iter().map(|v| v.iter().map(|x| x.0).collect::<Vec<_>>()).collect::<Vec<_>>(),
+                    "used": then.iter().map(|v| v.iter().map(|x| u8::from(x.1)).collect::<Vec<_>>()).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        write_atomic(&part(c), &json!({ "id": p.id, "tag": tag, "rows": rows }));
+    });
+    let play_s = t1.elapsed().as_secs_f64();
+    let fields: &[(&str, &str)] = if chain.is_some() {
+        &[("layouts", "layout"), ("chain", "chain")]
+    } else {
+        &[
+            ("layouts", "layout"),
+            ("plain", "plain"),
+            ("then", "then"),
+            ("used", "used"),
+        ]
+    };
+    let mut halves: Vec<Value> = (0..hands.len())
+        .map(|_| {
+            Value::Object(
+                fields
+                    .iter()
+                    .map(|(to, _)| (to.to_string(), json!([])))
+                    .collect(),
+            )
+        })
+        .collect();
+    for c in 0..chunks.len() {
+        let text = std::fs::read_to_string(part(c))
+            .unwrap_or_else(|e| fail(&format!("{}: {e}", part(c).display())));
+        let v: Value = serde_json::from_str(&text)
+            .unwrap_or_else(|e| fail(&format!("{}: {e}", part(c).display())));
+        if v["tag"].as_str() != Some(tag.as_str()) {
+            fail(&format!(
+                "{} was made with other settings ({}); use another out= folder",
+                part(c).display(),
+                v["tag"]
+            ));
+        }
+        for row in v["rows"].as_array().into_iter().flatten() {
+            let h = &mut halves[row["half"].as_u64().unwrap_or(0) as usize];
+            for (to, from) in fields {
+                h[*to]
+                    .as_array_mut()
+                    .expect("an array")
+                    .push(row[*from].clone());
+            }
+        }
+    }
+    json!({
+        "id": p.id, "hand": p.hand, "seat": p.seat, "discards": p.discards, "call": p.call,
+        "key": if chain.is_some() { "chain" } else { "plan" }, "legal": codes,
+        "moves": moves.iter().map(|a| a.code()).collect::<Vec<_>>(),
+        "plans": plans.iter().map(|a| a.code()).collect::<Vec<_>>(),
+        "chain": cfg.chains.get(&p.id).map(|c| {
+            c.iter()
+                .filter(|(mv, _)| codes.contains(mv))
+                .map(|(mv, so_far)| json!({ "move": mv, "plans": so_far }))
+                .collect::<Vec<_>>()
+        }),
+        "halves": halves, "skipped": skipped, "marks": rec.marks,
+        "threads": cfg.threads,
+        "seconds": { "setup": setup_s, "play": play_s },
+    })
+}
+
+/// `cmd=ahead`: the key's stored layouts played again with a better player in
+/// the deciding seat ([`ahead_position`]). `ids=` names the positions, done in
+/// that order; `key=` the key's folders (`;` between them); `samples=`,
+/// `depth=` (`full`: the look-ahead plays to the end of the hand) and `looks=`
+/// set the look-ahead; `moves=` and `per_half=` cut the work for a trial.
+/// `cmd=plan` takes the same options (the look-ahead's are unused) and plays
+/// two-move plans instead ([`plan_position`]); `plans_file=` names the tile
+/// kinds each position's plans may use ([`plan_sets`]), and `chain_file=` the
+/// plans to make one step longer ([`chains`]; needs its own `out=` folder).
+fn cmd_ahead(args: &Args) {
+    let net =
+        Arc::new(Mlp::load(args.text("net")).unwrap_or_else(|e| fail(&format!("network: {e}"))));
+    // (an option left out is an empty one here)
+    let opt = |k: &str| args.0.get(k).cloned().unwrap_or_default();
+    let depth = match opt("depth").as_str() {
+        "full" => None,
+        "" => Some(8),
+        d => Some(
+            d.parse()
+                .unwrap_or_else(|_| fail(&format!("bad depth={d}"))),
+        ),
+    };
+    let codes = |k: &str| -> Vec<u16> {
+        opt(k)
+            .split(',')
+            .filter(|s| !s.is_empty())
+            .map(|s| s.parse().unwrap_or_else(|_| fail(&format!("bad {k}: {s}"))))
+            .collect()
+    };
+    let cfg = AheadArgs {
+        ahead: Ahead {
+            samples: args.num("samples", 8usize).max(1),
+            depth,
+            looks: args.num("looks", usize::MAX),
+        },
+        moves: codes("moves"),
+        per_half: args.num("per_half", usize::MAX),
+        chunk: args.num("chunk", 8usize).max(1),
+        seed: args.num("seed", 1u64),
+        threads: args.threads(),
+        plan_sets: match opt("plans_file").as_str() {
+            "" => HashMap::new(),
+            path => plan_sets(path),
+        },
+        chains: match opt("chain_file").as_str() {
+            "" => HashMap::new(),
+            path => chains(path),
+        },
+    };
+    if let Some(d) = cfg.ahead.depth {
+        if let Err(e) = mahjong_search::pimc::LeafValue::new(Arc::clone(&net), d) {
+            fail(&format!("depth={d} needs a value head: {e}"));
+        }
+    }
+    let model = Model::new(net);
+    let positions = load_positions(&args.text("positions"));
+    let dirs: Vec<PathBuf> = args
+        .text("key")
+        .split(';')
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .collect();
+    let out = PathBuf::from(args.text("out"));
+    std::fs::create_dir_all(&out).unwrap_or_else(|e| fail(&format!("{}: {e}", out.display())));
+    let ids: Vec<usize> = codes("ids").into_iter().map(usize::from).collect();
+    let plan = args.text("cmd") == "plan";
+    eprintln!(
+        "ahead: {} positions, {} threads; {}",
+        ids.len(),
+        cfg.threads,
+        cfg.tag()
+    );
+    let t0 = Instant::now();
+    for id in ids {
+        let file = out.join(format!("pos-{id:05}.json"));
+        if file.exists() {
+            continue;
+        }
+        let Some(p) = positions.iter().find(|p| p.id == id) else {
+            eprintln!("  position {id}: not in positions=");
+            continue;
+        };
+        let v = match load_key_hands(&dirs, id) {
+            Some(h) if plan => plan_position(p, &model, &h, &cfg, &out),
+            Some(h) => ahead_position(p, &model, &h, &cfg, &out),
+            None => json!({ "id": id, "error": "no key file with hands" }),
+        };
+        let name = if v.get("error").is_some() {
+            "err"
+        } else {
+            "pos"
+        };
+        write_atomic(&out.join(format!("{name}-{id:05}.json")), &v);
+        eprintln!("  position {id} done, {:.0} s", t0.elapsed().as_secs_f64());
+    }
+}
+
 fn main() {
     let args = Args::parse();
     SHAPE.store(
@@ -3045,7 +3665,10 @@ fn main() {
     // commands test the seats' own factors, which hold as they are only with the mark.
     let marks = args.num(
         "marks",
-        u8::from(!matches!(args.text("cmd").as_str(), "run" | "weigh")),
+        u8::from(!matches!(
+            args.text("cmd").as_str(),
+            "run" | "weigh" | "ahead" | "plan"
+        )),
     ) != 0;
     MARKS.store(marks, Ordering::Relaxed);
     OVER.store(args.num("over", 4usize).max(1), Ordering::Relaxed);
@@ -3059,6 +3682,7 @@ fn main() {
         "diff" => cmd_diff(&args),
         "rank" => cmd_rank(&args),
         "weigh" => cmd_weigh(&args),
+        "ahead" | "plan" => cmd_ahead(&args),
         other => fail(&format!("unknown cmd={other}")),
     }
 }

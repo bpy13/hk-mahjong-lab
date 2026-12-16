@@ -1,7 +1,8 @@
 """A read-only page: a few benchmark decisions shown the way the deciding player sees them, with
 every candidate move graded four ways: the answer key, the network's 4-discard reading on the key's
 own layouts, today's review (Task 55) and Task 59's reading (before the 48th discard Task 59 answers
-as Task 57's result head). Grades use the app's lines (`crates/app-api/engine-settings.json`).
+as Task 57's result head); with old=, a fifth: the old answer key. Grades use the app's lines
+(`crates/app-api/engine-settings.json`).
 
 No opponent's real hidden tiles reach the page. The stored wall and actions are replayed only to
 reach the decision; the page shows the deciding seat's own observation: its hand, every seat's
@@ -11,10 +12,15 @@ its layouts draw the hidden tiles from those public facts (study note
 
 usage: python experiments/puzzle_compare_page.py out=<page.html> [data=<puzzles.json>]
        [lab=<folder holding runs/>] [ids=502,562,...] [key=<dir>,<dir>] [grids=<dir>,<dir>]
-       [today=<rows>] [t59=<rows>] [positions=<positions.jsonl>]
+       [today=<rows>] [t59=<rows>] [positions=<positions.jsonl>] [old=<dir>,<dir>]
 Give out=, data= or both. data= writes the same puzzles as plain JSON (`puzzle_data`) for a page
 that draws its own table. Paths are relative to lab= (default: this repository). The first key or
 grid folder holding a position wins.
+
+old= adds a fifth column, the old answer key: give key= the plan key's folder
+(`experiments/evkey_plan_key.py` writes `<out>/plan`) and old= the old player's on the same walls
+(`<out>/plain`). The old key let the network choose every later move; the plan key puts the
+seat's next discard right first.
 """
 
 from __future__ import annotations
@@ -46,6 +52,7 @@ RELATIVE = ("你", "下家", "對家", "上家")
 # (key, heading, kind); the first is the reference the verdicts use.
 METHODS = (
     ("key", "Answer key", "expensive"),
+    ("old", "Old answer key", "expensive"),
     ("own", "Reading on the key's layouts", "expensive"),
     ("today", "Today's review", "quick"),
     ("t59", "Task 59", "quick"),
@@ -59,6 +66,11 @@ GRADE_WORDS = {
     "blunder": "大錯",
 }
 OWN_LAYOUTS = 128
+# A page that mixes the plan key with positions the plan runs have not reached yet.
+PENDING = (
+    "This position still shows the old answer key: its new key is being made. The old key "
+    "lets the network choose the seat's next discard too."
+)
 
 Values = dict[str, np.ndarray]
 
@@ -138,7 +150,8 @@ def verdict(
     a, b = halves
     key = values["key"]
     if len(set(best.values())) == 1:
-        parts = [f"All four pick {name(legal[k])}."]
+        count = {2: "Both", 3: "All three", 4: "All four", 5: "All five"}.get(len(best), "All")
+        parts = [f"{count} pick {name(legal[k])}."]
     else:
         parts = [f"The answer key picks {name(legal[k])}."]
         picks: dict[int, list[str]] = {}
@@ -152,9 +165,9 @@ def verdict(
                 parts.append(f"{who} {'agrees' if one else 'agree'}.")
             else:
                 parts.append(
-                    f"{who} {'picks' if one else 'pick'} {name(legal[j])}: by the key it loses "
-                    f"{key[k] - key[j]:.1f} points (the key's two halves: "
-                    f"{a[k] - a[j]:.1f} and {b[k] - b[j]:.1f})."
+                    f"{who} {'picks' if one else 'pick'} {name(legal[j])}: the key gives it "
+                    f"{key[j]:.1f} points against {key[k]:.1f} for {name(legal[k])} (the key's "
+                    f"two halves: {a[j]:.1f} and {b[j]:.1f} against {a[k]:.1f} and {b[k]:.1f})."
                 )
     if "today" in values:
         t = values["today"]
@@ -175,7 +188,8 @@ def verdict(
             wk = grade(j == k, float(key_loss[j]), lines, worst)
             parts.append(
                 f"Today's review grades {name(legal[j])} {GRADE_WORDS[wt]} ({wt}); the key "
-                f"grades it {GRADE_WORDS[wk]} ({wk}), a loss of {key_loss[j]:.1f} points."
+                f"grades it {GRADE_WORDS[wk]} ({wk}): {key[j]:.1f} points against "
+                f"{key[k]:.1f} for {name(legal[k])}."
             )
     return " ".join(parts)
 
@@ -226,7 +240,8 @@ def grades_table(
     worst: str,
     move_html: Callable[[int], str],
 ) -> str:
-    """Rows are the legal moves in the key's order; each cell the grade and the loss in points."""
+    """Rows are the legal moves in the key's order; each cell the grade and the move's expected
+    points by that method (not its gap to the best move)."""
     heads = "".join(
         f"<th>{html.escape(h)}<br><small>{kind}</small></th>"
         for m, h, kind in METHODS
@@ -244,7 +259,7 @@ def grades_table(
             star = "★ " if i == best[m] else ""
             cells.append(
                 f'<td><span class="gw {word}">{star}{GRADE_WORDS[word]}</span>'
-                f"<small>{word} · {'−' if loss >= 0.05 else ''}{loss:.1f}</small></td>"
+                f"<small>{word} · EV {v[i]:.1f}</small></td>"
             )
         body.append("<tr>" + "".join(cells) + "</tr>")
     return (
@@ -271,6 +286,8 @@ def puzzle_html(
         f"the answer key took {pc_time(pz['key_seconds'])} of PC time · "
         f"benchmark position {pz['id']}</p>"
     )
+    if pz.get("pending"):
+        head += f'<p class="meta pending">{PENDING}</p>'
     say = verdict(legal, pz["values"], pz["best"], pz["halves"], move_name, lines, worst)
     grades = grades_table(legal, pz["values"], pz["best"], lines, worst, move_html)
     return (
@@ -280,12 +297,13 @@ def puzzle_html(
 
 
 def summary_html(puzzles: Sequence[dict[str, Any]], move_html: Callable[[int], str]) -> str:
-    heads = "".join(f"<th>{html.escape(h)}</th>" for _, h, _ in METHODS)
+    shown = [(m, h) for m, h, _ in METHODS if any(m in pz["best"] for pz in puzzles)]
+    heads = "".join(f"<th>{html.escape(h)}</th>" for _, h in shown)
     rows = []
     for n, pz in enumerate(puzzles, 1):
         k = pz["best"]["key"]
         cells = []
-        for m, _, _ in METHODS:
+        for m, _ in shown:
             if m not in pz["best"]:
                 cells.append("<td>—</td>")
                 continue
@@ -317,6 +335,7 @@ margin:12px 0}
 .lines{color:#444;font-size:14px}
 .puzzle{background:#fff;border:1px solid #e1dbcd;border-radius:12px;padding:16px;margin:22px 0}
 .meta{margin:0 0 8px;color:#666;font-size:13px}
+.meta.pending{color:#8a5a00}
 .verdict{margin:6px 0 12px;padding:8px 10px;background:#f7f3e8;border-left:4px solid #b08a3e;
 border-radius:6px}
 .table{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:14px}
@@ -369,20 +388,39 @@ def page_html(
     lay = sorted({pz["key_layouts"] for pz in puzzles})
     layouts = f"{lay[0]}" if len(lay) == 1 else f"{lay[0]} to {lay[-1]}"
     secs = [pz["key_seconds"] for pz in puzzles]
+    took = f"From {pc_time(min(secs))} to {pc_time(max(secs))} of PC time for one decision here."
+    if any("old" in pz["values"] for pz in puzzles):
+        # The plan key (`experiments/evkey_plan_key.py`) beside the key it replaces.
+        ref = "the old key"
+        keys = (
+            "<div><b>Answer key</b><small>Expensive. Every move played to the end of the hand, "
+            f"on {layouts} layouts of the hidden tiles drawn to fit what you have seen. After "
+            "the move, the seat's next discard is the network's own or one named tile, "
+            "whichever scores more on the other half of the layouts; then the network plays "
+            f"every seat. {took} The reference the grades below are measured against."
+            "</small></div>"
+            "<div><b>Old answer key</b><small>Expensive. The same play-outs with the network "
+            "choosing that next discard too. A move then also paid for what the network does a "
+            "turn later, such as keeping a pair it should break.</small></div>"
+        )
+    else:
+        ref = "the key"
+        keys = (
+            "<div><b>Answer key</b><small>Expensive. Every move played to the end of the hand by "
+            f"the network, on {layouts} layouts of the hidden tiles drawn to fit what you have "
+            f"seen. {took} The reference the scores below are measured against.</small></div>"
+        )
     methods = (
-        "<div><b>Answer key</b><small>Expensive. Every move played to the end of the hand by "
-        f"the network, on {layouts} layouts of the hidden tiles drawn to fit what you have "
-        f"seen. From {pc_time(min(secs))} to {pc_time(max(secs))} of PC time for one decision "
-        "here. The reference the scores below are measured against.</small></div>"
+        f"{keys}"
         "<div><b>Reading on the key's layouts</b><small>Expensive. The network looks four "
-        f"discards ahead on {OWN_LAYOUTS} of the key's layouts. Scores 0.89 on the key over "
+        f"discards ahead on {OWN_LAYOUTS} of the key's layouts. Scores 0.89 on {ref} over "
         "every move. It needs the key's layouts, and drawing those takes most of the key's "
         "PC time.</small></div>"
-        "<div><b>Today's review</b><small>Quick: seconds on the phone. Scores 0.735 on the "
-        "key over every move.</small></div>"
+        f"<div><b>Today's review</b><small>Quick: seconds on the phone. Scores 0.735 on {ref} "
+        "over every move.</small></div>"
         "<div><b>Task 59</b><small>Quick. From the 48th discard the network looks four discards "
         "ahead on 128 layouts a phone network draws; before that, Task 57's result head. "
-        "Scores 0.81 (mean of three runs; this page shows the first).</small></div>"
+        f"Scores 0.81 on {ref} (mean of three runs; this page shows the first).</small></div>"
     )
     cards = "".join(
         puzzle_html(n, pz, lines, worst, move_html, move_name) for n, pz in enumerate(puzzles, 1)
@@ -394,8 +432,10 @@ def page_html(
         f"<style>{CSS}</style></head><body><main>"
         "<h1>Mahjong puzzles: how the expensive and quick methods grade each move</h1>"
         f'<p class="lead">{len(puzzles)} decisions from the benchmark\'s self-play hands, '
-        "shown as the player to move sees them. Each move is graded by its loss in points "
-        "against that method's own best move (★). Rows follow the answer key's order.</p>"
+        "shown as the player to move sees them. Each cell gives the move's expected points "
+        "for the hand (EV) by that method, and the grade of its gap to that method's own best "
+        "move (★). Rows follow the answer key's order. Today's review and Task 59 store gaps: "
+        "their best move takes the points of today's review's own play-outs.</p>"
         f'<div class="methods">{methods}</div>'
         f'<p class="lines">Grades, as in the app: {html.escape(line_text)}. '
         "A red cell in the summary is a best move that differs from the answer key's.</p>"
@@ -451,6 +491,7 @@ def puzzle_data(
         "stage": stage_of(pz["discards"]),
         "key_time": pc_time(pz["key_seconds"]),
         "key_layouts": int(pz["key_layouts"]),
+        "pending": bool(pz.get("pending")),
         "moves": [{"code": int(m), "name": move_name(m)} for m in legal],
         "methods": methods,
         "verdict": verdict(legal, pz["values"], pz["best"], pz["halves"], move_name, lines, worst),
@@ -479,6 +520,36 @@ def _rows(path: Path, ids: set[int]) -> dict[int, dict[int, float]]:
     return out
 
 
+def _fulls(path: Path, ids: set[int]) -> dict[int, dict[int, float]]:
+    """Each move's own points where the rows hold them (`full`: today's review's play-outs)."""
+    out = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            r = json.loads(line)
+            if int(r["id"]) in ids:
+                out[int(r["id"])] = {
+                    int(m["move"]): float(m["full"]) for m in r["moves"] if "full" in m
+                }
+    return out
+
+
+def with_points(gaps: np.ndarray, legal: Sequence[int], full: dict[int, float]) -> np.ndarray:
+    """A quick method's gaps as expected points: its first choice (the largest gap, 0) takes the
+    points today's review's play-outs give that move and every other move keeps its gap to it.
+    The gaps come back unchanged where those points are not known."""
+    top = int(np.argmax(gaps))
+    if legal[top] not in full:
+        return gaps
+    return gaps - gaps[top] + full[legal[top]]
+
+
+def mark_pending(puzzles: Sequence[dict[str, Any]]) -> None:
+    """On a page that has the plan key, marks the puzzles still read from the old key."""
+    mixed = any(pz.get("plan_key") for pz in puzzles)
+    for pz in puzzles:
+        pz["pending"] = mixed and not pz.get("plan_key")
+
+
 def _first(dirs: Sequence[Path], name: str) -> Path | None:
     for d in dirs:
         if (d / name).exists():
@@ -502,6 +573,13 @@ def load_puzzle(
     a, b = (np.array(h["points"], float).mean(0) for h in k["halves"][:2])
     prior = np.array(k["model_logp"], float)
     values: Values = {"key": (a + b) / 2}
+    oldf = _first([lab / d for d in args.get("old", "").split(",") if d], f"pos-{pid:05d}.json")
+    if oldf is not None:
+        o = json.loads(oldf.read_text(encoding="utf-8-sig"))
+        if [int(m) for m in o["legal"]] == legal:
+            values["old"] = np.concatenate(
+                [np.array(h["points"], float) for h in o["halves"][:2]]
+            ).mean(0)
     gridf = _first([lab / d for d in args["grids"].split(",")], f"grid-{pid:05d}.json")
     if gridf is not None:
         g = json.loads(gridf.read_text(encoding="utf-8"))
@@ -511,7 +589,8 @@ def load_puzzle(
     for m in ("today", "t59"):
         r = rows[m].get(pid)
         if r is not None and all(x in r for x in legal):
-            values[m] = np.array([r[x] for x in legal], float)
+            gaps = np.array([r[x] for x in legal], float)
+            values[m] = with_points(gaps, legal, rows.get("full", {}).get(pid, {}))
     p = positions[pid]
     s = core.HkState.from_wall(p["wall"])
     for act in p["actions"]:
@@ -543,8 +622,9 @@ def load_puzzle(
         "best": best,
         "halves": (a, b),
         "view": view,
-        "key_seconds": float(k["seconds"]["walk"]) + float(k["seconds"]["play"]),
+        "key_seconds": sum(float((k.get("seconds") or {}).get(x, 0.0)) for x in ("walk", "play")),
         "key_layouts": sum(len(h["points"]) for h in k["halves"][:2]),
+        "plan_key": k.get("key") == "plan",
     }
 
 
@@ -566,7 +646,9 @@ def main(argv: Sequence[str]) -> int:
             if int(v["id"]) in want:
                 positions[int(v["id"])] = v
     rows = {m: _rows(lab / args[m], want) for m in ("today", "t59")}
+    rows["full"] = _fulls(lab / args["today"], want)
     puzzles = [load_puzzle(i, lab, args, core, positions, rows) for i in ids]
+    mark_pending(puzzles)
     lines, worst = grade_lines()
 
     def move_html(m: int) -> str:

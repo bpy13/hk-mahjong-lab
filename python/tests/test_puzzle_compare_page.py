@@ -70,15 +70,24 @@ def test_verdict_when_all_agree() -> None:
 
 
 def test_verdict_groups_picks_and_names_the_kindest_miss() -> None:
-    # Today's review and Task 59 pick 一筒 (the key loses 10 by it); today grades 白 great
-    # (0.4 below its best) where the key grades it a blunder (30 below).
+    # Today's review and Task 59 pick 一筒 (0 points by the key against 10 for its own pick);
+    # today grades 白 great (0.4 below its best) where the key grades it a blunder (30 below).
+    # Every figure is a move's expected points, never its gap to the best move.
     best = {"key": 0, "own": 0, "today": 1, "t59": 1}
     assert _verdict([-5.0, 0.0, -0.4], best) == (
         "The answer key picks 一萬. Reading on the key's layouts agrees. Today's review and "
-        "Task 59 pick 一筒: by the key it loses 10.0 points (the key's two halves: 12.0 and "
-        "8.0). Today's review grades 白 很好 (great); the key grades it 大錯 (blunder), a loss "
-        "of 30.0 points."
+        "Task 59 pick 一筒: the key gives it 0.0 points against 10.0 for 一萬 (the key's two "
+        "halves: 0.0 and 0.0 against 12.0 and 8.0). Today's review grades 白 很好 (great); the "
+        "key grades it 大錯 (blunder): -20.0 points against 10.0 for 一萬."
     )
+
+
+def test_quick_gaps_become_expected_points() -> None:
+    # The first choice (gap 0) takes its own play-out points; the others keep their gaps to it.
+    gaps = np.array([-5.0, 0.0, -0.4])
+    assert pcp.with_points(gaps, [0, 9, 31], {9: 7.5, 0: 1.0}).tolist() == [2.5, 7.5, 7.1]
+    # Without those points the gaps stay as they are.
+    assert pcp.with_points(gaps, [0, 9, 31], {0: 1.0}).tolist() == gaps.tolist()
 
 
 def test_another_seat_shows_no_hidden_tiles() -> None:
@@ -99,8 +108,8 @@ def test_another_seat_shows_no_hidden_tiles() -> None:
     assert 'title="梅"' in mine
 
 
-def test_puzzle_data_is_plain_json_from_the_players_view() -> None:
-    pz = {
+def _puzzle() -> dict:
+    return {
         "id": 7,
         "seat": 0,
         "discards": 30,
@@ -121,6 +130,10 @@ def test_puzzle_data_is_plain_json_from_the_players_view() -> None:
             "river_from_hand": [True, False],
         },
     }
+
+
+def test_puzzle_data_is_plain_json_from_the_players_view() -> None:
+    pz = _puzzle()
     d = pcp.puzzle_data(2, pz, LINES, "blunder", pcp.tile_name)
     assert json.loads(json.dumps(d)) == d
     key, today = d["methods"]
@@ -143,3 +156,44 @@ def test_puzzle_data_is_plain_json_from_the_players_view() -> None:
     assert view["last_drawn"] == 9
     assert view["river"] == [[1, 5, False], [0, 31, True]]
     assert d["verdict"].startswith("The answer key picks 一萬. Today's review picks 一筒:")
+    assert d["pending"] is False
+
+
+def _with_old() -> dict:
+    # The plan key picks 一萬 (10 points); the old key gave 白 the most.
+    pz = _puzzle()
+    pz["values"]["old"] = np.array([4.0, 0.0, 6.0])
+    pz["best"]["old"] = 2
+    pz["plan_key"] = True
+    return pz
+
+
+def test_the_old_key_is_a_fifth_method() -> None:
+    pz = _with_old()
+    d = pcp.puzzle_data(1, pz, LINES, "blunder", pcp.tile_name)
+    assert [m["key"] for m in d["methods"]] == ["key", "old", "today"]
+    old = d["methods"][1]
+    assert (old["name"], old["best"], old["value"]) == ("Old answer key", 2, [4.0, 0.0, 6.0])
+    # The verdict gives the new key's points for the old key's pick.
+    assert "Old answer key picks 白: the key gives it -20.0 points against 10.0" in d["verdict"]
+    page = pcp.page_html([pz], LINES, "blunder", pcp.tile_html, pcp.tile_name)
+    assert "<b>Old answer key</b>" in page and "on the old key" in page
+    assert "<th>Old answer key<br>" in page
+    # Without it the page names one key and no fifth column, in the cards or the summary.
+    plain = pcp.page_html([_puzzle()], LINES, "blunder", pcp.tile_html, pcp.tile_name)
+    assert "Old answer key" not in plain and "on the key" in plain
+
+
+def test_a_position_still_on_the_old_key_is_marked() -> None:
+    new, waiting = _with_old(), _puzzle()
+    waiting["id"] = 8
+    pcp.mark_pending([new, waiting])
+    assert (new["pending"], waiting["pending"]) == (False, True)
+    page = pcp.page_html([new, waiting], LINES, "blunder", pcp.tile_html, pcp.tile_name)
+    assert page.count(pcp.PENDING) == 1
+    assert page.index('id="p8"') < page.index(pcp.PENDING)
+    assert pcp.puzzle_data(2, waiting, LINES, "blunder", pcp.tile_name)["pending"] is True
+    # A page with no plan key at all marks nothing.
+    both = [_puzzle(), _puzzle()]
+    pcp.mark_pending(both)
+    assert [pz["pending"] for pz in both] == [False, False]
