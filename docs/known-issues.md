@@ -41,6 +41,11 @@ Limits and traps found so far, newest first within each section.
 
 ## Tests
 
+- **On a loaded PC a debug `cargo test` of the app engine can pass 30 minutes in the build**
+  (2026-12-17, Task 60: two crates' debug build and the hand-model tests did not finish in 30
+  minutes beside five queue jobs). Run the targeted tests with `--release` when the release
+  build already exists (`evreview`): both tests ran in about 1 minute there.
+
 - **`make lint`'s clippy step fails on main with Rust 1.100** (2026-12-13): `needless_range_loop`
   in `crates/hk/src/hand.rs`, `position.rs` and `crates/analysis/src/shanten.rs`, code untouched
   since October; a newer clippy flags it. CI runs no clippy. Lint a change with

@@ -987,3 +987,43 @@ So 0.90 on every move needs layouts as good as the key's, above all late. The ke
 to 6,800 PC seconds drawing them for one late position (section 8), 40 to 250 times what a phone
 can spend on a decision. Within the phone's time the best seen is about 0.82 every move (Task
 60), and 0.90 is out of reach of this kind of reading.
+
+## 13. Task 60: the middle reading built in the engine (17 December)
+
+Task 60 builds section 12's split in the app engine. The review setting gets a second range
+beside `late`: `middle` reads every legal move the same way (the network's 4-discard round on
+layouts drawn by model i) from the 24th discard up to the 48th, on 64 layouts and not cut at the
+first choice. While it is on, the late reading uses 64 layouts instead of 128 (`late_layouts`).
+Before the 24th discard the review answers as before, bit for bit; with the middle range off,
+the late decisions answer as Task 59's (a test pins both). `evreview hand=` now reads both
+ranges (`middle=0` gives Task 59's review); the WebAssembly reviewer and Task 53's timing
+harness read both.
+
+**The score** (queue jobs 2258-2260, `evreview-t60.exe` on the 152 key positions from the 24th
+discard, seeds 1, 2 and 3, Task 57's rows before; `runs/evgap/t60/`). The engine's rows give
+section 12's research figures exactly.
+
+| whole key | before the 24th | 24th to 47th | from the 48th | every move |
+|---|---:|---:|---:|---:|
+| Task 57: the result head | 0.918 | 0.795 | 0.569 | 0.754 |
+| Task 59 as built (mean of 3 runs) | 0.918 | 0.795 | 0.741 | 0.806 |
+| Task 60, run 1 / 2 / 3 | 0.918 | 0.837 / 0.804 / 0.861 | 0.773 / 0.695 / 0.718 | 0.835 / 0.796 / 0.830 |
+| Task 60, mean of 3 runs | 0.918 | **0.834** | 0.729 | **0.821** |
+
+The middle gate was the head's 0.795 plus 0.03, 0.825: passed at 0.834. Paired with Task 59 as
+built on the same seed, every move gains +0.018 [-0.012, +0.048], -0.00012 [-0.022, +0.021] and
++0.027 [-0.001, +0.056], a mean of +0.015. Run 2 is level, well inside its own range; the
+orchestrator read the gate as "no run worse beyond its range, mean above" (17 December,
+`docs/decisions.md`; the owner may change it).
+
+The answer key itself may still change: the owner has asked the EV session to stop the key carrying
+forward the play-out player's later mistakes, so these scores may move when the key is rebuilt.
+
+**Phone time, the estimate.** In the new rows (two threads a job, a busy PC) a middle decision
+took 16.7 s median and a late one at 64 layouts 12.0 s. Task 59's late reading at 128 layouts
+cost 37.4 phone thread-seconds a decision on six threads (section 11). Half the layouts gives
+about 19 late, and the middle at 1.4 times that about 26. A hand's 7 late and about 8 middle
+decisions then cost about 340 phone thread-seconds, against about 310 for Task 59 as built (its
+middle decisions read by the head, about 6 each). That is about 5 s more a hand on six threads:
+about 123 s nine hands in ten against Task 59's measured 117.7 s, close to the 127 s limit. So the
+measured timing decides. It waits for queue job 2261 (Task 53's harness, four and six threads); until then `review.middle.on` stays false.
