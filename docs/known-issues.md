@@ -235,6 +235,26 @@ ode_modules` is missing, npx asks whether to
   (`runs/evcheck/main`, `big`) and the fresh set (`runs/evcheck/fresh`), so the two cannot share
   one run; `experiments/review_pooled_share.py` pools the share over every legal move.
 
+## Task 59 (the late reading on the hand model's layouts), 2026-12-16
+
+- **The hand model's engine files are not in git.** `hand_model.py export --tag i --to
+  runs/evgap/hand-real/hand-i-half.mjhm --half` writes the 7.6 MB file the late reading reads
+  (15.2 MB without `--half`); the `.pt` checkpoints stay under `runs/evgap/hand-real`. Only the
+  small random test model (`crates/search/tests/data/hand-tiny.mjhm`) is committed. The
+  `.mjhm` extension keeps these files out of `model_files.rs`, which plays every
+  `models/*.mjnn`.
+- **The hand model reads the input row in float16 in PyTorch.** `hand_real.py` stores the rows
+  as float16 and `sparse_batch` feeds those values; the engine reads the exact float32 row. The
+  parity fixtures store the float16-rounded values, so the test compares like with like.
+- **The small model's parity test takes about 100 s in a debug build.** Its random weights
+  seldom fill a hand at the distance from ready they drew, so most hands are filled the full 8
+  times. Model i's own check runs in release: `cargo test --release -p mahjong-search --test
+  hand_model -- --ignored` (fixtures from `hand_model.py fixture --tag i`, under `runs/`).
+- **Split a queued `evreview` into separate output files.** Two processes appending to one
+  rows file can interleave lines; give each its own `out=` (and `from=`/`to=` or its own
+  positions file) and join them afterwards. With the CPU lane full, 2-thread jobs still start
+  at once (at most 4 small jobs), so two 2-thread halves start where one 6-thread job waits.
+
 ## Task 58 (the review's second pass), 2026-12-15
 
 - **Worktrees of this repo must not share one `CARGO_TARGET_DIR`.** Cargo keys workspace crates

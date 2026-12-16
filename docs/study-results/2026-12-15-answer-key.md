@@ -809,3 +809,46 @@ Before the 48th discard nothing changes. Task 58's second pass stays off: it add
   hands, and two runs then differ. The halves show this as noise; more runs a seat reduce it.
 - **Noise of the key itself.** One half of 128 layouts scores about 0.7 against the other half
   late. The scorer removes this noise from a version's share, but not from its range.
+
+## 11. Task 59: the late reading built in the engine (16 December)
+
+Task 59 builds section 6's late reading in the app engine, off by default
+(`review.late.on: false` in `crates/app-api/engine-settings.json`). From the 48th discard the
+review reads every legal move with the network's 4-discard round, at temperature 1 in every
+seat, read by the review's value head. It plays the round on 128 layouts drawn by model i in
+half precision (7.6 MB). A move's EV is the round's value reads plus its results, less the first
+choice's, cut at 0. Before the 48th discard the review answers as before, bit for bit (a test).
+
+**The draw in Rust** (`crates/search/src/hand_model.rs`, `WorldSampler::Hand`). It ports the
+PyTorch draw with the readiness step and 8 tries a hand. A layout is drawn again, up to 4 times,
+while a seat could have won on a tile thrown since its last discard (section 6's filter, from the
+game's own passed-win rule). Against PyTorch on position 53, the log chance of 12 fixed layouts
+agrees within 3.9e-6 (model i, full precision) and 2.5e-6 (half precision). The mean of every
+one of the 102 counts over 10,000 draws agrees within 2.6 and 2.4 standard errors. A small
+random model in git pins the same in the test suite (2.7e-6, 2.2). A draw takes about 2.5 ms on
+one PC thread and 2.7 ms in WebAssembly with SIMD: 0.35 s for a decision's 128 layouts.
+
+**The score** (rows: `runs/evgap/t59-review-late-cut.jsonl`, `-uncut.jsonl`; `evreview hand=`
+on the 85 late key positions and 43 other late positions, Task 57's rows elsewhere):
+
+| late, new key (85 positions) | share | less today's review |
+|---|---:|---:|
+| today's review (Task 55) | 0.612 [0.367, 0.830] | |
+| Task 57: the result head | 0.569 [0.304, 0.812] | -0.043 [-0.099, +0.014] |
+| Task 59, cut at the first choice | **0.780** [0.585, 0.915] | **+0.168** [+0.059, +0.294] |
+| Task 59, not cut | 0.773 [0.581, 0.911] | +0.161 [+0.045, +0.289] |
+
+The gate was 0.687; the cut form is kept. It beats section 6's 0.703 for the same model and
+the same 128 layouts. It differs in two ways: the cut at the first choice and the filter of
+impossible layouts (and the draws' own luck). Which gains most was not measured. Position 545 is now read well: its miss falls from
+16,084 to 2,988 against the key's 19,247 (both halves' product). Position 53 still misses most:
+19,722 against today's 24,383, and the reading keeps the first choice where the key prefers
+the green dragon. (Today's review scores 0.612 here against 0.616 in section 5; the cause was not checked.)
+
+**Phone time.** The estimate first, from the measured costs. A late decision took 22 s on one
+busy PC thread (median 23, nine in ten under 39), about twice section 8's figure. At the study's
+3.3 phone seconds to a native second, that is about 50 to 75 phone thread-seconds a late
+decision. A hand's 7 late decisions then take about 350 to 525, and its 16 earlier ones about
+100: about 75 to 105 s on six phone threads. So a median hand likely fits the 127 s, but the
+nine-in-ten figure may come close to it. The measured timing (Task 53's harness, four and six
+threads, `-Hand`) waits for queue job 2196; it is the condition for switching the setting on.
