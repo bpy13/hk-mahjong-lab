@@ -16,14 +16,16 @@ With `--ready` the model first says how far from ready each hand is (`hand_ready
 ready, 1, 2, or 3 and more tiles away), given the hands already filled, and then fills the
 hand knowing that. A hand filled count by count is seldom whole by chance; told what to aim
 for, it is. `--tries N` (check, sample) fills a hand again, up to N times, while it does not
-come out as far from ready as was said.
+come out as far from ready as was said. `--device cuda` (train) fits on the graphics card, about
+nine times faster than two busy CPU threads; the CPU fit is unchanged. `--min-disc N` (train)
+fits on the decisions from N discards on only; the held-out watch still covers every stage.
 
 Two more outputs on the same body: `marg`, the same counts guessed one at a time from the
 input row alone (the yardstick: what the joint model adds over separate guesses), and
 `danger`, the chance that a discard is won at once and the points it costs then.
 
     python experiments/hand_model.py train --out <dir> --tag a [--chunks 0:400] [--epochs 8]
-        [--scan] [--ready]
+        [--scan] [--ready] [--device cuda] [--min-disc 36]
     python experiments/hand_model.py check --out <dir> --tag a [--tries 1]
     python experiments/hand_model.py sample --out <dir> --tag a --positions <file> --to <dir>
         [--layouts 256] [--ids 0:860] [--one-at-a-time] [--tries 1]
@@ -205,7 +207,7 @@ def step_features(
     rows, s = steps.shape
     j = steps // KINDS
     k = steps % KINDS
-    kinds = torch.arange(KINDS)
+    kinds = torch.arange(KINDS, device=steps.device)
     before = (kinds[None, None, :] < k[..., None]).float()
     after = (kinds[None, None, :] > k[..., None]).float()
     own_all = hands.gather(1, j[..., None].expand(rows, s, KINDS))
@@ -264,7 +266,7 @@ def step_features(
 
 def allowed(lo: torch.Tensor, hi: torch.Tensor) -> torch.Tensor:
     """Which of the counts 0..4 lie between `lo` and `hi` (a last axis of 5)."""
-    v = torch.arange(VALUES, dtype=lo.dtype)
+    v = torch.arange(VALUES, dtype=lo.dtype, device=lo.device)
     return (v >= lo[..., None]) & (v <= hi[..., None])
 
 
@@ -382,7 +384,7 @@ def losses(
     nll_cls = hands.new_zeros(rows)
     if model.ready:
         assert ready is not None
-        starts = (torch.arange(SEATS) * KINDS)[None, :].expand(rows, SEATS)
+        starts = (torch.arange(SEATS, device=hands.device) * KINDS)[None, :].expand(rows, SEATS)
         at_start, _, _ = step_features(hands, unseen, sizes, starts, scan=model.scan)
         logits = model.class_logits(pos, glob, at_start, starts)
         nll_cls = (
@@ -390,7 +392,7 @@ def losses(
             .view(rows, SEATS)
             .sum(1)
         )
-    every = torch.arange(STEPS)[None, :].expand(rows, STEPS)
+    every = torch.arange(STEPS, device=hands.device)[None, :].expand(rows, STEPS)
     part = picks < STEPS
     feats, lo, hi = step_features(hands, unseen, sizes, every, part, scan=model.scan)
     ok = allowed(lo, hi)
@@ -401,7 +403,9 @@ def losses(
         logits = model.step_logits(pos, glob, marg, feats, every, cls=ready)
         return masked_nll(logits, ok, target).sum(1), nll_marg, danger, nll_cls
     open_ = hi > lo
-    chosen = (torch.rand(rows, STEPS) + open_.float()).topk(picks, dim=1).indices
+    chosen = (
+        (torch.rand(rows, STEPS, device=hands.device) + open_.float()).topk(picks, dim=1).indices
+    )
     feats, _, _ = step_features(hands, unseen, sizes, chosen, scan=model.scan)
     logits = model.step_logits(pos, glob, marg, feats, chosen, cls=ready)
     ok_chosen = ok.gather(1, chosen[..., None].expand(-1, -1, VALUES))
@@ -516,15 +520,16 @@ def score(
     and the danger logits. With a `ready` model the joint figure counts the classes' part,
     given apart as `cls`: an upper bound on the model's own figure."""
     model.eval()
+    dev = next(model.parameters()).device
     joint, marg, logit, cls = [], [], [], []
     for lo in range(0, len(rows), batch):
-        t = tensors(data, rows[lo : lo + batch])
+        t = {k: v.to(dev) for k, v in tensors(data, rows[lo : lo + batch]).items()}
         h = model.encode(t["idx"], t["offsets"], t["values"])
         a, b, d, c = losses(model, h, t["hands"], t["unseen"], STEPS, t["ready"])
-        joint.append((a + c).numpy())
-        marg.append(b.numpy())
-        logit.append(d[:, 0, :].numpy())
-        cls.append(c.numpy())
+        joint.append((a + c).cpu().numpy())
+        marg.append(b.cpu().numpy())
+        logit.append(d[:, 0, :].cpu().numpy())
+        cls.append(c.cpu().numpy())
     model.train()
     return {
         "joint": np.concatenate(joint),
@@ -618,19 +623,25 @@ def train(
     seed: int,
     scan: bool = False,
     ready: bool = False,
+    device: str = "cpu",
+    min_disc: int = 0,
 ) -> None:
     torch.set_num_threads(threads)
     torch.manual_seed(seed)
+    dev = torch.device(device)
     data = load(out, *chunks)
     fit, held = split(data["meta"])
+    # Fit on the decisions from that many discards on only; the watch covers every stage as before.
+    if min_disc > 0:
+        fit = fit[data["disc"][fit] >= min_disc]
     held = held[:watch]
-    model = HandNet(INPUTS, width=width, dec=dec, scan=scan, ready=ready)
+    model = HandNet(INPUTS, width=width, dec=dec, scan=scan, ready=ready).to(dev)
     opt = torch.optim.Adam(model.parameters(), lr=rate)
     total = epochs * math.ceil(len(fit) / batch)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=rate, total_steps=total, pct_start=0.05)
     print(
         f"{len(fit)} rows to fit, {len(held)} held out to watch, {total} steps, "
-        f"{sum(p.numel() for p in model.parameters())} weights, {threads} threads",
+        f"{sum(p.numel() for p in model.parameters())} weights, {threads} threads, on {dev}",
         flush=True,
     )
     rng = np.random.default_rng(seed)
@@ -643,7 +654,10 @@ def train(
         run = np.zeros(4)
         seen = 0
         for lo in range(0, len(order), batch):
-            t = tensors(data, np.sort(order[lo : lo + batch]))
+            t = {
+                k: v.to(dev, non_blocking=True)
+                for k, v in tensors(data, np.sort(order[lo : lo + batch])).items()
+            }
             h = model.encode(t["idx"], t["offsets"], t["values"])
             joint, marg, danger, cls = losses(model, h, t["hands"], t["unseen"], picks, t["ready"])
             joint = joint + cls
@@ -906,6 +920,8 @@ def main() -> None:
             p.add_argument("--scan", action="store_true")
             p.add_argument("--ready", action="store_true")
             p.add_argument("--watch", type=int, default=20000)
+            p.add_argument("--device", default="cpu")
+            p.add_argument("--min-disc", type=int, default=0)
         if name not in ("train", "tables"):
             p.add_argument("--tries", type=int, default=1)
         if name == "check":
@@ -938,6 +954,8 @@ def main() -> None:
             args.seed,
             args.scan,
             args.ready,
+            args.device,
+            args.min_disc,
         )
     elif args.stage == "check":
         check(
