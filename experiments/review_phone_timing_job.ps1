@@ -51,7 +51,9 @@ foreach ($pkg in $Packages -split ',') {
     foreach ($review in $Reviews -split ',') {
         $suffix = if ($Second -eq "1") { "-second" } else { "" }
         if ($Hand) { $suffix += "-late" }
-        $handArg = if ($Hand) { @("hand=$(Resolve-RepoPath $Hand)") } else { @() }
+        # @(...) outside the if: an if unrolls a one-item array to a string, and splatting a
+        # string passes its characters one by one (job 2196 ran without the late reading).
+        $handArg = @(if ($Hand) { "hand=$(Resolve-RepoPath $Hand)" })
         $json = Join-Path $outDir "$label-$review$suffix.json"
         Write-Output "== $label $review into $json"
         & node $script "pkg=$(Join-Path $outDir $pkg)" "label=$label" "review=$review" `
