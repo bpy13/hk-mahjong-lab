@@ -25,21 +25,24 @@ already previously told you".
 - **It is a better truth than the old key** (section 4). The old key shared a quarter more with
   the real hands' result than a fair key can: the wrong part the owner named. Both its halves
   also started from the same real wall.
-- **The review versions from the 48th discard** (section 5): today's review 0.62, Task 57's
-  result head 0.57, Task 58's second pass 0.57. Neither later version beats today's review late,
-  so the second pass stays off. On the heavy lists of the earlier stages (the other positions
-  are still being made), the result head keeps its gains: +0.135 before the 24th discard and
-  +0.036 to the 47th. With Task 59's late reading, every move scores 0.85 on the heavy lists,
-  against 0.76 for today's review.
-- **0.90 can be reached; the layouts are what is missing** (section 6). The network's
-  four-discard look-ahead on the key's own layouts scores 0.85 to 0.87 late (0.87 to 0.92 mixed
-  with a fast play-out), and 0.93 to 0.94 on the middle's heavy positions.
-- **Within the phone's time the best is far lower** (section 6). The samplers average 0.63 to
-  0.65 over 11 runs. A network that draws the other hands without the drawn-tile mark scores
-  0.71, +0.10 [+0.01, +0.20] over today's review, at about 30 phone thread-seconds a decision.
-  Task 59 builds it. Four times the hands (model h) reads no better: 0.703. The same design at
-  half the size (model i) reads as well, 0.703, so Task 59 uses it. Most of what is left sits
-  in two positions, where one seat's exact wait decides the move (section 6).
+- **The review versions on the whole key** (sections 5 and 12). Every move: today's review
+  0.709, Task 57's result head 0.723, Task 58's second pass 0.733. The head gains before the
+  24th discard (+0.119 [+0.070, +0.165]) and nothing after it. The second pass adds nothing
+  clear, so it stays off. Task 59's late reading lifts every move to 0.772 (mean of three
+  runs), and each run beats both the head and today's review. The heavy lists alone had
+  suggested 0.85.
+- **0.90 is out of reach within the phone's time** (section 12). The best a phone can afford
+  scores about 0.79 every move: Task 59's reading started at the 24th discard, on 64 layouts in
+  both stages, in less time than Task 59 (Task 60 builds it). More layouts barely help: the
+  readings level off near 0.80 in the middle and 0.75 late.
+- **What 0.90 would take** (sections 6 and 12). Late, the layouts are what is missing: on the
+  key's own layouts the same reading scores 0.87 to 0.92, against 0.74 on the layouts a phone
+  can draw (model i, the best of the samplers and hand-drawing networks tried). The key spends
+  1,000 to 6,800 PC seconds drawing them for one late position, 40 to 250 times a phone's budget
+  for a decision. In the middle even the key's own layouts stop near 0.82 four discards ahead;
+  reading 8 or 12 discards ahead reaches 0.86 or 0.88 there, at two or three times the cost.
+  With the key's layouts everywhere and the deeper middle reading, every move would score about
+  0.91 (0.86 to 0.87 reading four discards ahead).
 - **The other games** (section 7). Dou Dizhu and Big 2 still start their walks at the real deal
   in their largest classes; one test each found no lean there. Only Dou Dizhu's last version and
   parts of 13 cards were paired against the previous best.
@@ -403,7 +406,8 @@ So the result head keeps its gains before the 48th discard, and the second pass 
 clear anywhere. With the head before the 48th discard and Task 59's late reading after it,
 every move scores 0.85 on the heavy lists, within the phone's time. With the key's own layouts
 read late instead (0.87 to 0.90 on the late heavy list, section 6), it would score 0.89 to
-0.90. The full figure for every move waits for the samples of the other positions.
+0.90. The whole key (section 12) puts these figures far lower: the sampled positions score much
+worse than the heavy ones, and every move with Task 59 falls to about 0.77.
 
 ## 6. Against the goal of 0.90
 
@@ -424,7 +428,8 @@ above zero. Mixed with a fast play-out to the end and pulled to today's review b
 it scores 0.87, 0.91 and 0.92. The heavy list (40 positions) gives 0.90, 0.87 and 0.90, and
 0.92, 0.93 and 0.95 mixed and pulled. In the middle stage (30 heavy positions) the reading
 scores 0.93, 0.94 and 0.93; today's review scores 0.87 there. So the reading is not what stands
-between today's review and 0.90: the layouts are. The key draws them in 1,000 to 6,800 PC
+between today's review and 0.90: the layouts are. (On the whole middle stage, with the sample of
+the other positions, the reading on the key's own layouts stops at 0.82: section 12.) The key draws them in 1,000 to 6,800 PC
 seconds a late position (section 8): 40 to 250 times what a phone can spend on one decision.
 
 **What a phone can spend.** A hand leaves about 618 phone thread-seconds spare and has about 7
@@ -782,7 +787,11 @@ From the 48th discard the review reads every legal move with the network's 4-dis
 the same) with the missed-win filter. It must keep a late share of at least 0.687 on the new
 key and fit the phone's time for one hand.
 Before the 48th discard nothing changes. Task 58's second pass stays off: it adds nothing late
-(section 5).
+(section 5), and nothing clear on the whole key either (section 12).
+
+Task 60 starts the same reading at the 24th discard, on 64 layouts in both stages, without the
+cut before the 48th (section 12). It must lift the middle at least 0.03 over the head (mean of
+three runs), score at least Task 59's every move on the same seeds, and fit the phone's time.
 
 ## 10. Limits
 
@@ -852,3 +861,103 @@ decision. A hand's 7 late decisions then take about 350 to 525, and its 16 earli
 100: about 75 to 105 s on six phone threads. So a median hand likely fits the 127 s, but the
 nine-in-ten figure may come close to it. The measured timing (Task 53's harness, four and six
 threads, `-Hand`) waits for queue job 2196; it is the condition for switching the setting on.
+
+## 12. The whole key: every move, and the reading from the 24th discard (16 December, evening)
+
+By the evening the samples of the other positions were done. The key now covers 186
+positions: before the 24th discard the heavy 30 and 23 of the other 324; from the 24th to the
+47th the heavy 30 and 18 of the other 302; from the 48th the heavy 40 and 45 of the other 130.
+Each sample is pooled by its true numbers, so every move now has a figure. The sums are 126,988
+before the 24th discard, 309,996 to the 47th, 174,984 from the 48th and 611,968 in all.
+
+**The heavy lists were too kind.** In the middle the head scores 0.901 on the heavy 30 but 0.510
+on the sample of the other 302, which carry most of the stage's sum. So section 5's look at
+every move (0.85 with Task 59, on the heavy lists) falls to about 0.77 on the whole key.
+
+| whole key | before the 24th | 24th to 47th | from the 48th | every move |
+|---|---:|---:|---:|---:|
+| today's review (Task 55) | 0.799 | 0.726 | 0.612 | 0.709 |
+| Task 57: the result head | 0.918 | 0.730 | 0.569 | 0.723 |
+| less today's review | +0.119 [+0.070, +0.165] | +0.003 [-0.052, +0.070] | -0.043 [-0.100, +0.014] | +0.014 [-0.026, +0.056] |
+| Task 58: the second pass | 0.959 | 0.738 | 0.562 | 0.733 |
+| less the head | +0.041 [-0.012, +0.096] | +0.008 [-0.025, +0.038] | -0.007 [-0.039, +0.027] | +0.011 [-0.012, +0.032] |
+| Task 59: the head, and the late reading on 128 layouts (mean of 3 runs) | 0.918 | 0.730 | 0.741 | 0.772 |
+| the reading from the 24th discard, 64 layouts (mean of 3 runs) | 0.918 | 0.775 | 0.729 | 0.791 |
+| the same, 128 layouts in both stages (mean of 3 runs) | 0.918 | 0.789 | 0.741 | 0.802 |
+
+The result head keeps its gain before the 24th discard and gains nothing after it (late it sits
+0.043 under today's review, inside its range). Task 58's second pass adds nothing clear on the whole key, so it stays off; before the 24th
+discard alone it would add about 0.01 every move.
+
+**Task 59 holds up, but one run is partly luck.** Its late share was 0.780 in the worker's run
+(section 11). Two more runs with other seeds gave 0.710 and 0.733, a mean of 0.741 (the gate is
+0.687). One run's luck is 0.05 to 0.09 on a stage. Every run beats the head and today's review
+on every move:
+
+| run | Task 59, every move | less the head | less today's review |
+|---|---:|---:|---:|
+| 1 (the worker's) | 0.783 | +0.060 [+0.021, +0.112] | +0.074 [+0.023, +0.133] |
+| 2 | 0.763 | +0.040 [+0.006, +0.085] | +0.054 [+0.004, +0.111] |
+| 3 | 0.770 | +0.047 [+0.007, +0.096] | +0.061 [+0.011, +0.118] |
+
+**The same reading in the middle.** A research build of `evreview` starts Task 59's reading at
+the 24th discard instead of the 48th. On the 48 middle positions, without the cut at the first
+choice:
+
+| layouts | run 1 | run 2 | run 3 | mean | less the head, run 1 / 2 / 3 |
+|---|---:|---:|---:|---:|---|
+| 128 | 0.806 | 0.759 | 0.803 | 0.789 | +0.076 [+0.005, +0.128] / +0.029 [-0.029, +0.085] / +0.073 [-0.006, +0.133] |
+| 64 | 0.789 | 0.735 | 0.801 | 0.775 | +0.059 [-0.020, +0.119] / +0.005 [-0.052, +0.070] / +0.071 [-0.020, +0.137] |
+| 32 | 0.788 | 0.703 | | 0.746 | |
+
+All six runs at 64 and 128 layouts gain on the head, but only one clears zero alone. The cut at
+the first choice costs the middle at every size (0.757 against 0.789 at 64 in run 1): there the
+key sometimes prefers a move other than the network's first choice. Late, the cut helps a little
+(0.780 against 0.773 in the worker's run). At 32 layouts the middle reading is too noisy: run 2
+falls under the head. One sampled position, 690, stands for 16.8 of the other 302 and holds a
+fifth of the middle's sum; the readings value a flush there too low. It carries 41 % of the
+head's middle miss and most of each run's luck (a miss of 20,000 to 38,300 a run, of 61,800 to
+82,100 in all). The second middle sample (queue job 2204) halves its weight.
+
+**Both stages on 64 layouts, paired with Task 59 on the same seed** (late cut, middle uncut):
+
+| run | every move | less Task 59 as built | less today's review |
+|---|---:|---:|---:|
+| 1 | 0.811 | +0.028 [-0.014, +0.064] | +0.102 [+0.049, +0.157] |
+| 2 | 0.762 | -0.002 [-0.032, +0.029] | +0.053 [-0.011, +0.121] |
+| 3 | 0.801 | +0.032 [-0.014, +0.072] | +0.092 [+0.041, +0.144] |
+
+The middle gains +0.005 to +0.071 on the head; the late stage loses 0.007 to 0.015 at 64 against
+128. A decision costs about 8.7 s on a busy PC thread at 64 layouts in either stage, against 20.5
+to 24.2 s for the late reading at 128. With 7 late and about 8 middle decisions a hand, both
+stages on 64 cost about 130 PC thread-seconds a hand, against 155 to 170 for Task 59 as built.
+So the split scores about 0.02 more every move for less phone time. Task 60 builds it.
+
+**More layouts do not close the gap.** Averaging each move's value over the three runs stands in
+for one reading with three times the layouts. In the middle 384 layouts score 0.797 and 192
+score 0.793 (one run's means: 0.789 and 0.775). Late, 192 layouts score 0.757. The readings level
+off near 0.80 in the middle and 0.75 late. What limits them is how good the layouts and the
+four-discard reading are, not how many layouts there are.
+
+**What 0.90 would take.** The key's own layouts, read the same way, show how far each stage can
+go. Half a's layouts feed the reading and half b's truth scores it, so the reading never sees
+what it is scored on.
+
+| key's own layouts, four-discard reading | before the 24th | 24th to 47th | from the 48th | every move |
+|---|---:|---:|---:|---:|
+| 32 layouts | 0.934 | 0.787 | 0.851 | 0.836 |
+| 64 layouts | 0.938 | 0.804 | 0.844 | 0.843 |
+| 128 layouts | 0.949 | 0.817 | 0.871 | 0.860 |
+| 128, late mixed with a fast play-out and pulled to today's review (section 6) | 0.949 | 0.817 | 0.919 | 0.874 |
+| the same, and the middle read 12 discards ahead | 0.949 | 0.881 | 0.919 | 0.906 |
+
+Late, layouts as good as the key's reach 0.87 to 0.92, against 0.74 on the layouts a phone can
+draw (model i): late, the gap is the layouts'. In the middle even the key's layouts stop at 0.82
+four discards ahead. Reading 8 and 12 discards ahead lifts that to 0.855 and 0.881, at about two
+and three times the cost; on model i's layouts the same depths gain less (0.785, 0.806 and
+0.816). Before the 24th discard the head (0.918) is already near the ceiling (0.949).
+
+So 0.90 on every move needs the key's layouts in every stage and a middle reading three times
+deeper. The key spends 1,000 to 6,800 PC seconds drawing the layouts for one late position
+(section 8), 40 to 250 times what a phone can spend on a decision. Within the phone's time the
+best seen is about 0.79 every move (Task 60), and 0.90 is out of reach of this kind of reading.
