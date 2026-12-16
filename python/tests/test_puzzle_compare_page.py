@@ -1,0 +1,98 @@
+"""`experiments/puzzle_compare_page.py`: tile names, the app's grades, tie-breaks, verdicts and
+what another seat shows."""
+
+import importlib.util
+import sys
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[2]
+LINES = [("great", 0.5), ("good", 2.0), ("inaccuracy", 6.0), ("mistake", 9.0)]
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location(
+        "puzzle_compare_page", ROOT / "experiments" / "puzzle_compare_page.py"
+    )
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["puzzle_compare_page"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+pcp = _load()
+
+
+def test_tile_names() -> None:
+    names = {0: "一萬", 8: "九萬", 9: "一筒", 26: "九索", 27: "東", 31: "白", 33: "中", 34: "梅"}
+    for code, name in names.items():
+        assert pcp.tile_name(code) == name
+    assert pcp.tile_name(41) == "冬"
+
+
+def test_grade_follows_the_app_lines() -> None:
+    lines, worst = pcp.grade_lines()
+    assert pcp.grade(True, 50.0, lines, worst) == "best"
+    low = 0.0
+    for word, limit in lines:
+        assert pcp.grade(False, low, lines, worst) == word
+        assert pcp.grade(False, limit - 0.01, lines, worst) == word
+        low = limit
+    assert pcp.grade(False, low, lines, worst) == worst
+    # Every grade the app can give has a name on the page.
+    assert {w for w, _ in lines} | {worst, "best"} == set(pcp.GRADE_WORDS)
+
+
+def test_ties_go_to_the_network_liking() -> None:
+    assert pcp.best_index(np.array([0.0, 0.0, -1.0]), np.array([-2.0, -0.5, 0.0])) == 1
+    assert pcp.best_index(np.array([1.0, 0.0]), np.array([-5.0, 0.0])) == 0
+
+
+def test_times_and_stages() -> None:
+    assert pcp.pc_time(968) == "16 minutes"
+    assert pcp.pc_time(62692) == "17.4 hours"
+    assert [pcp.stage_of(d) for d in (23, 24, 47, 48)] == ["early", "middle", "middle", "late"]
+
+
+def _verdict(today: list[float], best: dict[str, int]) -> str:
+    key = np.array([10.0, 0.0, -20.0])
+    halves = (np.array([12.0, 0.0, -18.0]), np.array([8.0, 0.0, -22.0]))
+    values = {"key": key, "own": key, "today": np.array(today), "t59": np.array(today)}
+    return pcp.verdict([0, 9, 31], values, best, halves, pcp.tile_name, LINES, "blunder")
+
+
+def test_verdict_when_all_agree() -> None:
+    best = dict.fromkeys(("key", "own", "today", "t59"), 0)
+    assert _verdict([10.0, 0.0, -20.0], best) == "All four pick 一萬."
+
+
+def test_verdict_groups_picks_and_names_the_kindest_miss() -> None:
+    # Today's review and Task 59 pick 一筒 (the key loses 10 by it); today grades 白 great
+    # (0.4 below its best) where the key grades it a blunder (30 below).
+    best = {"key": 0, "own": 0, "today": 1, "t59": 1}
+    assert _verdict([-5.0, 0.0, -0.4], best) == (
+        "The answer key picks 一萬. Reading on the key's layouts agrees. Today's review and "
+        "Task 59 pick 一筒: by the key it loses 10.0 points (the key's two halves: 12.0 and "
+        "8.0). Today's review grades 白 很好 (great); the key grades it 大錯 (blunder), a loss "
+        "of 30.0 points."
+    )
+
+
+def test_another_seat_shows_no_hidden_tiles() -> None:
+    view = {
+        "hand": [31, 0, 5],
+        "melds": [[], [{"kind": "kong", "tile": 27, "tiles": [27] * 4, "concealed": True}], [], []],
+        "bonus": [[34], [], [], []],
+        "concealed_counts": [3, 9, 13, 13],
+        "river": [[1, 9, 0], [0, 31, 1]],
+    }
+    other = pcp.seat_html(view, 1, 0)
+    assert "9 tiles" in other
+    assert other.count('class="t back"') == 4
+    assert "東" not in other
+    mine = pcp.seat_html(view, 0, 0)
+    assert mine.index('title="一萬"') < mine.index('title="六萬"') < mine.index('title="白"')
+    assert 'title="白 (claimed)"' in mine
+    assert 'title="梅"' in mine
