@@ -8,7 +8,7 @@
 //!          out=<rows.jsonl> [review=review] [d4_layouts=N] [full_layouts=N]
 //!          [seed=1] [from=0] [to=N] [threads=T] [value_head=result|own]
 //!          [second_pass=0] [hand=<hand model .mjhm> [late_layouts=N] [late_cap=1]
-//!          [only_late=0]]
+//!          [only_late=0] [middle=1 [middle_from=N] [middle_layouts=N] [middle_cap=0]]]
 //! ```
 //!
 //! One row a position: `{"id", "moves": [{"move", "ev", "liking", "d4", "d4_value",
@@ -33,6 +33,13 @@
 //! model's layouts (`solver::review_with_late`); the row then carries `"late":
 //! true`. `late_layouts` and `late_cap` (1 cut at the first choice, 0 uncut)
 //! override the setting's; `only_late=1` skips the decisions before `from`.
+//! With `hand=` the reference's middle reading (Task 60) is switched on too, as
+//! the late one: a decision from the 24th discard up to the late reading's
+//! `from` is read the same way on the middle's layouts, and the late reading
+//! then uses the middle's `late_layouts` (unless `late_layouts=` is given).
+//! `middle_from`, `middle_layouts` and `middle_cap` override the middle's
+//! setting; `middle=0` leaves it off (Task 59's review); `only_late=1` then
+//! skips the decisions before the middle's `from`.
 //! Rows already in `out` are kept and their positions skipped, so the same
 //! command resumes a stopped run. `threads` defaults to `HKQ_THREADS`, else 1.
 
@@ -180,9 +187,27 @@ fn main() {
         late.on = true;
         late.layouts = num(&a, "late_layouts", late.layouts);
         late.cap_first_choice = num(&a, "late_cap", u8::from(late.cap_first_choice)) == 1;
+        let late_layouts = a.get("late_layouts").map(|_| late.layouts);
+        if num(&a, "middle", 1u8) == 1 {
+            let middle = spec
+                .middle
+                .as_mut()
+                .unwrap_or_else(|| fail("this review has no middle reading"));
+            middle.on = true;
+            middle.from = num(&a, "middle_from", middle.from);
+            middle.layouts = num(&a, "middle_layouts", middle.layouts);
+            middle.cap_first_choice = num(&a, "middle_cap", u8::from(middle.cap_first_choice)) == 1;
+            middle.late_layouts = late_layouts.or(middle.late_layouts);
+        }
     }
     let only_late = num(&a, "only_late", 0u8) == 1;
-    let from_discards = spec.late.as_ref().map_or(0, |l| l.from);
+    let from_discards = [spec.middle.as_ref(), spec.late.as_ref()]
+        .into_iter()
+        .flatten()
+        .filter(|r| r.on)
+        .map(|r| r.from)
+        .min()
+        .unwrap_or(0);
     let seed: u64 = num(&a, "seed", 1);
     let second = num(&a, "second_pass", 0u8) == 1;
     let path = text(&a, "positions");

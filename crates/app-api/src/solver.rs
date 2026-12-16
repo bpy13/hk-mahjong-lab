@@ -214,6 +214,11 @@ pub struct ReviewSpec {
     /// The late reading (Task 59): `None` for a reference without one.
     #[serde(default)]
     pub late: Option<LateReading>,
+    /// The middle reading (Task 60): the late reading's way on an earlier
+    /// range, from its `from`-th discard up to the late reading's `from`;
+    /// `None` for a reference without one.
+    #[serde(default)]
+    pub middle: Option<LateReading>,
 }
 
 /// [`ReviewSpec::late`] (plan 2026-11-16 Task 59,
@@ -238,6 +243,10 @@ pub struct LateReading {
     pub rollout: String,
     /// Cut each move's EV off at the first choice's, as Task 55 cuts.
     pub cap_first_choice: bool,
+    /// On the middle reading only (Task 60): the late reading's layouts while
+    /// the middle one is on (both fit the phone's time only at fewer layouts).
+    #[serde(default)]
+    pub late_layouts: Option<usize>,
 }
 
 /// [`ReviewSpec::second_pass`] (plan 2026-11-16 Task 58,
@@ -780,29 +789,45 @@ pub fn discards_made(state: &State) -> usize {
         .count()
 }
 
-/// Whether `spec`'s late reading, switched on, reads the decision of `state`.
-pub fn reads_late(spec: &ReviewSpec, state: &State) -> bool {
-    spec.late
-        .as_ref()
-        .is_some_and(|l| l.on && discards_made(state) >= l.from)
+/// The hand-model reading of `spec` that applies after `discards` discards:
+/// the late reading (Task 59) from its `from` on, at the middle reading's
+/// `late_layouts` while the middle one is on; else the middle reading (Task 60)
+/// from its `from` up to the late reading's; `None` before, or when switched off.
+pub fn reading_at(spec: &ReviewSpec, discards: usize) -> Option<LateReading> {
+    let middle = spec.middle.as_ref().filter(|m| m.on);
+    let late_from = spec.late.as_ref().map_or(usize::MAX, |l| l.from);
+    if let Some(late) = spec.late.as_ref().filter(|l| l.on && discards >= l.from) {
+        let mut late = late.clone();
+        if let Some(n) = middle.and_then(|m| m.late_layouts) {
+            late.layouts = n;
+        }
+        return Some(late);
+    }
+    middle
+        .filter(|m| discards >= m.from && discards < late_from)
+        .cloned()
 }
 
-/// The search of `spec`'s late reading (whether or not it is on): every legal
-/// move, on the late layouts drawn by `hand` from `net`'s input row, the round
+/// Whether one of `spec`'s hand-model readings, switched on, reads the
+/// decision of `state` ([`reading_at`]).
+pub fn reads_late(spec: &ReviewSpec, state: &State) -> bool {
+    reading_at(spec, discards_made(state)).is_some()
+}
+
+/// The search of a hand-model reading `late` of `spec` (the late or the middle
+/// one, whether or not it is on; [`reading_at`]): every legal move, on
+/// `late.layouts` layouts drawn by `hand` from `net`'s input row, the round
 /// played by [`LateReading::rollout`] and read by the review's value head.
-/// Errors when `spec` has no late reading, or the network no value head.
+/// Errors when the network has no value head.
 pub fn late_search(
     spec: &ReviewSpec,
+    late: &LateReading,
     net: &Arc<Mlp>,
     hand: &Arc<HandModel>,
     seed: u64,
     time_limit: Option<Duration>,
     stop: Option<&Arc<AtomicBool>>,
 ) -> Result<NetSearch, String> {
-    let late = spec
-        .late
-        .as_ref()
-        .ok_or("this review has no late reading")?;
     if net.output("value").is_none() {
         return Err("the review reads the value head, and the network has none".into());
     }
@@ -841,12 +866,8 @@ pub fn late_search(
 
 /// The review of a [`late_search`] analysis: each move's EV less the first
 /// choice f's is `(v(m) - v(f)) + (r(m) - r(f))`, the round's value reads and
-/// results (so its mean's difference), cut at 0 when the late reading says so.
-///
-/// # Panics
-/// Panics if `spec` has no late reading.
-pub fn late_from(spec: &ReviewSpec, round: &NetAnalysis) -> Reviewed {
-    let late = spec.late.as_ref().expect("a late reading");
+/// results (so its mean's difference), cut at 0 when the reading `late` says so.
+pub fn late_from(late: &LateReading, round: &NetAnalysis) -> Reviewed {
     let f = round.network;
     let mf = round.get(f).expect("the network's move is scored").mean;
     let mut options: Vec<_> = round.options.iter().collect();
@@ -883,11 +904,11 @@ pub fn late_from(spec: &ReviewSpec, round: &NetAnalysis) -> Reviewed {
     }
 }
 
-/// The review of one decision with the late reading (plan 2026-11-16 Task 59):
-/// from the late reading's `from`-th discard on, when it is on and a hand model
-/// is given, every legal move read on the hand-drawing network's layouts
-/// ([`late_search`], [`late_from`]); otherwise [`review_with`] as it stands,
-/// the same answer bit for bit.
+/// The review of one decision with the late reading (plan 2026-11-16 Task 59)
+/// and the middle one (Task 60): where one of them applies ([`reading_at`])
+/// and a hand model is given, every legal move read on the hand-drawing
+/// network's layouts ([`late_search`], [`late_from`]); otherwise [`review_with`]
+/// as it stands, the same answer bit for bit.
 #[allow(clippy::too_many_arguments)]
 pub fn review_with_late(
     spec: &ReviewSpec,
@@ -900,10 +921,10 @@ pub fn review_with_late(
     extra: &[Action],
     stop: &Arc<AtomicBool>,
 ) -> Result<Reviewed, String> {
-    match hand {
-        Some(hand) if reads_late(spec, state) => {
-            let s = late_search(spec, net, hand, seed, time_limit, Some(stop))?;
-            Ok(late_from(spec, &s.analyse(state, extra)))
+    match (hand, reading_at(spec, discards_made(state))) {
+        (Some(hand), Some(late)) => {
+            let s = late_search(spec, &late, net, hand, seed, time_limit, Some(stop))?;
+            Ok(late_from(&late, &s.analyse(state, extra)))
         }
         _ => review_with(spec, net, belief, state, seed, time_limit, extra, stop),
     }
@@ -1588,7 +1609,10 @@ mod tests {
         );
         let stop = Arc::new(AtomicBool::new(false));
         let shipped = review_spec("review").late.clone().expect("a late reading");
-        assert!(shipped.on, "the late reading ships on (Task 59, timed 2026-12-17)");
+        assert!(
+            shipped.on,
+            "the late reading ships on (Task 59, timed 2026-12-17)"
+        );
         assert_eq!(shipped.from, 48);
         let mut spec = ReviewSpec {
             d4_layouts: 2,
@@ -1687,6 +1711,163 @@ mod tests {
         off.late.as_mut().unwrap().on = false;
         let off = review_with_late(&off, &net, None, Some(&hand), &s, 5, None, &[], &stop).unwrap();
         assert_eq!(bits(&today), bits(&off));
+    }
+
+    #[test]
+    fn the_middle_reading_reads_from_the_24th_discard_and_leaves_the_rest() {
+        // Task 60: with the middle reading on, a decision before the 24th
+        // discard answers as today, bit for bit; from the 24th to the 47th
+        // every legal move is read the late way on the middle's layouts, not cut;
+        // from the 48th the late reading reads on `late_layouts`. Switched off,
+        // the middle decisions answer as today and the late ones as Task 59's.
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let net = Arc::new(Mlp::load(dir.join("../../models/stage-imitation.mjnn")).unwrap());
+        let hand =
+            Arc::new(HandModel::load(dir.join("../search/tests/data/hand-tiny.mjhm")).unwrap());
+        let stop = Arc::new(AtomicBool::new(false));
+        let shipped = review_spec("review")
+            .middle
+            .clone()
+            .expect("a middle reading");
+        assert_eq!(
+            (shipped.from, shipped.layouts, shipped.late_layouts),
+            (24, 64, Some(64))
+        );
+        assert!(!shipped.cap_first_choice);
+        // Task 59 as built: the late reading alone, here on 3 layouts.
+        let mut task59 = ReviewSpec {
+            d4_layouts: 2,
+            full_layouts: 4,
+            middle: None,
+            ..review_spec("review").clone()
+        };
+        let late = task59.late.as_mut().unwrap();
+        late.on = true;
+        late.layouts = 3;
+        let mut spec = task59.clone();
+        spec.middle = Some(LateReading {
+            on: true,
+            layouts: 2,
+            late_layouts: Some(1),
+            ..shipped
+        });
+        let mut off = spec.clone();
+        off.middle.as_mut().unwrap().on = false;
+        assert!(reading_at(&spec, 23).is_none());
+        assert_eq!(
+            reading_at(&spec, 24).map(|r| (r.from, r.layouts)),
+            Some((24, 2))
+        );
+        assert_eq!(
+            reading_at(&spec, 47).map(|r| (r.from, r.layouts)),
+            Some((24, 2))
+        );
+        assert_eq!(
+            reading_at(&spec, 48).map(|r| (r.from, r.layouts)),
+            Some((48, 1))
+        );
+        assert_eq!(reading_at(&off, 47).map(|r| r.from), None);
+        assert_eq!(reading_at(&off, 48).map(|r| r.layouts), Some(3));
+        let bits = |r: &Reviewed| -> Vec<(u16, u64, Option<u64>, Option<u64>)> {
+            r.moves
+                .iter()
+                .map(|m| {
+                    (
+                        m.action.code(),
+                        m.ev.to_bits(),
+                        m.d4.map(f64::to_bits),
+                        m.full.map(f64::to_bits),
+                    )
+                })
+                .collect()
+        };
+        // Two decisions in each stage: before the 24th, the 24th to the 47th, from the 48th.
+        let mut found: [Vec<State>; 3] = Default::default();
+        'deals: for seed in 0..40u64 {
+            use mahjong_games::Policy;
+            use rand::SeedableRng;
+            let bot = mahjong_search::Bot::by_name("fast").unwrap();
+            let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(seed);
+            let mut s = State::new_deal(mahjong_hk::RuleSet::default(), &mut rng);
+            for step in 0.. {
+                if s.is_terminal() {
+                    continue 'deals;
+                }
+                let legal = s.legal_actions_vec();
+                let a = bot.choose(&s, &legal, &mut rng);
+                let at = s.clone();
+                s.apply(a);
+                if legal.len() < 2
+                    || legal
+                        .iter()
+                        .any(|a| matches!(a, Action::Win | Action::SelfDrawnWin))
+                    || step % 13 != 5
+                {
+                    continue;
+                }
+                let stage = match discards_made(&at) {
+                    0..=23 => 0,
+                    24..=47 => 1,
+                    _ => 2,
+                };
+                if found[stage].len() < 2 {
+                    found[stage].push(at);
+                }
+                if found.iter().all(|f| f.len() == 2) {
+                    break 'deals;
+                }
+            }
+        }
+        assert!(found.iter().all(|f| f.len() == 2), "two decisions a stage");
+        let with = |spec: &ReviewSpec, s: &State| {
+            review_with_late(spec, &net, None, Some(&hand), s, 5, None, &[], &stop).unwrap()
+        };
+        for s in &found[0] {
+            let today = review_with(&spec, &net, None, s, 5, None, &[], &stop).unwrap();
+            assert_eq!(
+                bits(&today),
+                bits(&with(&spec, s)),
+                "{} discards",
+                discards_made(s)
+            );
+        }
+        for s in &found[1] {
+            let today = review_with(&spec, &net, None, s, 5, None, &[], &stop).unwrap();
+            assert_eq!(
+                bits(&today),
+                bits(&with(&off, s)),
+                "middle off: today's review"
+            );
+            assert_eq!(
+                bits(&today),
+                bits(&with(&task59, s)),
+                "Task 59: today's review"
+            );
+            let r = with(&spec, s);
+            assert_eq!(
+                r.moves.len(),
+                s.legal_actions_vec().len(),
+                "every legal move is read"
+            );
+            assert!(r.complete && r.d4_layouts == 2 && r.full_layouts == 0);
+            let f = r.get(r.network).unwrap().d4.unwrap();
+            for m in &r.moves {
+                assert!((m.ev - (m.d4.unwrap() - f)).abs() < 1e-12, "not cut");
+            }
+        }
+        for s in &found[2] {
+            assert_eq!(
+                bits(&with(&task59, s)),
+                bits(&with(&off, s)),
+                "middle off: Task 59's"
+            );
+            assert_eq!(with(&task59, s).d4_layouts, 3);
+            assert_eq!(
+                with(&spec, s).d4_layouts,
+                1,
+                "the late reading on late_layouts"
+            );
+        }
     }
 
     #[test]

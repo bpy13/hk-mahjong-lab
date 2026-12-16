@@ -209,13 +209,14 @@ fn second_pass_parts_merged_equal_the_engines() {
     );
 }
 
-/// The late reading (Task 59) cut into parts and merged equals the engine's
-/// `late_search` and `late_from`, bit for bit. The app network is not in git:
-/// `models/stage-imitation.mjnn` (the same input row and trunk shape) and the
-/// search crate's small hand model stand in, with 2 layouts.
+/// The late reading (Task 59) and the middle one (Task 60) cut into parts and
+/// merged equal the engine's `late_search` and `late_from`, bit for bit. The
+/// app network is not in git: `models/stage-imitation.mjnn` (the same input row
+/// and trunk shape) and the search crate's small hand model stand in, with 2
+/// layouts in the middle and 3 late.
 #[test]
 fn late_parts_merged_equal_the_engines() {
-    use mahjong_app_api::solver::{late_from, late_search};
+    use mahjong_app_api::solver::{late_from, late_search, reading_at};
     use mahjong_search::HandModel;
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let belief_bytes = std::fs::read(root.join("../../models/belief.mjnn")).unwrap();
@@ -226,29 +227,37 @@ fn late_parts_merged_equal_the_engines() {
     let net = Arc::new(Mlp::from_bytes(&net_bytes).unwrap());
     let hand = Arc::new(HandModel::from_bytes(&hand_bytes).unwrap());
     let mut spec = review_spec("review").clone();
-    spec.late.as_mut().unwrap().layouts = 2;
+    let middle = spec.middle.as_mut().unwrap();
+    middle.layouts = 2;
+    middle.late_layouts = Some(3);
     let lines =
         std::fs::read_to_string(root.join("../evcheck/tests/data/review-positions.jsonl")).unwrap();
-    let line = lines
-        .lines()
-        .find(|l| Reviewer::decision(l, 1).is_ok())
-        .unwrap();
-    let d = reviewer.as_in_the_app(Reviewer::decision(line, 1).unwrap());
-    let mut rows = Vec::new();
-    for part in [1, 0] {
-        rows.extend(reviewer.part(&spec, &d, Reading::Late, part, 2).unwrap());
-    }
-    let merged = reviewer.merge_late(&spec, &d, &rows).unwrap();
     let mut on = spec.clone();
     on.late.as_mut().unwrap().on = true;
-    let whole = late_search(&on, &net, &hand, d.seed, None, None)
-        .unwrap()
-        .analyse(&d.state, &d.forced);
-    assert_eq!(key(&merged), key(&late_from(&on, &whole)));
-    assert_eq!(
-        merged.moves.len(),
-        d.legal.len(),
-        "every legal move is read"
-    );
-    assert!(reviewer.late_draws(&d, 3).unwrap() > 0);
+    on.middle.as_mut().unwrap().on = true;
+    for (stage, layouts) in [((24..48), 2), ((48..usize::MAX), 3)] {
+        let line = lines
+            .lines()
+            .find(|l| Reviewer::decision(l, 1).is_ok_and(|d| stage.contains(&d.discards)))
+            .expect("a decision in the stage");
+        let d = reviewer.as_in_the_app(Reviewer::decision(line, 1).unwrap());
+        let mut rows = Vec::new();
+        for part in [1, 0] {
+            rows.extend(reviewer.part(&spec, &d, Reading::Late, part, 2).unwrap());
+        }
+        let merged = reviewer.merge_late(&spec, &d, &rows).unwrap();
+        let late = reading_at(&on, d.discards).unwrap();
+        assert_eq!(late.layouts, layouts, "{} discards", d.discards);
+        let whole = late_search(&on, &late, &net, &hand, d.seed, None, None)
+            .unwrap()
+            .analyse(&d.state, &d.forced);
+        assert_eq!(key(&merged), key(&late_from(&late, &whole)));
+        assert_eq!(merged.d4_layouts, layouts);
+        assert_eq!(
+            merged.moves.len(),
+            d.legal.len(),
+            "every legal move is read"
+        );
+        assert!(reviewer.late_draws(&d, 3).unwrap() > 0);
+    }
 }

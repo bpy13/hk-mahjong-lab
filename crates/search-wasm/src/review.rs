@@ -18,11 +18,14 @@
 //! decision from the late reading's `from`-th discard on can be read the late
 //! way instead ([`Reading::Late`], [`Reviewer::merge_late`]): every legal move,
 //! the network's round on the hand model's layouts, switched on here whatever
-//! the settings say (`solver::late_search`, `late_from`).
+//! the settings say (`solver::late_search`, `late_from`). The middle reading
+//! (Task 60) is switched on with it: a decision from the middle's `from` up to
+//! the late one's is read the same way on the middle's layouts
+//! (`solver::reading_at`).
 
 use mahjong_app_api::solver::{
-    engine_settings, late_from, late_search, review_from, review_searches, second_pass_from,
-    second_pass_search, ReviewSpec, Reviewed,
+    engine_settings, late_from, late_search, reading_at, review_from, review_searches,
+    second_pass_from, second_pass_search, LateReading, ReviewSpec, Reviewed,
 };
 use mahjong_evcheck::keyed;
 use mahjong_evcheck::positions::Position;
@@ -114,11 +117,27 @@ impl Reviewer {
             .ok_or("no hand model: call set_hand first".into())
     }
 
-    /// `spec` with its late reading switched on.
-    fn late_on(spec: &ReviewSpec) -> Result<ReviewSpec, String> {
+    /// `spec` with its late reading, and its middle one if it has one,
+    /// switched on.
+    pub fn late_on(spec: &ReviewSpec) -> Result<ReviewSpec, String> {
         let mut s = spec.clone();
         s.late.as_mut().ok_or("this review has no late reading")?.on = true;
+        if let Some(m) = s.middle.as_mut() {
+            m.on = true;
+        }
         Ok(s)
+    }
+
+    /// The hand-model reading (late or middle) of `spec`, switched on, at `d`;
+    /// before either applies, the late reading as it stands (Task 59's harness
+    /// read any decision it was given the late way).
+    fn late_at(spec: &ReviewSpec, d: &Decision) -> Result<(ReviewSpec, LateReading), String> {
+        let spec = Self::late_on(spec)?;
+        let late = match reading_at(&spec, d.discards) {
+            Some(late) => late,
+            None => spec.late.clone().expect("a late reading"),
+        };
+        Ok((spec, late))
     }
 
     /// The late reading's review from every part's rows of [`Reading::Late`].
@@ -128,11 +147,11 @@ impl Reviewer {
         d: &Decision,
         rows: &[f64],
     ) -> Result<Reviewed, String> {
-        let spec = Self::late_on(spec)?;
+        let (_, late) = Self::late_at(spec, d)?;
         let round = self
-            .reading(&spec, d, Reading::Late)?
+            .reading(spec, d, Reading::Late)?
             .merge_parts(&d.state, &d.forced, rows)?;
-        Ok(late_from(&spec, &round))
+        Ok(late_from(&late, &round))
     }
 
     /// `n` layouts drawn by the hand model for the decision (the draws of the
@@ -198,14 +217,8 @@ impl Reviewer {
             return second_pass_search(spec, &self.net, Some(&self.belief), d.seed, None, None);
         }
         if reading == Reading::Late {
-            return late_search(
-                &Self::late_on(spec)?,
-                &self.net,
-                self.hand()?,
-                d.seed,
-                None,
-                None,
-            );
+            let (spec, late) = Self::late_at(spec, d)?;
+            return late_search(&spec, &late, &self.net, self.hand()?, d.seed, None, None);
         }
         let (d4, full) = review_searches(spec, &self.net, Some(&self.belief), d.seed)?;
         match reading {

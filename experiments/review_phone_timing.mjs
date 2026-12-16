@@ -15,6 +15,10 @@
 // the late way instead: every legal move, the network's round on layouts the hand model
 // draws (results get "-late"). The units then add the hand model's draw, per layout and per
 // late decision, so the late reading's thread time splits into the draws and the round.
+// With a hand model the review's middle reading (Task 60) is on too: each decision from its
+// `from` (the 24th discard) up to the late reading's is read the same way on the middle's
+// layouts, and the late reading then uses the middle's `late_layouts`; its thread time is
+// reported apart (`middle_thread_s`).
 // What it times, on `per_band` benchmark positions in each of the six bands of discards
 // (0-11, 12-23, 24-35, 36-47, 48-59, 60+; evenly spread by id among the positions where
 // no win is legal):
@@ -63,6 +67,7 @@ const second = a.second === "1";
 const hand = a.hand ? readFileSync(a.hand) : null;
 const late = hand ? JSON.parse(pkg.review_late(review)) : null;
 const isLate = (p) => late !== null && p.discards >= late.from;
+const isMiddle = (p) => isLate(p) && late.middle !== null && p.discards < late.late_from;
 
 const q = (xs, p) => {
   const s = [...xs].sort((x, y) => x - y);
@@ -156,6 +161,7 @@ for (const threads of threadsList) {
       d4_thread_s: (r.partMs.d4 ?? 0) / 1000,
       full_thread_s: (r.partMs.full ?? 0) / 1000,
       late: isLate(p),
+      middle: isMiddle(p),
       late_thread_s: (r.partMs.late ?? 0) / 1000,
       merge_s: r.mergeMs / 1000,
       best: r.review.best,
@@ -208,8 +214,14 @@ for (const threads of threadsList) {
     full_thread_s: { median: q(decisions.map((d) => d.full_thread_s), 0.5) },
     late_thread_s: late
       ? {
-          median: q(decisions.filter((d) => d.late).map((d) => d.late_thread_s), 0.5),
-          p90: q(decisions.filter((d) => d.late).map((d) => d.late_thread_s), 0.9),
+          median: q(decisions.filter((d) => d.late && !d.middle).map((d) => d.late_thread_s), 0.5),
+          p90: q(decisions.filter((d) => d.late && !d.middle).map((d) => d.late_thread_s), 0.9),
+        }
+      : null,
+    middle_thread_s: late?.middle
+      ? {
+          median: q(decisions.filter((d) => d.middle).map((d) => d.late_thread_s), 0.5),
+          p90: q(decisions.filter((d) => d.middle).map((d) => d.late_thread_s), 0.9),
         }
       : null,
     hand_s: { median: q(sums, 0.5), p90: q(sums, 0.9) },
@@ -227,6 +239,10 @@ for (const threads of threadsList) {
         ? `late reading ${run.late_thread_s.median.toFixed(2)} thread-s a decision (9 in 10 ${run.late_thread_s.p90.toFixed(2)}; ` +
           `phone ${(run.late_thread_s.median * PHONE).toFixed(1)}), of which draws ` +
           `${((result.units?.late_draw_ms.median ?? 0) * late.layouts / 1000).toFixed(2)}; `
+        : "") +
+      (run.middle_thread_s
+        ? `middle reading ${run.middle_thread_s.median.toFixed(2)} thread-s a decision (9 in 10 ` +
+          `${run.middle_thread_s.p90.toFixed(2)}; phone ${(run.middle_thread_s.median * PHONE).toFixed(1)}); `
         : "") +
       `paced: left at the end ${paced.map((p) => p.left).join(",")}, ready ${paced.map((p) => p.after_end_s.toFixed(1)).join(",")} s after`,
   );
