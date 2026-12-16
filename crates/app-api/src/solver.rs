@@ -227,7 +227,8 @@ pub struct ReviewSpec {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LateReading {
-    /// Off by default: [`review_with_late`] reads late only when on.
+    /// On in the shipped settings (Task 59, timed 2026-12-17); [`review_with_late`]
+    /// reads late only when on and a hand model is given.
     pub on: bool,
     /// Discards made in the hand, all seats, from which the late reading applies.
     pub from: usize,
@@ -1587,7 +1588,7 @@ mod tests {
         );
         let stop = Arc::new(AtomicBool::new(false));
         let shipped = review_spec("review").late.clone().expect("a late reading");
-        assert!(!shipped.on, "the late reading is off by default");
+        assert!(shipped.on, "the late reading ships on (Task 59, timed 2026-12-17)");
         assert_eq!(shipped.from, 48);
         let mut spec = ReviewSpec {
             d4_layouts: 2,

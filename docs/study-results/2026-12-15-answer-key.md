@@ -865,6 +865,24 @@ decision. A hand's 7 late decisions then take about 350 to 525, and its 16 earli
 nine-in-ten figure may come close to it. The measured timing (Task 53's harness, four and six
 threads, `-Hand`) waits for queue job 2196; it is the condition for switching the setting on.
 
+**Phone time, measured (17 December, queue job 2239).** Task 53's harness
+(`experiments/review_phone_timing.mjs`, WebAssembly with SIMD, 60 hands of 23 decisions, 10 per
+band, every late decision read this way; phone = Node x 3). Its unit check read 2.18 ms a value
+read (job 2196: 1.97 ms), so the PC was not loaded. Job 2236 ran on a loaded PC (14.1 ms a value
+read) and is not counted (`runs/review-timing-t59/*-job2236-loaded.*`).
+
+| threads | decision, median (phone) | hand, median (phone) | hand, nine in ten (phone) | late reading, phone thread-s a decision |
+|---:|---:|---:|---:|---:|
+| 4 | 0.81 s (2.4 s) | 39.5 s (118.6 s) | 50.2 s (150.5 s) | 45.2 |
+| 6 | 0.64 s (1.9 s) | 29.9 s (89.5 s) | 39.2 s (117.7 s) | 37.4 |
+
+The hand model's draws cost 1.12 ms a layout, 0.14 s of a late decision's 128 layouts; the
+round's reading is the rest. On six phone threads nine hands in ten finish under the 127 s
+limit (117.7 s), so the setting is now on (`review.late.on: true`); on four threads they do not
+(150.5 s). The engine reads late only when the app also loads the hand model
+(`runs/evgap/hand-real/hand-i-half.mjhm`, 7.6 MB, not in git); without it the review is as
+before. Files: `runs/review-timing-t59/simd-review-late.json`, `timing.log`.
+
 ## 12. The whole key: every move, and the reading from the 24th discard (16 December, evening)
 
 By the evening the samples of the other positions were done. The key now covers 204
