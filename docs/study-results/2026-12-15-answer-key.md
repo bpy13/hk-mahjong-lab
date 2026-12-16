@@ -27,8 +27,10 @@ already previously told you".
   also started from the same real wall.
 - **The review versions from the 48th discard** (section 5): today's review 0.62, Task 57's
   result head 0.57, Task 58's second pass 0.57. Neither later version beats today's review late,
-  so the second pass stays off. Every move waits for the early and middle parts of the key,
-  which are still running.
+  so the second pass stays off. On the heavy lists of the earlier stages (the other positions
+  are still being made), the result head keeps its gains: +0.135 before the 24th discard and
+  +0.036 to the 47th. With Task 59's late reading, every move scores 0.85 on the heavy lists,
+  against 0.76 for today's review.
 - **0.90 can be reached; the layouts are what is missing** (section 6). The network's
   four-discard look-ahead on the key's own layouts scores 0.85 to 0.87 late (0.87 to 0.92 mixed
   with a fast play-out), and 0.93 to 0.94 on the middle's heavy positions.
@@ -381,8 +383,27 @@ Neither later version helps late: both sit a little under today's review, inside
 On the old key both were judged over every move, and their gains came before the 48th discard
 (Task 57: 0.78 to 0.91 before the 24th, 0.41 to 0.39 from the 48th). The result head learned
 from the results of self-play hands, not from any key, so nothing in it leans on the old key's
-error. Whether its early and middle gains hold on the new key waits for those parts of the key,
-which are still running. Task 58's second pass stays off.
+error. On the new key's heavy lists its early and middle gains hold (below). Task 58's second
+pass stays off.
+
+**An early look before the 48th discard.** The key's heavy lists are done in every stage (30
+positions before the 24th discard, 30 from the 24th to the 47th); the samples of the other
+positions are still being made. On the heavy lists alone, each stage by its own sums:
+
+| heavy lists only | before the 24th | 24th to 47th | from the 48th | every move |
+|---|---:|---:|---:|---:|
+| today's review (Task 55) | 0.773 | 0.865 | 0.635 | 0.757 |
+| Task 57: the result head | 0.909 | 0.901 | 0.572 | 0.772 |
+| less today's review | +0.135 [+0.083, +0.182] | +0.036 [+0.001, +0.066] | -0.062 [-0.121, -0.008] | +0.015 [-0.018, +0.047] |
+| Task 58's second pass, less the head | +0.002 [-0.028, +0.033] | +0.012 [-0.013, +0.040] | -0.007 [-0.042, +0.027] | +0.003 [-0.015, +0.021] |
+| the head, and Task 59's late reading (model i, 2x64) | 0.909 | 0.901 | 0.767 | **0.849** |
+| less today's review | | | +0.132 [+0.036, +0.255] | +0.092 [+0.048, +0.144] |
+
+So the result head keeps its gains before the 48th discard, and the second pass adds nothing
+clear anywhere. With the head before the 48th discard and Task 59's late reading after it,
+every move scores 0.85 on the heavy lists, within the phone's time. With the key's own layouts
+read late instead (0.87 to 0.90 on the late heavy list, section 6), it would score 0.89 to
+0.90. The full figure for every move waits for the samples of the other positions.
 
 ## 6. Against the goal of 0.90
 
