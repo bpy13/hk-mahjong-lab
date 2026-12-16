@@ -509,9 +509,12 @@ sampler start from model d's draws instead of the tables (section 2), and lets t
 weighing finish the job. Without the option the key's files are the same bit for bit. On four
 late positions with `liteb`'s settings (one half of 16 layouts) the different hands joined rose
 at 45 from 1 to 1,463 and at 51 from 1 to 1,025, where the tables let the join settle on one;
-the samplers took the same or less time. One run of `ldg` (`liteb`'s settings started from
-model d's draws) scores 0.648 late, against 0.627 for `liteb` over 11 runs.
-Its other runs, and a design of 8 lines started the same way, are still running.
+the samplers took the same or less time. Yet over 11 runs `ldg` (`liteb`'s settings started
+from model d's draws) averages 0.629 late (spread 0.031, 0.563 to 0.666), level with `liteb`'s
+0.627: starting from the model's draws does not lift the sampler. In no run does it miss much
+less than today's review at position 53 or 545 (at best 0.086 of the key's spread against
+0.092, at 545), where some runs of the other samplers do. A design of 8 lines started the same
+way is still running.
 
 **More data fits better but does not read better.** Model e is model d's design trained on all
 100,000 hands, where model d had a quarter. It fits the real hands better (held out, the 48th
