@@ -5,12 +5,16 @@
 //   node experiments/review_phone_timing.mjs pkg=<pkg> label=<plain|simd> net=<value .mjnn>
 //        belief=<belief .mjnn> positions=<positions.jsonl> out=<result.json>
 //        [threads=1,4,6] [review=review] [per_band=10] [hands=3] [units=1] [seed=1]
-//        [second=0]
+//        [second=0] [hand=<hand model .mjhm>]
 //
 // `second=1` (Task 58): each decision also gets the review's second pass (the network
 // plays the 4-discard round for the played move and the first choice), queued behind
 // every first pass; a decision's time is then until its second pass is in (`first_s`:
 // until its first review), and the hands' time includes the second passes.
+// `hand=` (Task 59): each decision from the late reading's discard on (the 48th) is read
+// the late way instead: every legal move, the network's round on layouts the hand model
+// draws (results get "-late"). The units then add the hand model's draw, per layout and per
+// late decision, so the late reading's thread time splits into the draws and the round.
 // What it times, on `per_band` benchmark positions in each of the six bands of discards
 // (0-11, 12-23, 24-35, 36-47, 48-59, 60+; evenly spread by id among the positions where
 // no win is legal):
@@ -56,6 +60,9 @@ const perBand = Number(a.per_band ?? 10);
 const hands = Number(a.hands ?? 3);
 const label = a.label ?? "plain";
 const second = a.second === "1";
+const hand = a.hand ? readFileSync(a.hand) : null;
+const late = hand ? JSON.parse(pkg.review_late(review)) : null;
+const isLate = (p) => late !== null && p.discards >= late.from;
 
 const q = (xs, p) => {
   const s = [...xs].sort((x, y) => x - y);
@@ -87,7 +94,7 @@ const chosen = byBand.map((ps) =>
 const positions = chosen.flat();
 console.error(`${positions.length} positions: ${chosen.map((c) => c.length).join(" / ")} by band`);
 
-const result = { label, review, second, phone_factor: PHONE, positions: positions.map((p) => p.id), units: null, runs: [] };
+const result = { label, review, second, late, phone_factor: PHONE, positions: positions.map((p) => p.id), units: null, runs: [] };
 
 // -- 1. unit costs on one thread ----------------------------------------------------
 if (a.units !== "0") {
@@ -108,6 +115,23 @@ if (a.units !== "0") {
     value_read_ms: { median: q(value, 0.5), p90: q(value, 0.9) },
     fast_choice_us: { median: q(fast, 0.5), p90: q(fast, 0.9) },
   };
+  if (hand) {
+    // The hand model's draws alone, per layout, on the late positions.
+    pkg.review_init_hand(hand);
+    const lateOnes = positions.filter(isLate);
+    pkg.review_late_draws(lateOnes[0].line, seed, 2); // warm-up
+    const draw = [];
+    for (const p of lateOnes) {
+      const t = performance.now();
+      pkg.review_late_draws(p.line, seed, 16);
+      draw.push((performance.now() - t) / 16);
+    }
+    result.units.late_draw_ms = { median: q(draw, 0.5), p90: q(draw, 0.9), layouts: late.layouts };
+    console.error(
+      `units (${label}): the hand model's draw ${q(draw, 0.5).toFixed(2)} ms a layout (9 in 10 under ` +
+        `${q(draw, 0.9).toFixed(2)}), ${((q(draw, 0.5) * late.layouts) / 1000).toFixed(2)} s for a late decision's ${late.layouts}`,
+    );
+  }
   console.error(
     `units (${label}): value read ${q(value, 0.5).toFixed(2)} ms (9 in 10 under ${q(value, 0.9).toFixed(2)}), ` +
       `fast-bot choice ${q(fast, 0.5).toFixed(2)} us (${q(fast, 0.9).toFixed(2)})`,
@@ -117,12 +141,12 @@ if (a.units !== "0") {
 // -- 2 and 3. decisions and hands on T threads ---------------------------------------
 const readings = pkg.review_readings(review);
 for (const threads of threadsList) {
-  const pool = new ReviewPool({ pkgDir, net, belief, threads, review, seed, readings, second });
+  const pool = new ReviewPool({ pkgDir, net, belief, threads, review, seed, readings, second, hand });
   await pool.ready();
   await pool.add(positions[0].line); // warm-up, not counted
   const decisions = [];
   for (const p of positions) {
-    const r = await pool.add(p.line);
+    const r = await pool.add(p.line, { late: isLate(p) });
     decisions.push({
       id: p.id,
       band: p.band,
@@ -131,6 +155,8 @@ for (const threads of threadsList) {
       second_thread_s: (r.partMs.second ?? 0) / 1000,
       d4_thread_s: (r.partMs.d4 ?? 0) / 1000,
       full_thread_s: (r.partMs.full ?? 0) / 1000,
+      late: isLate(p),
+      late_thread_s: (r.partMs.late ?? 0) / 1000,
       merge_s: r.mergeMs / 1000,
       best: r.review.best,
       moves: r.review.moves.length,
@@ -161,7 +187,7 @@ for (const threads of threadsList) {
     for (let k = 0; k < pick.length; k++) {
       const wait = t0 + k * gapMs - performance.now();
       if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-      done.push(pool.add(pick[k].line));
+      done.push(pool.add(pick[k].line, { late: isLate(pick[k]) }));
     }
     const endWait = t0 + pick.length * gapMs - performance.now();
     if (endWait > 0) await new Promise((r) => setTimeout(r, endWait));
@@ -180,6 +206,12 @@ for (const threads of threadsList) {
     second_thread_s: { median: q(decisions.map((d) => d.second_thread_s), 0.5), p90: q(decisions.map((d) => d.second_thread_s), 0.9) },
     d4_thread_s: { median: q(decisions.map((d) => d.d4_thread_s), 0.5) },
     full_thread_s: { median: q(decisions.map((d) => d.full_thread_s), 0.5) },
+    late_thread_s: late
+      ? {
+          median: q(decisions.filter((d) => d.late).map((d) => d.late_thread_s), 0.5),
+          p90: q(decisions.filter((d) => d.late).map((d) => d.late_thread_s), 0.9),
+        }
+      : null,
     hand_s: { median: q(sums, 0.5), p90: q(sums, 0.9) },
     by_band: BANDS.map((_, b) => q(decisions.filter((d) => d.band === b).map((d) => d.wall_s), 0.5)),
     paced,
@@ -188,9 +220,14 @@ for (const threads of threadsList) {
   result.runs.push(run);
   const ph = (x) => `${x.toFixed(2)} s (phone ${(x * PHONE).toFixed(1)} s)`;
   console.error(
-    `${label} ${review}${second ? " +second" : ""} T=${threads}: decision ${ph(run.decision_s.median)}, 9 in 10 ${ph(run.decision_s.p90)}; ` +
+    `${label} ${review}${second ? " +second" : ""}${late ? " +late" : ""} T=${threads}: decision ${ph(run.decision_s.median)}, 9 in 10 ${ph(run.decision_s.p90)}; ` +
       `hand ${ph(run.hand_s.median)}, 9 in 10 ${ph(run.hand_s.p90)}; ` +
       (second ? `second pass ${run.second_thread_s.median.toFixed(2)} thread-s (phone ${(run.second_thread_s.median * PHONE).toFixed(1)}); ` : "") +
+      (late
+        ? `late reading ${run.late_thread_s.median.toFixed(2)} thread-s a decision (9 in 10 ${run.late_thread_s.p90.toFixed(2)}; ` +
+          `phone ${(run.late_thread_s.median * PHONE).toFixed(1)}), of which draws ` +
+          `${((result.units?.late_draw_ms.median ?? 0) * late.layouts / 1000).toFixed(2)}; `
+        : "") +
       `paced: left at the end ${paced.map((p) => p.left).join(",")}, ready ${paced.map((p) => p.after_end_s.toFixed(1)).join(",")} s after`,
   );
   writeFileSync(a.out, JSON.stringify(result, null, 1));

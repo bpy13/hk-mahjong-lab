@@ -21,6 +21,11 @@
 // queue and runs only when no first-pass work is waiting; `done` then resolves after the
 // second pass, with the first pass's review and time beside it (`first`, `firstMs`).
 //
+// With `hand` (plan 2026-11-16 Task 59: the late reading's hand model, .mjhm bytes) a
+// decision added with `{ late: true }` is read the late way instead: one reading "late"
+// (every legal move, the network's round on the hand model's layouts) cut into parts, then
+// a "merge_late"; it gets no second pass.
+//
 // Node's worker_threads stand in for a browser's Web Workers here; the queue is the same.
 import { Worker } from "node:worker_threads";
 
@@ -38,8 +43,9 @@ export class ReviewPool {
    * @param {string[]} o.readings the reference's readings (the module's review_readings)
    * @param {boolean} [o.app]  score the network's top moves and one played move (true), or every legal move
    * @param {boolean} [o.second] run the second pass after each review (Task 58)
+   * @param {Uint8Array} [o.hand] the late reading's hand model (Task 59)
    */
-  constructor({ pkgDir, net, belief, threads, review = "review", seed = 1n, readings, app = true, second = false }) {
+  constructor({ pkgDir, net, belief, threads, review = "review", seed = 1n, readings, app = true, second = false, hand = null }) {
     this.app = app;
     this.second = second;
     this.later = []; // second-pass tasks: run only when `queue` is empty
@@ -53,7 +59,7 @@ export class ReviewPool {
     this.workers = [];
     this.starting = [];
     for (let i = 0; i < threads; i++) {
-      const w = new Worker(WORKER, { workerData: { pkgDir, net, belief } });
+      const w = new Worker(WORKER, { workerData: { pkgDir, net, belief, hand } });
       this.workers.push(w);
       this.starting.push(
         new Promise((resolve, reject) => {
@@ -72,21 +78,24 @@ export class ReviewPool {
     }
   }
 
-  /** Queues the review of one decision (a benchmark position line); resolves when done. */
-  add(position) {
+  /** Queues the review of one decision (a benchmark position line); resolves when done.
+   * `late`: read it the late way (needs `hand`). */
+  add(position, { late = false } = {}) {
     return new Promise((resolve, reject) => {
+      const readings = late ? ["late"] : this.readings;
       const d = {
         position,
+        late,
         resolve,
         reject,
         added: performance.now(),
         started: null,
-        rows: Object.fromEntries([...this.readings, "second"].map((r) => [r, []])),
-        partMs: Object.fromEntries([...this.readings, "second"].map((r) => [r, 0])),
-        left: this.readings.length * this.threads,
+        rows: Object.fromEntries([...this.readings, "second", "late"].map((r) => [r, []])),
+        partMs: Object.fromEntries([...this.readings, "second", "late"].map((r) => [r, 0])),
+        left: readings.length * this.threads,
       };
       this.open.add(d);
-      for (const reading of this.readings) {
+      for (const reading of readings) {
         for (let part = 0; part < this.threads; part++) {
           this.queue.push({ kind: "part", d, reading, part });
         }
@@ -117,7 +126,8 @@ export class ReviewPool {
       } else {
         const rows = (r) => concat(d.rows[r] ?? []);
         const second = t.kind === "merge2" ? { second: rows("second") } : {};
-        w.postMessage({ ...base, kind: t.kind, d4: rows("d4"), full: rows("full"), ...second });
+        const late = t.kind === "merge_late" ? { late: rows("late") } : {};
+        w.postMessage({ ...base, kind: t.kind, d4: rows("d4"), full: rows("full"), ...second, ...late });
       }
     }
   }
@@ -135,7 +145,7 @@ export class ReviewPool {
       d.partMs[t.reading] += m.ms;
       if (--d.left === 0) {
         if (t.reading === "second") this.later.unshift({ kind: "merge2", d });
-        else this.queue.unshift({ kind: "merge", d });
+        else this.queue.unshift({ kind: d.late ? "merge_late" : "merge", d });
       }
     } else if (t.kind === "merge" && this.second) {
       d.first = JSON.parse(m.out);

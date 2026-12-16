@@ -13,16 +13,23 @@
 //! Positions are the benchmark's JSON lines (`runs/evcheck/positions.jsonl`:
 //! the wall and every action so far). The seed of position `id` is evreview's,
 //! `keyed(seed, id, 0, 77)`, so the answers equal Task 51's rows.
+//!
+//! **The late reading** (Task 59). With a hand model ([`Reviewer::set_hand`]) a
+//! decision from the late reading's `from`-th discard on can be read the late
+//! way instead ([`Reading::Late`], [`Reviewer::merge_late`]): every legal move,
+//! the network's round on the hand model's layouts, switched on here whatever
+//! the settings say (`solver::late_search`, `late_from`).
 
 use mahjong_app_api::solver::{
-    engine_settings, review_from, review_searches, second_pass_from, second_pass_search,
-    ReviewSpec, Reviewed,
+    engine_settings, late_from, late_search, review_from, review_searches, second_pass_from,
+    second_pass_search, ReviewSpec, Reviewed,
 };
 use mahjong_evcheck::keyed;
 use mahjong_evcheck::positions::Position;
 use mahjong_games::{Game, Policy};
 use mahjong_hk::{Action, RuleSet, State};
-use mahjong_search::{BeliefModel, Mlp, NetSearch, Rollout};
+use mahjong_search::world::{sample_world_from, WorldSampler, HAND_REDRAWS, HAND_TRIES};
+use mahjong_search::{BeliefModel, HandModel, Mlp, NetSearch, Rollout};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use std::sync::Arc;
@@ -32,6 +39,8 @@ use std::sync::Arc;
 pub struct Reviewer {
     net: Arc<Mlp>,
     belief: Arc<BeliefModel>,
+    /// The hand-drawing network of the late reading (Task 59), once set.
+    hand: Option<Arc<HandModel>>,
 }
 
 /// One benchmark decision ready to review.
@@ -57,6 +66,9 @@ pub enum Reading {
     /// The second pass (Task 58): the network plays the look-ahead round for
     /// the scored moves outside the top choices and the first choice.
     Second,
+    /// The late reading (Task 59): every legal move, the network's round on the
+    /// hand model's layouts.
+    Late,
 }
 
 impl Reading {
@@ -66,7 +78,8 @@ impl Reading {
             "d4" => Ok(Reading::D4),
             "full" => Ok(Reading::Full),
             "second" => Ok(Reading::Second),
-            _ => Err(format!("reading {s:?} is not d4, full or second")),
+            "late" => Ok(Reading::Late),
+            _ => Err(format!("reading {s:?} is not d4, full, second or late")),
         }
     }
 }
@@ -85,7 +98,62 @@ impl Reviewer {
         Ok(Reviewer {
             net: Arc::new(Mlp::from_bytes(net)?),
             belief: Arc::new(BeliefModel::from_mlp(Mlp::from_bytes(belief)?)?),
+            hand: None,
         })
+    }
+
+    /// Loads the late reading's hand model (`hand_model.py export` bytes).
+    pub fn set_hand(&mut self, bytes: &[u8]) -> Result<(), String> {
+        self.hand = Some(Arc::new(HandModel::from_bytes(bytes)?));
+        Ok(())
+    }
+
+    fn hand(&self) -> Result<&Arc<HandModel>, String> {
+        self.hand
+            .as_ref()
+            .ok_or("no hand model: call set_hand first".into())
+    }
+
+    /// `spec` with its late reading switched on.
+    fn late_on(spec: &ReviewSpec) -> Result<ReviewSpec, String> {
+        let mut s = spec.clone();
+        s.late.as_mut().ok_or("this review has no late reading")?.on = true;
+        Ok(s)
+    }
+
+    /// The late reading's review from every part's rows of [`Reading::Late`].
+    pub fn merge_late(
+        &self,
+        spec: &ReviewSpec,
+        d: &Decision,
+        rows: &[f64],
+    ) -> Result<Reviewed, String> {
+        let spec = Self::late_on(spec)?;
+        let round = self
+            .reading(&spec, d, Reading::Late)?
+            .merge_parts(&d.state, &d.forced, rows)?;
+        Ok(late_from(&spec, &round))
+    }
+
+    /// `n` layouts drawn by the hand model for the decision (the draws of the
+    /// late reading without its round); returns the tiles left in the walls, so
+    /// the work is kept.
+    pub fn late_draws(&self, d: &Decision, n: usize) -> Result<usize, String> {
+        let sampler = WorldSampler::Hand {
+            model: Arc::clone(self.hand()?),
+            net: Arc::clone(&self.net),
+            tries: HAND_TRIES,
+            redraws: HAND_REDRAWS,
+        };
+        let seat = d.state.current_player().expect("a decision");
+        let mut rng = ChaCha8Rng::seed_from_u64(d.seed);
+        Ok((0..n)
+            .map(|_| {
+                sample_world_from(&d.state, seat, &sampler, &mut rng)
+                    .0
+                    .wall_remaining()
+            })
+            .sum())
     }
 
     /// The decision of a benchmark position line. Errors when a win is legal
@@ -128,6 +196,16 @@ impl Reviewer {
     ) -> Result<NetSearch, String> {
         if reading == Reading::Second {
             return second_pass_search(spec, &self.net, Some(&self.belief), d.seed, None, None);
+        }
+        if reading == Reading::Late {
+            return late_search(
+                &Self::late_on(spec)?,
+                &self.net,
+                self.hand()?,
+                d.seed,
+                None,
+                None,
+            );
         }
         let (d4, full) = review_searches(spec, &self.net, Some(&self.belief), d.seed)?;
         match reading {

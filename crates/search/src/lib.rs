@@ -44,6 +44,7 @@ pub mod exact_wait;
 pub mod false_alarm;
 pub mod features;
 pub mod giveup;
+pub mod hand_model;
 pub mod labels;
 pub mod log;
 pub mod net;
@@ -74,6 +75,7 @@ pub use danger::Danger;
 pub use ev::{
     Belief, Beliefs, EvBot, EvConfig, EvDecision, EvReason, EvTerms, HeuristicBelief, SeatBelief,
 };
+pub use hand_model::HandModel;
 pub use net::{Mlp, NetAtTemperature, NetPolicy, ValueHead};
 pub use netsearch::{NetAnalysis, NetSearch, OptionScore, RolloutKind, SearchSettings};
 pub use pimc::{

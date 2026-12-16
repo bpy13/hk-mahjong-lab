@@ -61,8 +61,21 @@
 //! the weight is 0 (all samples count equally). The rest of the hidden tiles
 //! become the wall, shuffled. Like best-of-K it reads only what the observer can
 //! see.
+//!
+//! **The hand-drawing network** (plan 2026-11-16 Task 59, [`WorldSampler::Hand`]).
+//! A network trained on the app network's own play draws the three other hands
+//! jointly ([`crate::hand_model`]), so a drawn hand hangs together as real hands
+//! do; it reads the input row of the player to act, without the drawn-tile marks.
+//! Its draws are its own chances, so every layout weighs 0. A layout in which a
+//! seat could have won on a tile thrown since its last discard (its passed-win
+//! lock is not empty, [`State::passed_win_lock`]) is impossible from the public
+//! facts, as the network always takes a legal win: it is drawn again, up to
+//! `redraws` times, and the last draw is kept. The rest of the hidden tiles
+//! become the wall, shuffled.
 
 use crate::belief::{BeliefModel, BeliefOutput, MAX_COPIES};
+use crate::hand_model::{HandModel, KINDS, SEATS};
+use crate::net::Mlp;
 use mahjong_analysis::shanten;
 use mahjong_games::Game;
 use mahjong_hk::State;
@@ -87,7 +100,23 @@ pub enum WorldSampler {
         draws: usize,
         tilt: f64,
     },
+    /// The three other hands drawn by the hand-drawing network `model` from the
+    /// input row `net` gives the player to act, each hand filled up to `tries`
+    /// times while it misses its drawn distance from ready, the layout drawn
+    /// again up to `redraws` times while a seat could have won on a tile thrown
+    /// since its last discard (module docs). Weight 0.
+    Hand {
+        model: Arc<HandModel>,
+        net: Arc<Mlp>,
+        tries: usize,
+        redraws: usize,
+    },
 }
+
+/// Fills of a hand while it misses its drawn distance from ready (the study's `--tries 8`).
+pub const HAND_TRIES: usize = 8;
+/// Draws again of a layout in which a seat could have won since its last discard.
+pub const HAND_REDRAWS: usize = 4;
 
 /// Candidate hands per opponent for the belief sampler (default).
 pub const BELIEF_DRAWS: usize = 16;
@@ -156,6 +185,15 @@ pub fn sample_world_from<R: Rng + ?Sized>(
             };
             belief_world(state, observer, &belief, opts, rng)
         }
+        WorldSampler::Hand {
+            model,
+            net,
+            tries,
+            redraws,
+        } if !state.is_terminal() && state.current_player() == Some(observer) => (
+            hand_world(state, observer, model, net, *tries, *redraws, rng),
+            0.0,
+        ),
         _ => (sample_world(state, observer, rng), 0.0),
     }
 }
@@ -354,6 +392,51 @@ fn belief_world<R: Rng + ?Sized>(
     wall.append(&mut bonus);
     wall.shuffle(rng);
     (state.redeal(observer, &hands, wall), log_w)
+}
+
+/// The hand-drawing network's determinization (see the module docs).
+fn hand_world<R: Rng + ?Sized>(
+    state: &State,
+    observer: usize,
+    model: &HandModel,
+    net: &Mlp,
+    tries: usize,
+    redraws: usize,
+    rng: &mut R,
+) -> State {
+    let prep = model.prepared(&net.encode_input(state));
+    let (pool, sizes) = state.hidden_pool(observer);
+    let (playing, bonus): (Vec<Tile>, Vec<Tile>) = pool.into_iter().partition(|t| !t.is_bonus());
+    let mut unseen = [0u8; KINDS];
+    for t in &playing {
+        unseen[t.index() as usize] += 1;
+    }
+    let seats: [usize; SEATS] = std::array::from_fn(|j| (observer + 1 + j) % 4);
+    let size = seats.map(|s| sizes[s] as u8);
+    let mut attempt = 0;
+    loop {
+        let (layout, _) = model.draw(&prep, &unseen, &size, tries, rng);
+        let mut hands = [TileCounts::new(); 4];
+        let mut left = unseen;
+        for (j, &s) in seats.iter().enumerate() {
+            for k in 0..KINDS {
+                for _ in 0..layout[j][k] {
+                    hands[s].add(Tile::from_index(k as u8));
+                }
+                left[k] -= layout[j][k];
+            }
+        }
+        let mut wall: Vec<Tile> = (0..KINDS)
+            .flat_map(|k| std::iter::repeat_n(Tile::from_index(k as u8), usize::from(left[k])))
+            .chain(bonus.iter().copied())
+            .collect();
+        wall.shuffle(rng);
+        let world = state.redeal(observer, &hands, wall);
+        if attempt >= redraws || seats.iter().all(|&s| world.passed_win_lock(s).is_empty()) {
+            return world;
+        }
+        attempt += 1;
+    }
 }
 
 /// How much more likely an honour is to be in an opponent's hand than a suited

@@ -100,6 +100,48 @@ mod bindings {
         Ok(())
     }
 
+    /// Loads the late reading's hand model (Task 59; `hand_model.py export` bytes).
+    #[wasm_bindgen]
+    pub fn review_init_hand(hand: &[u8]) -> Result<(), JsError> {
+        REVIEWER.with(|cell| match cell.borrow_mut().as_mut() {
+            Some(r) => r.set_hand(hand).map_err(|e| JsError::new(&e)),
+            None => Err(JsError::new("call review_init first")),
+        })
+    }
+
+    /// The late reading's review as JSON from every part's rows of `late`.
+    #[wasm_bindgen]
+    pub fn review_merge_late(
+        position: &str,
+        seed: u64,
+        review: &str,
+        late_rows: &[f64],
+        app: bool,
+    ) -> Result<String, JsError> {
+        with(|r| {
+            let d = decision(r, position, seed, app)?;
+            Ok(reviewed_json(
+                d.id,
+                &r.merge_late(spec(review)?, &d, late_rows)?,
+            ))
+        })
+    }
+
+    /// `n` layouts drawn by the hand model (the caller times the call).
+    #[wasm_bindgen]
+    pub fn review_late_draws(position: &str, seed: u64, n: usize) -> Result<usize, JsError> {
+        with(|r| r.late_draws(&Reviewer::decision(position, seed)?, n))
+    }
+
+    /// The reference's late reading as JSON, `{"from", "layouts"}`, or `null`.
+    #[wasm_bindgen]
+    pub fn review_late(review: &str) -> Result<String, JsError> {
+        let s = spec(review).map_err(|e| JsError::new(&e))?;
+        Ok(s.late.as_ref().map_or("null".into(), |l| {
+            format!("{{\"from\":{},\"layouts\":{}}}", l.from, l.layouts)
+        }))
+    }
+
     /// The readings of the reference `review`: `["d4", "full"]` or `["full"]`.
     #[wasm_bindgen]
     pub fn review_readings(review: &str) -> Result<Vec<String>, JsError> {

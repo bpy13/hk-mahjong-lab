@@ -261,7 +261,8 @@ impl AnchorSpec {
         }
         let belief: Arc<dyn Belief> = match sampler {
             WorldSampler::Belief { model, .. } => Arc::clone(model) as Arc<dyn Belief>,
-            WorldSampler::BestOfK => Arc::new(HeuristicBelief),
+            // No agent spec draws with the hand-drawing network (Task 59).
+            WorldSampler::BestOfK | WorldSampler::Hand { .. } => Arc::new(HeuristicBelief),
         };
         let ev = Bot::Ev(EvBot::new(self.ev, belief));
         let anchor = if anchor_ev {

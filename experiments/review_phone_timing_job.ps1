@@ -20,7 +20,10 @@ param(
     [string]$Threads = "1,4,6",
     [int]$Hands = 3,
     # 1: each decision also gets the review's second pass (Task 58); results get "-second".
-    [string]$Second = "0"
+    [string]$Second = "0",
+    # A hand model (.mjhm, Task 59): decisions from the 48th discard get the late reading;
+    # results get "-late".
+    [string]$Hand = ""
 )
 (Get-Process -Id $PID).ProcessorAffinity = [IntPtr]0xFFFF0
 
@@ -47,11 +50,13 @@ foreach ($pkg in $Packages -split ',') {
     $label = $pkg -replace '^pkg-', ''
     foreach ($review in $Reviews -split ',') {
         $suffix = if ($Second -eq "1") { "-second" } else { "" }
+        if ($Hand) { $suffix += "-late" }
+        $handArg = if ($Hand) { @("hand=$(Resolve-RepoPath $Hand)") } else { @() }
         $json = Join-Path $outDir "$label-$review$suffix.json"
         Write-Output "== $label $review into $json"
         & node $script "pkg=$(Join-Path $outDir $pkg)" "label=$label" "review=$review" `
             "net=$(Resolve-RepoPath $Net)" "belief=$(Resolve-RepoPath $Belief)" `
-            "positions=$(Resolve-RepoPath $Positions)" "out=$json" "threads=$Threads" "hands=$Hands" "second=$Second" 2>&1 |
+            "positions=$(Resolve-RepoPath $Positions)" "out=$json" "threads=$Threads" "hands=$Hands" "second=$Second" @handArg 2>&1 |
             ForEach-Object { "$_"; Add-Content -Path $log -Value "$_" -Encoding utf8 }
         if ($LASTEXITCODE -ne 0) { $failed++ }
     }

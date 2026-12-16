@@ -48,6 +48,17 @@ guess the two are equal), and how often a drawn hand is ready against the real h
 `--tries` above 1, before the refilling) and the
 danger output for the 34 tile kinds (`dealin`: the chance that a discard of the kind is won
 at once; `pay`: the player's points then).
+`export` writes a model in the engine's format (`crates/search/src/hand_model.rs`:
+`HandModel::from_bytes`; `--half` stores the weights as half-precision numbers). `fixture`
+writes the engine's parity test data for one position of a `positions.jsonl` file: the model
+(`--tag`, or with `--tiny` a small model with random weights, rounded to half precision), its
+input row, the log chance PyTorch gives a few fixed layouts, and the mean and spread of every
+count over `--draws` draws with `--tries` (`crates/search/tests/hand_model.rs`).
+
+    python experiments/hand_model.py export --out <dir> --tag i --to <file.mjhm> [--half]
+    python experiments/hand_model.py fixture --out <dir> (--tag i | --tiny) --positions <file>
+        --id 53 --to <file.json> --model-to <file.mjhm> [--draws 10000] [--tries 8] [--half]
+
 `tables` writes one line a position to `<to>` (a `.jsonl` file): `p`, the one-at-a-time
 guess as 102 rows of five chances (the seat after the player, across, before; 34 kinds
 each; a count of 0 to 4). The answer key's hand sampler draws its candidate hands from them
@@ -655,6 +666,113 @@ def save(model: HandNet, path: Path) -> None:
     tmp.replace(path)
 
 
+def export(model: HandNet, path: Path, half: bool) -> None:
+    """The model in the engine's format (`HandModel::from_bytes`): `MJHM`, version 1, the
+    widths, flags and number type, then each tensor as a count and its numbers."""
+    c = model.config
+    flags = (1 if c["scan"] else 0) | (2 if c["ready"] else 0) | (4 if c["blind"] else 0)
+    head = [1, c["inputs"], c["width"], c["ctx"], c["glob"], c["dec"], flags, 1 if half else 0]
+    st = model.state_dict()
+    names = ["keep"] if c["blind"] else []
+    names += ["bias", "bag.weight"]
+    for layer in ["mid", "pos", "glob", "marg", "dec.0", "dec.2", "dec.4"] + (
+        ["cls.0", "cls.2"] if c["ready"] else []
+    ):
+        names += [f"{layer}.weight", f"{layer}.bias"]
+    parts = [b"MJHM", np.asarray(head, dtype="<u4").tobytes()]
+    for n in names:
+        t = st[n].detach().cpu().numpy().ravel()
+        parts.append(np.asarray([t.size], dtype="<u4").tobytes())
+        parts.append(t.astype("<f2" if half else "<f4").tobytes())
+    tmp = path.with_suffix(".tmp")
+    tmp.write_bytes(b"".join(parts))
+    tmp.replace(path)
+
+
+def fixture(
+    out: Path,
+    tag: str | None,
+    positions: Path,
+    pid: int,
+    to: Path,
+    model_to: Path,
+    draws: int,
+    tries: int,
+    half: bool,
+    seed: int,
+) -> None:
+    """The engine's parity data for position `pid` (see the module docs)."""
+    from mahjong import drawluck
+    from mahjong._core import HkState, net_inputs
+
+    torch.manual_seed(seed)
+    if tag is None:
+        model = HandNet(INPUTS, width=16, ctx=4, glob=8, dec=16, scan=True, ready=True, blind=True)
+        with torch.no_grad():
+            # Larger weights than the default start, so the counts' chances are far from even.
+            for name, prm in model.named_parameters():
+                if name.startswith(("dec", "cls", "marg")):
+                    prm.mul_(4.0)
+    else:
+        model = load_model(out / f"hand-{tag}.pt")
+    model.eval()
+    if half:
+        with torch.no_grad():
+            for prm in model.parameters():
+                prm.copy_(prm.half().float())
+    export(model, model_to, half)
+    p = next(
+        json.loads(s)
+        for s in positions.read_text(encoding="utf-8").splitlines()
+        if s and json.loads(s)["id"] == pid
+    )
+    st = HkState.from_wall(p["wall"])
+    for a in p["actions"]:
+        st.apply(a)
+    seat = st.current_player()
+    obs = st.observation(seat)
+    unseen = np.frombuffer(bytes(obs["unseen"]), dtype=np.uint8).astype(np.float32)
+    sizes = np.asarray([obs["concealed_counts"][(seat + j) % 4] for j in (1, 2, 3)], np.float32)
+    xb, _, (inp, _) = net_inputs(drawluck.NET, [st])
+    ptr, idx, val = dense_rows(np.frombuffer(xb, dtype="<f4").reshape(1, inp))
+    i, o, v = sparse_batch(ptr, idx, val, np.arange(1))
+    gen = torch.Generator().manual_seed(seed)
+    u, z = torch.from_numpy(unseen[None]), torch.from_numpy(sizes[None])
+    with torch.no_grad():
+        h = model.encode(i, o, v)
+        fixed = torch.cat(
+            [
+                draw_layouts(model, h, u, z, 8, gen)[0],
+                draw_layouts(model, h, u, z, 4, gen, joint=False)[0],
+            ]
+        )
+        n = len(fixed)
+        cls = torch.from_numpy(ready_classes(fixed.numpy()))
+        nll, _, _, nll_cls = losses(
+            model, h.expand(n, -1), fixed, u.expand(n, -1), STEPS, cls if model.ready else None
+        )
+        many, _ = draw_layouts(model, h, u, z, draws, gen, tries=tries)
+    many = many.numpy().reshape(draws, STEPS)
+    note = {
+        "id": pid,
+        "tag": tag or "tiny",
+        "half": half,
+        "tries": tries,
+        "row_idx": [int(x) for x in i.tolist()],
+        "row_val": [float(x) for x in v.tolist()],
+        "unseen": [int(x) for x in unseen],
+        "sizes": [int(x) for x in sizes],
+        "layouts": ["".join(str(int(c)) for c in row) for row in fixed.reshape(n, STEPS).tolist()],
+        "logq": [float(x) for x in (-(nll + nll_cls)).tolist()],
+        "draws": draws,
+        "mean": [round(float(x), 6) for x in many.mean(0)],
+        "sd": [round(float(x), 6) for x in many.std(0)],
+    }
+    to.write_text(json.dumps(note), encoding="utf-8")
+    size = model_to.stat().st_size
+    print(f"{to}: {n} fixed layouts, {draws} draws; model {model_to} ({size} bytes)")
+
+
 def load_model(path: Path) -> HandNet:
     blob = torch.load(path, map_location="cpu", weights_only=True)
     model = HandNet(**blob["config"])
@@ -1098,13 +1216,23 @@ def chunk_range(text: str) -> tuple[int, int | None]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="stage", required=True)
-    for name in ("train", "check", "sample", "tables"):
+    for name in ("train", "check", "sample", "tables", "export", "fixture"):
         p = sub.add_parser(name)
         p.add_argument("--out", type=Path, required=True)
-        p.add_argument("--tag", required=True)
+        p.add_argument("--tag", required=name != "fixture")
         p.add_argument("--threads", type=int, default=4)
         p.add_argument("--seed", type=int, default=1)
-        if name not in ("sample", "tables"):
+        if name in ("export", "fixture"):
+            p.add_argument("--to", type=Path, required=True)
+            p.add_argument("--half", action="store_true")
+        if name == "fixture":
+            p.add_argument("--tiny", action="store_true")
+            p.add_argument("--positions", type=Path, required=True)
+            p.add_argument("--id", type=int, required=True)
+            p.add_argument("--model-to", type=Path, required=True)
+            p.add_argument("--draws", type=int, default=10000)
+            p.add_argument("--tries", type=int, default=8)
+        if name not in ("sample", "tables", "export", "fixture"):
             p.add_argument("--chunks", type=chunk_range, default=(0, None))
         if name == "train":
             p.add_argument("--epochs", type=int, default=8)
@@ -1126,7 +1254,7 @@ def main() -> None:
             p.add_argument(
                 "--blind", action="store_true", help="read no other seat's drawn-tile mark"
             )
-        if name not in ("train", "tables"):
+        if name not in ("train", "tables", "export", "fixture"):
             p.add_argument("--tries", type=int, default=1)
         if name == "check":
             p.add_argument("--layouts", type=int, default=64)
@@ -1194,6 +1322,21 @@ def main() -> None:
             args.layouts,
             args.positions,
             args.tries,
+        )
+    elif args.stage == "export":
+        export(load_model(args.out / f"hand-{args.tag}.pt"), args.to, args.half)
+    elif args.stage == "fixture":
+        fixture(
+            args.out,
+            None if args.tiny else args.tag,
+            args.positions,
+            args.id,
+            args.to,
+            args.model_to,
+            args.draws,
+            args.tries,
+            args.half,
+            args.seed,
         )
     elif args.stage == "tables":
         tables(args.out, args.tag, args.positions, args.to, args.threads, args.ids)

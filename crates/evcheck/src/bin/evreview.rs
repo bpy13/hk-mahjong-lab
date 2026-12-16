@@ -7,7 +7,8 @@
 //! evreview net=<value net .mjnn> belief=<belief .mjnn> positions=<positions.jsonl>
 //!          out=<rows.jsonl> [review=review] [d4_layouts=N] [full_layouts=N]
 //!          [seed=1] [from=0] [to=N] [threads=T] [value_head=result|own]
-//!          [second_pass=0]
+//!          [second_pass=0] [hand=<hand model .mjhm> [late_layouts=N] [late_cap=1]
+//!          [only_late=0]]
 //! ```
 //!
 //! One row a position: `{"id", "moves": [{"move", "ev", "liking", "d4", "d4_value",
@@ -26,17 +27,24 @@
 //! first layouts, `solver::second_pass_from`), as the app would for a human who
 //! played it; `s` then includes the second pass, and the row carries
 //! `"second_pass": true`.
+//! `hand=` (Task 59) switches the reference's late reading on with that hand
+//! model (`hand_model.py export`): a decision from the late reading's `from`-th
+//! discard on reads every legal move with the network's round on the hand
+//! model's layouts (`solver::review_with_late`); the row then carries `"late":
+//! true`. `late_layouts` and `late_cap` (1 cut at the first choice, 0 uncut)
+//! override the setting's; `only_late=1` skips the decisions before `from`.
 //! Rows already in `out` are kept and their positions skipped, so the same
 //! command resumes a stopped run. `threads` defaults to `HKQ_THREADS`, else 1.
 
 use mahjong_app_api::solver::{
-    review_spec, review_with, second_pass_from, second_pass_search, ReviewSpec,
+    discards_made, reads_late, review_spec, review_with_late, second_pass_from, second_pass_search,
+    ReviewSpec,
 };
 use mahjong_evcheck::keyed;
 use mahjong_evcheck::positions::Position;
 use mahjong_evcheck::Record;
 use mahjong_hk::{Action, RuleSet};
-use mahjong_search::{BeliefModel, Mlp};
+use mahjong_search::{BeliefModel, HandModel, Mlp};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -82,11 +90,21 @@ fn review_row(
     spec: &ReviewSpec,
     net: &Arc<Mlp>,
     belief: &Arc<BeliefModel>,
+    hand: Option<&Arc<HandModel>>,
     seed: u64,
     second: bool,
 ) -> Option<Value> {
     let rec = Record::new(RuleSet::default(), &p.wall, &p.actions)
         .unwrap_or_else(|e| fail(&format!("position {}: {e}", p.id)));
+    if discards_made(&rec.state) != p.discards {
+        fail(&format!(
+            "position {}: {} discards in the log, {} in the file",
+            p.id,
+            discards_made(&rec.state),
+            p.discards
+        ));
+    }
+    let late = hand.is_some() && reads_late(spec, &rec.state);
     let legal: Vec<Action> = rec.legal.clone();
     if legal
         .iter()
@@ -97,10 +115,11 @@ fn review_row(
     let stop = Arc::new(AtomicBool::new(false));
     let seed_k = keyed(seed, p.id as u64, 0, 77);
     let t = Instant::now();
-    let r = review_with(
+    let r = review_with_late(
         spec,
         net,
         Some(belief),
+        hand,
         &rec.state,
         seed_k,
         None,
@@ -108,7 +127,7 @@ fn review_row(
         &stop,
     )
     .unwrap_or_else(|e| fail(&e));
-    let r = if second {
+    let r = if second && !late {
         let round = second_pass_search(spec, net, Some(belief), seed_k, None, None)
             .unwrap_or_else(|e| fail(&e))
             .analyse(&rec.state, &legal);
@@ -131,7 +150,7 @@ fn review_row(
     Some(json!({
         "id": p.id, "moves": moves, "network": r.network.code(), "best": r.best().action.code(),
         "complete": r.complete, "d4_layouts": r.d4_layouts, "full_layouts": r.full_layouts,
-        "s": s, "second_pass": second,
+        "s": s, "second_pass": second && !late, "late": late,
     }))
 }
 
@@ -150,6 +169,20 @@ fn main() {
         Some("own") => spec.value_head = None,
         Some(name) => spec.value_head = Some(name.to_string()),
     }
+    let hand = a.get("hand").map(|path| {
+        Arc::new(HandModel::load(path).unwrap_or_else(|e| fail(&format!("hand model: {e}"))))
+    });
+    if hand.is_some() {
+        let late = spec
+            .late
+            .as_mut()
+            .unwrap_or_else(|| fail("this review has no late reading"));
+        late.on = true;
+        late.layouts = num(&a, "late_layouts", late.layouts);
+        late.cap_first_choice = num(&a, "late_cap", u8::from(late.cap_first_choice)) == 1;
+    }
+    let only_late = num(&a, "only_late", 0u8) == 1;
+    let from_discards = spec.late.as_ref().map_or(0, |l| l.from);
     let seed: u64 = num(&a, "seed", 1);
     let second = num(&a, "second_pass", 0u8) == 1;
     let path = text(&a, "positions");
@@ -173,6 +206,7 @@ fn main() {
     let todo: Vec<&Position> = positions[from.min(positions.len())..to.min(positions.len())]
         .iter()
         .filter(|p| !done.contains(&(p.id as u64)))
+        .filter(|p| !only_late || p.discards >= from_discards)
         .collect();
     let env = std::env::var("HKQ_THREADS")
         .ok()
@@ -196,7 +230,8 @@ fn main() {
             scope.spawn(|| loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 let Some(p) = todo.get(i) else { break };
-                if let Some(row) = review_row(p, &spec, &net, &belief, seed, second) {
+                if let Some(row) = review_row(p, &spec, &net, &belief, hand.as_ref(), seed, second)
+                {
                     let mut f = file.lock().expect("the output file");
                     writeln!(f, "{row}").expect("write a row");
                     f.flush().expect("flush");
