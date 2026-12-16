@@ -10,6 +10,8 @@
 # arguments as one string; -Log the log's name (default job-<Stage>.log, in <Out>).
 # `generate` runs one process a thread (chunks are resumable: queue the job again to go on);
 # the other stages use all the job's threads in one process. Output in <Out>.
+# -Stage `generate-gpu` makes the same rows with hand_real_gpu.py: the hands played on the
+# graphics card in lockstep (a gpu-lane job; -Extra '--hands N --first <chunk>').
 param(
     [Parameter(Mandatory = $true)][string]$Pkg,
     [Parameter(Mandatory = $true)][string]$Out,
@@ -30,7 +32,11 @@ if ($prelude -and (Test-Path $prelude)) { . $prelude }
 # Python writes warnings to stderr: let them pass as text; the exit code is checked below.
 $ErrorActionPreference = "Continue"
 $python = "$env:USERPROFILE\miniconda3\envs\mahjong\python.exe"
-$file = if ($Stage -eq 'generate') { 'hand_real.py' } else { 'hand_model.py' }
+$file = switch ($Stage) {
+    'generate' { 'hand_real.py' }
+    'generate-gpu' { 'hand_real_gpu.py' }
+    default { 'hand_model.py' }
+}
 $script = Join-Path $PSScriptRoot $file
 $threads = if ($env:HKQ_THREADS) { $env:HKQ_THREADS } else { '6' }
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
@@ -40,7 +46,7 @@ $env:PYTHONIOENCODING = 'utf-8'
 $env:PYTHONPATH = Join-Path $Pkg 'python'
 Set-Location $Pkg
 
-$stageArgs = @($Stage, '--out', $Out)
+$stageArgs = if ($Stage -eq 'generate-gpu') { @('--out', $Out) } else { @($Stage, '--out', $Out) }
 if ($Stage -eq 'generate') {
     # One process a thread while the hands are played.
     $env:RAYON_NUM_THREADS = '1'

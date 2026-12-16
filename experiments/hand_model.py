@@ -19,13 +19,19 @@ for, it is. `--tries N` (check, sample) fills a hand again, up to N times, while
 come out as far from ready as was said. `--device cuda` (train) fits on the graphics card, about
 nine times faster than two busy CPU threads; the CPU fit is unchanged. `--min-disc N` (train)
 fits on the decisions from N discards on only; the held-out watch still covers every stage.
+`--more <dirs>` (train) adds the chunks of more folders (`hand_real_gpu.py`'s new hands), and
+`--group N` streams them N chunks at a time (200 chunks hold about 3 GB; 1,000 at once, 8),
+in a new order each epoch. `--best late` keeps the epoch that fits the held-out decisions
+from the 48th discard on best. `--blind` reads none of `MARK_INPUTS`, the other seats'
+drawn-tile marks, which the owner ruled nobody can tell (2026-11-20).
 
 Two more outputs on the same body: `marg`, the same counts guessed one at a time from the
 input row alone (the yardstick: what the joint model adds over separate guesses), and
 `danger`, the chance that a discard is won at once and the points it costs then.
 
     python experiments/hand_model.py train --out <dir> --tag a [--chunks 0:400] [--epochs 8]
-        [--scan] [--ready] [--device cuda] [--min-disc 36]
+        [--scan] [--ready] [--device cuda] [--min-disc 36] [--more <dir,...> --group 200]
+        [--best late] [--blind]
     python experiments/hand_model.py check --out <dir> --tag a [--tries 1]
     python experiments/hand_model.py sample --out <dir> --tag a --positions <file> --to <dir>
         [--layouts 256] [--ids 0:860] [--one-at-a-time] [--tries 1]
@@ -76,19 +82,37 @@ CLASSES = 4
 INPUTS = 4881
 #: Hands held out of a fit: seeds that are a multiple of this.
 HOLD = 20
+#: The inputs of the row that carry another seat's drawn-tile mark (whether a discard was the
+#: tile just drawn or came from the hand), which the owner ruled nobody can tell (2026-11-20):
+#: passed planes 0-8 and 10-12, passed scalars 3-11, history scalars (24r + k) * 2 for the other
+#: seats r = 1-3. Flipping only the other seats' marks on the 1,200 benchmark positions changes
+#: 382 inputs, all of these. A `blind` model reads none of them.
+MARK_INPUTS = sorted(
+    {933 + 34 * p + t for p in (*range(9), 10, 11, 12) for t in range(34)}
+    | {1409 + j for j in range(3, 12)}
+    | {4685 + 2 * (24 * r + k) for r in (1, 2, 3) for k in range(24)}
+)
 ROW_KEYS = ("hands", "unseen", "dealin", "pay", "disc", "meta")
 
 
 # ----- data ------------------------------------------------------------------------------
 
 
+def chunk_paths(folder: Path) -> list[Path]:
+    """The finished chunks of a data folder, in order (`chunk-*.tmp.npz` is being written)."""
+    return sorted(p for p in folder.glob("chunk-*.npz") if ".tmp" not in p.name)
+
+
 def load(out: Path, first: int = 0, last: int | None = None) -> dict[str, np.ndarray]:
     """Chunks `first` to `last` of `out/data`, one after the other."""
-    # A chunk being written is `chunk-*.tmp.npz`: left out.
-    names = (p for p in (out / "data").glob("chunk-*.npz") if ".tmp" not in p.name)
-    paths = sorted(names)[first:last]
+    paths = chunk_paths(out / "data")[first:last]
     if not paths:
         raise SystemExit(f"no chunks in {out / 'data'}")
+    return load_paths(paths)
+
+
+def load_paths(paths: list[Path]) -> dict[str, np.ndarray]:
+    """The rows of `paths`, one chunk after the other."""
     # Sizes first, then one chunk at a time into place: the peak stays near the data's size.
     ptrs = []
     for p in paths:
@@ -114,6 +138,18 @@ def load(out: Path, first: int = 0, last: int | None = None) -> dict[str, np.nda
         r += n
         z += m
     return data
+
+
+def take_rows(data: dict[str, np.ndarray], rows: np.ndarray) -> dict[str, np.ndarray]:
+    """A compact copy of `rows` of `data` (their input rows packed again)."""
+    starts, ends = data["x_ptr"][rows], data["x_ptr"][rows + 1]
+    lens = ends - starts
+    ptr = np.zeros(len(rows) + 1, dtype=np.int64)
+    np.cumsum(lens, out=ptr[1:])
+    take = np.repeat(starts - ptr[:-1], lens) + np.arange(int(ptr[-1]))
+    out = {k: data[k][rows] for k in ROW_KEYS}
+    out.update(x_ptr=ptr, x_idx=data["x_idx"][take], x_val=data["x_val"][take])
+    return out
 
 
 def split(meta: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -280,11 +316,18 @@ class HandNet(nn.Module):
         dec: int = 256,
         scan: bool = False,
         ready: bool = False,
+        blind: bool = False,
     ) -> None:
         super().__init__()
         self.config = {"inputs": inputs, "width": width, "ctx": ctx, "glob": glob, "dec": dec}
         self.config["scan"] = scan
         self.config["ready"] = ready
+        self.config["blind"] = blind
+        self.blind = blind
+        if blind:
+            keep = torch.ones(inputs)
+            keep[MARK_INPUTS] = 0.0
+            self.register_buffer("keep", keep)
         self.ctx = ctx
         self.scan = scan
         self.ready = ready
@@ -311,6 +354,8 @@ class HandNet(nn.Module):
     def encode(
         self, idx: torch.Tensor, offsets: torch.Tensor, values: torch.Tensor
     ) -> torch.Tensor:
+        if self.blind:
+            values = values * self.keep[idx]
         h = torch.relu(self.bag(idx, offsets, per_sample_weights=values) + self.bias)
         return torch.relu(self.mid(h))
 
@@ -595,6 +640,15 @@ def show(table: dict) -> str:
     return "\n".join(lines)
 
 
+def watch_figure(table: dict, best: str) -> float:
+    """The held-out figure that picks the checkpoint kept: the joint over all rows (`all`), or
+    over the late rows (`late`: from the 48th discard on, the stages the late review reads)."""
+    if best == "all":
+        return float(table["all"]["joint"])
+    late = [table[f"{lo}-{hi - 1}" if hi < 999 else f"{lo}+"] for lo, hi in STAGES if lo >= 48]
+    return sum(t["joint"] * t["rows"] for t in late) / sum(t["rows"] for t in late)
+
+
 def save(model: HandNet, path: Path) -> None:
     tmp = path.with_suffix(".tmp")
     torch.save({"config": model.config, "state": model.state_dict()}, tmp)
@@ -625,6 +679,8 @@ def train(
     ready: bool = False,
     device: str = "cpu",
     min_disc: int = 0,
+    best_by: str = "all",
+    blind: bool = False,
 ) -> None:
     torch.set_num_threads(threads)
     torch.manual_seed(seed)
@@ -635,7 +691,7 @@ def train(
     if min_disc > 0:
         fit = fit[data["disc"][fit] >= min_disc]
     held = held[:watch]
-    model = HandNet(INPUTS, width=width, dec=dec, scan=scan, ready=ready).to(dev)
+    model = HandNet(INPUTS, width=width, dec=dec, scan=scan, ready=ready, blind=blind).to(dev)
     opt = torch.optim.Adam(model.parameters(), lr=rate)
     total = epochs * math.ceil(len(fit) / batch)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=rate, total_steps=total, pct_start=0.05)
@@ -686,10 +742,150 @@ def train(
         print(f"epoch {epoch + 1}, held out:\n{show(table)}", flush=True)
         log.append({"epoch": epoch + 1, "seconds": time.perf_counter() - t0, "held": table})
         save(model, out / f"hand-{tag}-last.pt")
-        if table["all"]["joint"] < best:
-            best = table["all"]["joint"]
+        if watch_figure(table, best_by) < best:
+            best = watch_figure(table, best_by)
             save(model, out / f"hand-{tag}.pt")
         (out / f"train-{tag}.json").write_text(json.dumps(log, indent=1), encoding="utf-8")
+
+
+def watch_rows(paths: list[Path], group: int, watch: int) -> dict[str, np.ndarray]:
+    """The first `watch` held-out rows of `paths` (whole hands, the rows `train` watches),
+    loading `group` chunks at a time."""
+    parts: list[dict[str, np.ndarray]] = []
+    for k in range(0, len(paths), group):
+        part = load_paths(paths[k : k + group])
+        parts.append(take_rows(part, split(part["meta"])[1]))
+        del part
+        if sum(len(x["meta"]) for x in parts) >= watch:
+            break
+    keys = (*ROW_KEYS, "x_idx", "x_val")
+    out = {key: np.concatenate([x[key] for x in parts]) for key in keys}
+    lens = np.concatenate([np.diff(x["x_ptr"]) for x in parts])
+    out["x_ptr"] = np.concatenate([[0], np.cumsum(lens)]).astype(np.int64)
+    return take_rows(out, np.arange(min(watch, len(out["meta"]))))
+
+
+def train_stream(
+    out: Path,
+    tag: str,
+    more: list[Path],
+    group: int,
+    epochs: int,
+    batch: int,
+    picks: int,
+    rate: float,
+    threads: int,
+    width: int,
+    dec: int,
+    watch: int,
+    seed: int,
+    scan: bool = False,
+    ready: bool = False,
+    device: str = "cpu",
+    min_disc: int = 0,
+    best_by: str = "all",
+    blind: bool = False,
+) -> None:
+    """`train` on more hands than fit in memory: the chunks of `out/data` and of each chunk
+    folder in `more`, `group` chunks at a time in a new order each epoch, rows shuffled within
+    a group (the next group loads while one trains). It watches the rows `train` watches (the
+    first `watch` held-out rows of `out/data`), so the figures compare."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    torch.set_num_threads(threads)
+    torch.manual_seed(seed)
+    dev = torch.device(device)
+    paths = chunk_paths(out / "data") + [p for m in more for p in chunk_paths(m)]
+    if not paths:
+        raise SystemExit("no chunks")
+    seen_data = watch_rows(paths, group, watch)
+    held = np.arange(len(seen_data["meta"]))
+    # Rows to fit in each chunk (the small arrays only), then the exact number of steps.
+    counts = []
+    for p in paths:
+        with np.load(p) as f:
+            keep = f["meta"][:, 0] % HOLD != 0
+            if min_disc > 0:
+                keep &= f["disc"] >= min_disc
+            counts.append(int(keep.sum()))
+    order_rng = np.random.default_rng(seed + 1)
+    orders = [order_rng.permutation(len(paths)) for _ in range(epochs)]
+    groups = [[o[k : k + group] for k in range(0, len(o), group)] for o in orders]
+    total = sum(math.ceil(sum(counts[i] for i in g) / batch) for e in groups for g in e)
+    model = HandNet(INPUTS, width=width, dec=dec, scan=scan, ready=ready, blind=blind).to(dev)
+    opt = torch.optim.Adam(model.parameters(), lr=rate)
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=rate, total_steps=total, pct_start=0.05)
+    print(
+        f"{len(paths)} chunks, {sum(counts)} rows to fit, {len(held)} held out to watch, "
+        f"groups of {group} chunks, {total} steps, "
+        f"{sum(p.numel() for p in model.parameters())} weights, {threads} threads, on {dev}",
+        flush=True,
+    )
+    rng = np.random.default_rng(seed)
+    log: list[dict] = []
+    t0 = time.perf_counter()
+    step = 0
+    best = math.inf
+    pool = ThreadPoolExecutor(1)
+
+    def get(ids: np.ndarray) -> dict[str, np.ndarray]:
+        return load_paths([paths[i] for i in sorted(ids)])
+
+    for epoch in range(epochs):
+        run = np.zeros(4)
+        seen = 0
+        nxt = pool.submit(get, groups[epoch][0])
+        for g in range(len(groups[epoch])):
+            data = nxt.result()
+            if g + 1 < len(groups[epoch]):
+                nxt = pool.submit(get, groups[epoch][g + 1])
+            fit = split(data["meta"])[0]
+            if min_disc > 0:
+                fit = fit[data["disc"][fit] >= min_disc]
+            rows = rng.permutation(fit)
+            for lo in range(0, len(rows), batch):
+                t = {
+                    k: v.to(dev, non_blocking=True)
+                    for k, v in tensors(data, np.sort(rows[lo : lo + batch])).items()
+                }
+                h = model.encode(t["idx"], t["offsets"], t["values"])
+                joint, marg, danger, cls = losses(
+                    model, h, t["hands"], t["unseen"], picks, t["ready"]
+                )
+                joint = joint + cls
+                bce, cost = danger_loss(danger, t["dealin"], t["pay"])
+                n = len(joint)
+                loss = joint.mean() + marg.mean() + (5.0 * bce + cost) / n
+                opt.zero_grad(set_to_none=True)
+                loss.backward()
+                nn.utils.clip_grad_norm_(model.parameters(), 5.0)
+                opt.step()
+                sched.step()
+                step += 1
+                run += np.array([joint.sum().item(), marg.sum().item(), bce.item(), cost.item()])
+                seen += n
+                if step % 200 == 0:
+                    a = run / seen
+                    print(
+                        f"{time.strftime('%H:%M:%S')} epoch {epoch + 1} step {step}/{total}: "
+                        f"joint {a[0]:.2f} (estimate), one at a time {a[1]:.2f}, "
+                        f"danger {a[2]:.4f}, {time.perf_counter() - t0:.0f} s",
+                        flush=True,
+                    )
+                    run[:] = 0
+                    seen = 0
+            del data
+        table = summary(seen_data, held, score(model, seen_data, held))
+        print(f"epoch {epoch + 1}, held out:\n{show(table)}", flush=True)
+        log.append(
+            {"epoch": epoch + 1, "steps": step, "seconds": time.perf_counter() - t0, "held": table}
+        )
+        save(model, out / f"hand-{tag}-last.pt")
+        if watch_figure(table, best_by) < best:
+            best = watch_figure(table, best_by)
+            save(model, out / f"hand-{tag}.pt")
+        (out / f"train-{tag}.json").write_text(json.dumps(log, indent=1), encoding="utf-8")
+    pool.shutdown()
 
 
 def hand_distance(layout: np.ndarray, real: np.ndarray) -> np.ndarray:
@@ -922,6 +1118,14 @@ def main() -> None:
             p.add_argument("--watch", type=int, default=20000)
             p.add_argument("--device", default="cpu")
             p.add_argument("--min-disc", type=int, default=0)
+            p.add_argument("--more", default="", help="more chunk folders, comma-separated")
+            p.add_argument("--group", type=int, default=0, help="stream this many chunks at a time")
+            p.add_argument(
+                "--best", choices=("all", "late"), default="all", help="keep the best on"
+            )
+            p.add_argument(
+                "--blind", action="store_true", help="read no other seat's drawn-tile mark"
+            )
         if name not in ("train", "tables"):
             p.add_argument("--tries", type=int, default=1)
         if name == "check":
@@ -938,7 +1142,29 @@ def main() -> None:
             p.add_argument("--to", type=Path, required=True)
             p.add_argument("--ids", type=chunk_range, default=(0, None))
     args = parser.parse_args()
-    if args.stage == "train":
+    if args.stage == "train" and (args.group > 0 or args.more):
+        train_stream(
+            args.out,
+            args.tag,
+            [Path(m) for m in args.more.split(",") if m],
+            args.group if args.group > 0 else 200,
+            args.epochs,
+            args.batch,
+            args.picks,
+            args.rate,
+            args.threads,
+            args.width,
+            args.dec,
+            args.watch,
+            args.seed,
+            args.scan,
+            args.ready,
+            args.device,
+            args.min_disc,
+            args.best,
+            args.blind,
+        )
+    elif args.stage == "train":
         train(
             args.out,
             args.tag,
@@ -956,6 +1182,8 @@ def main() -> None:
             args.ready,
             args.device,
             args.min_disc,
+            args.best,
+            args.blind,
         )
     elif args.stage == "check":
         check(
