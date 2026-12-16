@@ -35,8 +35,9 @@ already previously told you".
 - **Within the phone's time the best is far lower** (section 6). The samplers average 0.63 to
   0.65 over 11 runs. A network that draws the other hands without the drawn-tile mark scores
   0.71, +0.10 [+0.01, +0.20] over today's review, at about 30 phone thread-seconds a decision.
-  Task 59 builds it. Four times the hands (model h) reads no better: 0.703. Most of what is
-  left sits in two positions, where one seat's exact wait decides the move (section 6).
+  Task 59 builds it. Four times the hands (model h) reads no better: 0.703. The same design at
+  half the size (model i) reads as well, 0.703, so Task 59 uses it. Most of what is left sits
+  in two positions, where one seat's exact wait decides the move (section 6).
 - **The other games** (section 7). Dou Dizhu and Big 2 still start their walks at the real deal
   in their largest classes; one test each found no lean there. Only Dou Dizhu's last version and
   parts of 13 cards were paired against the previous best.
@@ -515,8 +516,9 @@ step that Task 59 builds (section 9).
 (400,000: the first 100,000 and 300,000 more played on the graphics card). It fits the real
 hands 1.6 nats better late (27.22 against 28.83, held out), yet reads 0.703 with 2x64 layouts
 (+0.091 [-0.018, +0.197] over today's review) and 0.666 with 2x128. At 2x64 models d, e, eb, g
-and h read 0.67 to 0.71, whatever their fit. Model i (model h at half the width) is being
-scored.
+and h read 0.67 to 0.71, whatever their fit. Model i is model h at half the width, so half the
+file (15 MB against 31). It fits as well (27.00 nats late) and reads as well: 0.703 with 2x64
+(+0.091 [-0.040, +0.219]) and 0.709 with 2x128. Task 59 uses it.
 
 **Two positions hold most of the gap.** Model eb's late reading misses 0.293 of the key's own
 spread (it keeps 0.707). Position 53 alone accounts for 0.141 of that, and 545 for 0.036; the
@@ -752,8 +754,9 @@ found) and `reweigh` (the mark-free step: proposals, effective number, spread).
 
 Task 59 in `docs/plans/2026-11-16-self-play-network.md` builds the late reading of section 6.
 From the 48th discard the review reads every legal move with the network's 4-discard round, on
-2x64 layouts drawn by the blind hand-drawing network (model eb) with the missed-win filter. It
-must keep a late share of at least 0.687 on the new key and fit the phone's time for one hand.
+2x64 layouts drawn by the blind hand-drawing network (model i; model eb, twice the size, reads
+the same) with the missed-win filter. It must keep a late share of at least 0.687 on the new
+key and fit the phone's time for one hand.
 Before the 48th discard nothing changes. Task 58's second pass stays off: it adds nothing late
 (section 5).
 
