@@ -18,6 +18,11 @@ already previously told you".
 
 ## The answer in short
 
+- **17 December: the key graded a move by the network's next discard too; the plan key puts
+  that right** (section 13). In Puzzle 1 of the puzzle page (position 502) the key put 四筒 18
+  points under 二筒. With the seat's next discard put right, the gap is 4.3 points (standard
+  error 4.0). The plan key is being made for all 204 positions; until it is whole, every score
+  below is on the key of 16 December.
 - **The new key reads no hidden tile.** For each decision it draws whole layouts in proportion
   to how likely they make the other seats' play (section 2). Where a seat's possible hands are
   few it lists them all; it samples only past 1,000,000 (3 of 85 late positions). A walk
@@ -796,6 +801,9 @@ Task 60 starts the same reading at the 24th discard, on 64 layouts in both stage
 cut before the 48th (section 12). It must lift the middle at least 0.03 over the head (mean of
 three runs), score at least Task 59's every move on the same seeds, and fit the phone's time.
 
+Section 13 changes the key's method (17 December). Until the plan key is whole, the gates above
+stay on the key of 16 December; they will be stated again on the plan key.
+
 ## 10. Limits
 
 - **The playing network reads the drawn-tile mark.** The owner ruled on 2026-11-20 that no bot
@@ -809,6 +817,8 @@ three runs), score at least Task 59's every move on the same seeds, and fit the 
 - **The key is the network's own play.** A layout's weight is the chance that the network, at
   temperature 1, plays as the seats were seen to play, and the play-outs are that network's.
   So the key is the fair EV for a table of such players, as the old key was meant to be.
+  The seat's own later moves were the network's as well, so a move also paid for the network's
+  next discard; section 13 puts that discard right.
 - **A few positions carry the sums.** On the old key the ten heaviest late positions held 78 %
   of the stage's second moment. Ranges are therefore wide, and a version's late share can hang
   on two or three decisions (section 5 names them).
@@ -969,3 +979,114 @@ So 0.90 on every move needs layouts as good as the key's, above all late. The ke
 to 6,800 PC seconds drawing them for one late position (section 8), 40 to 250 times what a phone
 can spend on a decision. Within the phone's time the best seen is about 0.82 every move (Task
 60), and 0.90 is out of reach of this kind of reading.
+
+## 13. Carry-forward: a move was graded by the network's next discard (17 December)
+
+The owner looked at Puzzle 1 of the puzzle page (benchmark position 502) on 17 December, where
+the key put 四筒 18 points under 二筒:
+
+> "Realistically the player should hit 2t at some point, before reaching the point of waiting to
+> win"
+
+and, told that the play-out player's later moves count in the grade of the move being judged:
+
+> "This seems unacceptable to me so far as the benchmark is intuitively already mal-performing"
+
+**He is right, and the fault is in the key's method.** The key plays a move and then lets the
+network play every seat to the end (section 2), the deciding seat too. So a move's value also
+holds whatever the network does at that seat's later turns. In position 502 the seat holds a pair
+of 二筒 beside a sou hand. After 四筒 the network's own next discard scores 34.2 points; 二筒 as the
+next discard scores 48.1 on the same layouts. The key charged that difference to 四筒.
+
+**The plan key.** `evkey cmd=plan` plays every legal move again on the key's own layouts: once
+as the key does, and once for every tile kind X the seat holds as "this move, then X at the
+seat's next discard, then the network in every seat". A move takes the value of its best plan.
+
+- The plan used on half a's layouts is chosen on half b's, and the other way round. The luck
+  that picks a plan never counts in its value.
+- A plan is chosen only when it beats the network's own next discard by half a standard error
+  of the paired difference on the choosing half. With none, the move keeps the key's value.
+- While a planned tile waits, the seat passes a pung or a kong on that tile: a seat that means
+  to throw 二筒 does not pung 二筒.
+- A win is still declared whenever it is legal, as in the key.
+- A plan is one tile for every layout, so it reads nothing hidden, and a player at the table
+  could follow it. The layouts are the key's, drawn from the public facts (section 2).
+
+`experiments/evkey_plan_key.py` turns the runs into key files that `evkey_score.py` reads:
+`<out>/plan` is the plan key and `<out>/plain` the old player on the same walls.
+
+**Puzzle 1 (position 502, after 8 discards, 512 layouts).** The seat holds 七萬, 二筒 二筒, 四筒,
+一索, 二索 二索 二索, 八索, 九索 九索 and a pung of 五索. Expected points of the hand after each move:
+
+| move | key of 16 December | plan key | next discard by plan (half a / half b) |
+|---|---:|---:|---|
+| 七萬 | 31.4 | 52.8 | 二筒 / 二筒 |
+| 二筒 | 52.5 | 52.4 | 二筒 / 七萬 |
+| 四筒 | 34.2 | 48.1 | 二筒 / 二筒 |
+| 八索 | 14.9 | 24.0 | 二筒 / 二筒 |
+| 一索 | 9.9 | 17.9 | 二筒 / 二筒 |
+| 二索 | 3.6 | 14.0 | 二筒 / 二筒 |
+| 九索 | 13.6 | 13.6 | none |
+
+二筒 less 四筒 was +18.3 (standard error 4.7) and is +4.3 (4.0). 二筒 less 七萬 was +21.2 (4.8) and
+is -0.4 (3.9). The three moves that keep the sou hand now score alike, as the owner said: whichever
+goes first, 二筒 goes next.
+
+**Puzzle 3 (position 859, after 32 discards, 512 layouts).** The seat holds 四萬 四萬 四萬, 五萬,
+六萬 六萬, 九萬 九萬, 七索, 南, 白 白 and a pung of 一萬:
+
+| move | key of 16 December | plan key | next discard by plan (half a / half b) |
+|---|---:|---:|---|
+| 南 | 39.0 | 76.2 | 白 / 白 |
+| 白 | 72.1 | 75.3 | 白 / 南 |
+| 七索 | 38.7 | 68.3 | 白 / 白 |
+| 五萬 | 44.8 | 44.5 | 五萬 / none |
+| 四萬 | 20.9 | 36.0 | 白 / 白 |
+| 九萬 | 25.3 | 25.6 | 七索 / none |
+| 六萬 | 24.4 | 21.7 | 白 / 六萬 |
+
+The key put 白 33.0 points (4.9) over 南. Those points belong to breaking the pair of 白, which
+the network does not do a turn later. With the next discard put right, 白 less 南 is -0.9 (5.1).
+
+**The cut list.** Every plan on every layout costs one play-out more per tile kind held: about
+eight times the key's own play-outs in these two positions. So for the other positions the plans
+are cut to the four best discards by the key of 16 December (`evkey_plan_key.py sets=`, read by
+`evkey cmd=plan plans_file=`): a tile that is a poor discard now is a poor one a turn later. A
+claim, or a position with four legal discards or fewer, keeps every tile kind held. In the two
+positions above, 23 of the 24 chosen plans lie inside the cut list. The one outside was picked by
+noise: without it that move scores 2.2 points more, and no other value moves. The 30 other
+positions run with every plan will check the cut again.
+
+**What the plan key does not do.** It puts one later discard right. After it the network plays
+the seat again, so a habit two turns later still counts. How much is left is measured by making
+the chosen plans one step longer (`evkey cmd=plan chain_file=`, read back by
+`evkey_plan_key.py chain=`): each chosen plan is played as it is and with every tile kind as a
+second step, and the second step is chosen the same way. The other seats play as the network
+does, as before: the key is still the EV at a table of such players. A plan is also one tile
+whatever the seat draws, where a player would look at the draw first. So the plan key gives a
+move no more than that player would get from the same discard.
+
+**How to run it.**
+
+```
+evkey cmd=plan net=<playing network> positions=<positions.jsonl> key=<key dir>;<key dir> \
+    out=<plan dir> ids=502,859 [plans_file=<cut list.json>] [chain_file=<plans.json>] [seed=1]
+python experiments/evkey_plan_key.py sets=<cut list.json> key=<key dir>,<key dir> top=4
+python experiments/evkey_plan_key.py plan=<plan dir>[,<plan dir>] key=<key dir>,<key dir> \
+    out=<out> parts=experiments/evkey_parts_bench.json show=502,859
+python experiments/evkey_score.py key=<out>/plan,<key dir>,<key dir> parts=... rows=...
+```
+
+A run goes on where it stopped (finished positions and parts are skipped), and a part made with
+other plans stops the run instead of being read back. A second seed goes into another folder;
+the converter adds its rows to the first folder's.
+
+**Still running (17 December).** The plan key is made on the job queue in this order: the four
+positions where a kept pair made the gap (502, 859, 851, 142), the six other positions of the
+puzzle page, 22 more where the key preferred a move its own player would not choose, then the
+other 172 with the cut list, heaviest in the score first. The 32 run first hold 13 % of the
+key's weighted sum of gaps. The other 172 cost about 74 thread-hours by the key's own time per
+play-out; on a busy PC a play-out took 1.4 to 1.6 times as long. When they are done this section
+will give: how much of the key's gaps was carry-forward over all 204 positions, what the second
+step still moves, and the scores of today's review and Task 59 on the plan key.
+

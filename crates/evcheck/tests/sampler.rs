@@ -565,3 +565,140 @@ fn positions_round_trip_and_follow_their_rule() {
     // The same seed gives the same position.
     assert_eq!(draw_position(&m, 16, 3, 30), draw_position(&m, 16, 3, 30));
 }
+
+#[test]
+fn the_look_ahead_player_is_the_model_until_it_looks() {
+    use mahjong_evcheck::playout::{play_move_ahead, Ahead};
+    let m = model(10, 1.5);
+    let p = positions(&m, 17, 1, 0).remove(0);
+    let rec = record(&p);
+    let none = Ahead {
+        samples: 2,
+        depth: None,
+        looks: 0,
+    };
+    let two = Ahead {
+        samples: 2,
+        depth: None,
+        looks: 2,
+    };
+    let mut looked = 0;
+    for &mv in rec.legal.iter().take(3) {
+        for k in 0..4 {
+            // Without a look the play-out is the old one, point for point.
+            let plain = play_move(&rec.state, rec.observer, mv, &m, k).unwrap();
+            let run = play_move_ahead(&rec.state, rec.observer, mv, &m, k, &none).unwrap();
+            assert_eq!((run.points, run.looks, run.changed), (plain, 0, 0));
+            // With looks it is repeatable and ends in a real result.
+            let a = play_move_ahead(&rec.state, rec.observer, mv, &m, k, &two).unwrap();
+            let b = play_move_ahead(&rec.state, rec.observer, mv, &m, k, &two).unwrap();
+            assert_eq!(a, b);
+            assert!(a.looks <= 2 && a.changed <= a.looks);
+            assert!(a.points.abs() <= 768);
+            looked += a.looks;
+        }
+    }
+    assert!(looked > 0, "the observer chose again in some play-out");
+    // An illegal first move is refused.
+    assert!(play_move_ahead(&rec.state, rec.observer, Action::Win, &m, 0, &two).is_none());
+}
+
+#[test]
+fn a_plan_fixes_one_later_move_and_nothing_else() {
+    use mahjong_evcheck::playout::play_move_then;
+    let m = model(10, 1.5);
+    let p = positions(&m, 17, 1, 0).remove(0);
+    let rec = record(&p);
+    let obs = rec.observer;
+    let mut played = 0;
+    for &mv in rec.legal.iter().take(3) {
+        for k in 0..6 {
+            // Without a plan the play-out is the old one, point for point.
+            let plain = play_move(&rec.state, obs, mv, &m, k).unwrap();
+            assert_eq!(
+                play_move_then(&rec.state, obs, mv, None, &m, k),
+                Some((plain, false))
+            );
+            // With a plan it is repeatable and ends in a real result.
+            let discards = rec.legal.iter().filter(|a| matches!(a, Action::Discard(_)));
+            for &then in discards.take(4) {
+                let a = play_move_then(&rec.state, obs, mv, Some(then), &m, k).unwrap();
+                let b = play_move_then(&rec.state, obs, mv, Some(then), &m, k).unwrap();
+                assert_eq!(a, b);
+                assert!(a.0.abs() <= 768);
+                played += usize::from(a.1);
+            }
+        }
+    }
+    assert!(played > 0, "some plan's second move was played");
+    // An illegal first move is refused.
+    assert!(play_move_then(&rec.state, obs, Action::Win, None, &m, 0).is_none());
+}
+
+/// A plan of several steps: the steps the model is left to choose change
+/// nothing, and the named tiles leave the hand in the plan's order.
+#[test]
+fn a_longer_plan_takes_its_steps_in_order() {
+    use mahjong_evcheck::playout::{plan_discards, play_move_plan, play_move_then};
+    let m = model(10, 1.5);
+    let p = positions(&m, 17, 1, 0).remove(0);
+    let rec = record(&p);
+    let obs = rec.observer;
+    let discards: Vec<Action> = rec
+        .legal
+        .iter()
+        .copied()
+        .filter(|a| matches!(a, Action::Discard(_)))
+        .collect();
+    assert!(discards.len() >= 3, "a hand with three kinds to throw");
+    let (mv, x, y) = (discards[0], discards[1], discards[2]);
+    let (Action::Discard(tx), Action::Discard(ty)) = (x, y) else {
+        unreachable!()
+    };
+    let (mut both, mut left, mut waited) = (0, 0, 0);
+    for k in 0..24 {
+        let plain = play_move(&rec.state, obs, mv, &m, k).unwrap();
+        // No step, or steps left to the model: the old play-out, point for point.
+        assert_eq!(
+            play_move_plan(&rec.state, obs, mv, &[], &m, k).unwrap().0,
+            plain
+        );
+        let free = play_move_plan(&rec.state, obs, mv, &[None, None], &m, k).unwrap();
+        assert_eq!(free.0, plain);
+        left += free.1;
+        // One named step is the two-move plan; a free step after it changes nothing.
+        let one = play_move_then(&rec.state, obs, mv, Some(x), &m, k).unwrap();
+        let same = play_move_plan(&rec.state, obs, mv, &[Some(x)], &m, k).unwrap();
+        assert_eq!((same.0, same.1 == 1), one);
+        let then_free = play_move_plan(&rec.state, obs, mv, &[Some(x), None], &m, k).unwrap();
+        assert_eq!(then_free.0, one.0);
+        // Two named steps: x leaves the hand before y, right after the first move.
+        let plan = [Some(x), Some(y)];
+        let (points, done) = play_move_plan(&rec.state, obs, mv, &plan, &m, k).unwrap();
+        assert_eq!(
+            play_move_plan(&rec.state, obs, mv, &plan, &m, k),
+            Some((points, done))
+        );
+        let thrown = plan_discards(&rec.state, obs, mv, &plan, &m, k).unwrap();
+        if done == 2 {
+            both += 1;
+            assert_eq!(thrown[1], tx, "the first step is the seat's next discard");
+            let at = thrown.iter().skip(2).position(|&t| t == ty);
+            assert!(at.is_some(), "the second step is thrown after the first");
+        }
+        // A free step first: the named tile waits for the discard after the model's own.
+        let late = [None, Some(y)];
+        let (_, done) = play_move_plan(&rec.state, obs, mv, &late, &m, k).unwrap();
+        let thrown = plan_discards(&rec.state, obs, mv, &late, &m, k).unwrap();
+        if done == 2 && thrown[1] != ty {
+            waited += 1;
+            assert_eq!(
+                thrown[2], ty,
+                "the named tile is the discard after the free one"
+            );
+        }
+    }
+    assert!(both > 0, "some plan took both its steps");
+    assert!(left > 0, "some free steps were counted");
+    assert!(waited > 0, "some named tile waited for the free step");
+}
