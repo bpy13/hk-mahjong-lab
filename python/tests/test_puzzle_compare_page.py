@@ -1,7 +1,8 @@
-"""`experiments/puzzle_compare_page.py`: tile names, the app's grades, tie-breaks, verdicts and
-what another seat shows."""
+"""`experiments/puzzle_compare_page.py`: tile names, the app's grades, tie-breaks, verdicts, what
+another seat shows and the JSON export."""
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -96,3 +97,49 @@ def test_another_seat_shows_no_hidden_tiles() -> None:
     assert mine.index('title="一萬"') < mine.index('title="六萬"') < mine.index('title="白"')
     assert 'title="白 (claimed)"' in mine
     assert 'title="梅"' in mine
+
+
+def test_puzzle_data_is_plain_json_from_the_players_view() -> None:
+    pz = {
+        "id": 7,
+        "seat": 0,
+        "discards": 30,
+        "legal": [0, 9, 31],
+        "values": {"key": np.array([10.0, 0.0, -20.0]), "today": np.array([-5.0, 0.0, -0.4])},
+        "best": {"key": 0, "today": 1},
+        "halves": (np.array([12.0, 0.0, -18.0]), np.array([8.0, 0.0, -22.0])),
+        "key_seconds": 968.0,
+        "key_layouts": 512,
+        "view": {
+            "hand": [31, 0, 9],
+            "last_drawn": 9,
+            "melds": [[], [{"kind": "kong", "tiles": [27] * 4, "concealed": True}], [], []],
+            "bonus": [[34], [], [], []],
+            "concealed_counts": [3, 9, 13, 13],
+            "river": [[1, 5, 0], [0, 31, 1]],
+            "wall_remaining": 40,
+            "river_from_hand": [True, False],
+        },
+    }
+    d = pcp.puzzle_data(2, pz, LINES, "blunder", pcp.tile_name)
+    assert json.loads(json.dumps(d)) == d
+    key, today = d["methods"]
+    assert (key["key"], key["kind"], today["key"], today["kind"]) == (
+        "key",
+        "expensive",
+        "today",
+        "quick",
+    )
+    assert key["best"] == 0 and key["loss"] == [0.0, 10.0, 30.0]
+    assert key["grade"] == ["best", "blunder", "blunder"]
+    assert today["best"] == 1 and today["grade"] == ["inaccuracy", "best", "great"]
+    assert d["moves"][2] == {"code": 31, "name": "白"}
+    assert (d["n"], d["stage"], d["key_time"]) == (2, "middle", "16 minutes")
+    view = d["view"]
+    # Only the deciding seat's own view: no drawn-or-from-hand marks, another seat's concealed
+    # set face down; the player's own drawn tile is kept.
+    assert "river_from_hand" not in view
+    assert view["melds"][1][0]["tiles"] == [None] * 4
+    assert view["last_drawn"] == 9
+    assert view["river"] == [[1, 5, False], [0, 31, True]]
+    assert d["verdict"].startswith("The answer key picks 一萬. Today's review picks 一筒:")

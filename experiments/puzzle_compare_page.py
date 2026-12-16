@@ -9,11 +9,12 @@ melds, flowers and discards, and the tiles left in the wall. The answer key and 
 its layouts draw the hidden tiles from those public facts (study note
 `docs/study-results/2026-12-15-answer-key.md`).
 
-usage: python experiments/puzzle_compare_page.py out=<page.html> [lab=<folder holding runs/>]
-       [ids=502,562,...] [key=<dir>,<dir>] [grids=<dir>,<dir>] [today=<rows>] [t59=<rows>]
-       [positions=<positions.jsonl>]
-Paths are relative to lab= (default: this repository). The first key or grid folder holding a
-position wins.
+usage: python experiments/puzzle_compare_page.py out=<page.html> [data=<puzzles.json>]
+       [lab=<folder holding runs/>] [ids=502,562,...] [key=<dir>,<dir>] [grids=<dir>,<dir>]
+       [today=<rows>] [t59=<rows>] [positions=<positions.jsonl>]
+Give out=, data= or both. data= writes the same puzzles as plain JSON (`puzzle_data`) for a page
+that draws its own table. Paths are relative to lab= (default: this repository). The first key or
+grid folder holding a position wins.
 """
 
 from __future__ import annotations
@@ -407,6 +408,64 @@ def page_html(
     )
 
 
+def puzzle_data(
+    n: int,
+    pz: dict[str, Any],
+    lines: Sequence[tuple[str, float]],
+    worst: str,
+    move_name: Callable[[int], str],
+) -> dict[str, Any]:
+    """Puzzle `n` as plain JSON for a page that draws its own table: the deciding seat's view and,
+    per method, each move's value, its loss against that method's best and the app's grade.
+    Another seat's concealed set goes out face down (tiles `None`), as `seat_html` shows it."""
+    view, me, legal = pz["view"], pz["seat"], pz["legal"]
+    methods = []
+    for m, heading, kind in METHODS:
+        if m not in pz["values"]:
+            continue
+        v, b = pz["values"][m], pz["best"][m]
+        loss = [float(v[b] - x) for x in v]
+        methods.append(
+            {
+                "key": m,
+                "name": heading,
+                "kind": kind,
+                "best": b,
+                "value": [round(float(x), 2) for x in v],
+                "loss": [round(x, 2) for x in loss],
+                "grade": [grade(i == b, x, lines, worst) for i, x in enumerate(loss)],
+            }
+        )
+
+    def meld(seat: int, x: dict[str, Any]) -> dict[str, Any]:
+        hidden = bool(x.get("concealed")) and seat != me
+        tiles = [None if hidden else int(t) for t in x["tiles"]]
+        return {"kind": str(x["kind"]), "tiles": tiles, "concealed": bool(x.get("concealed"))}
+
+    drawn = view.get("last_drawn")
+    return {
+        "n": n,
+        "id": int(pz["id"]),
+        "seat": int(me),
+        "discards": int(pz["discards"]),
+        "stage": stage_of(pz["discards"]),
+        "key_time": pc_time(pz["key_seconds"]),
+        "key_layouts": int(pz["key_layouts"]),
+        "moves": [{"code": int(m), "name": move_name(m)} for m in legal],
+        "methods": methods,
+        "verdict": verdict(legal, pz["values"], pz["best"], pz["halves"], move_name, lines, worst),
+        "view": {
+            "hand": [int(t) for t in view["hand"]],
+            "last_drawn": None if drawn is None else int(drawn),
+            "melds": [[meld(s, x) for x in ms] for s, ms in enumerate(view["melds"])],
+            "bonus": [[int(t) for t in b] for b in view["bonus"]],
+            "concealed_counts": [int(c) for c in view["concealed_counts"]],
+            "river": [[int(s), int(t), bool(c)] for s, t, c in view["river"]],
+            "wall_remaining": int(view["wall_remaining"]),
+        },
+    }
+
+
 # --- loading (needs the stored results and the compiled `mahjong._core`) ----------------------
 
 
@@ -460,9 +519,19 @@ def load_puzzle(
     if s.current_player() != p["seat"] or sorted(s.legal_actions()) != sorted(legal):
         raise SystemExit(f"position {pid}: the replay does not reach the key's decision")
     o = s.observation(p["seat"])
+    # The player's own drawn tile may show apart in the hand, as the app shows it. Whether another
+    # seat's discard was the tile it just drew (`river_from_hand`) is never read.
     view = {
         k2: o[k2]
-        for k2 in ("hand", "melds", "bonus", "concealed_counts", "river", "wall_remaining")
+        for k2 in (
+            "hand",
+            "last_drawn",
+            "melds",
+            "bonus",
+            "concealed_counts",
+            "river",
+            "wall_remaining",
+        )
     }
     best = {m: best_index(v, prior) for m, v in values.items()}
     return {
@@ -481,7 +550,7 @@ def load_puzzle(
 
 def main(argv: Sequence[str]) -> int:
     args = {**DEFAULTS, **dict(a.split("=", 1) for a in argv if "=" in a)}
-    if "out" not in args:
+    if "out" not in args and "data" not in args:
         print(__doc__)
         return 2
     lab = Path(args.get("lab", str(ROOT)))
@@ -506,14 +575,24 @@ def main(argv: Sequence[str]) -> int:
     def move_name(m: int) -> str:
         return tile_name(m) if m < 34 else str(core.action_text(m))
 
-    out = Path(args["out"])
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(page_html(puzzles, lines, worst, move_html, move_name), encoding="utf-8")
+    written = []
+    if "out" in args:
+        out = Path(args["out"])
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(page_html(puzzles, lines, worst, move_html, move_name), encoding="utf-8")
+        written.append(out)
+    if "data" in args:
+        data = [puzzle_data(n, pz, lines, worst, move_name) for n, pz in enumerate(puzzles, 1)]
+        out = Path(args["data"])
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        written.append(out)
     for pz in puzzles:
         # Move codes, not tile names: a Windows console may not print Chinese.
         picks = " ".join(f"{m}={pz['legal'][j]}" for m, j in pz["best"].items())
         print(f"position {pz['id']} ({stage_of(pz['discards'])}): {picks}")
-    print(f"wrote {out}")
+    for out in written:
+        print(f"wrote {out}")
     return 0
 
 
