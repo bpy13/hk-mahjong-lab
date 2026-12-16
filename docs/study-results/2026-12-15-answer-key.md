@@ -35,8 +35,8 @@ already previously told you".
 - **Within the phone's time the best is far lower** (section 6). The samplers average 0.63 to
   0.65 over 11 runs. A network that draws the other hands without the drawn-tile mark scores
   0.71, +0.10 [+0.01, +0.20] over today's review, at about 30 phone thread-seconds a decision.
-  Task 59 builds it. Model h (four times the hands) and model i (half the size) are being
-  scored.
+  Task 59 builds it. Four times the hands (model h) reads no better: 0.703. Most of what is
+  left sits in two positions, where one seat's exact wait decides the move (section 6).
 - **The other games** (section 7). Dou Dizhu and Big 2 still start their walks at the real deal
   in their largest classes; one test each found no lean there. Only Dou Dizhu's last version and
   parts of 13 cards were paired against the previous best.
@@ -510,7 +510,37 @@ So the review needs no drawn-tile mark to gain late. A sampler on the decisions 
 eb's own gaps are largest adds nothing: 0.68 to 0.72 on the top 10 to 40 % of decisions (11
 runs each of `liteb`, `n32b` and `sn32`), against 0.707 alone. Model eb's reading is the late
 step that Task 59 builds (section 9).
-Model h (blind, four times the hands) and model i (model h at half the width) are being scored.
+
+**More hands do not lift it either.** Model h is model eb's design on four times the hands
+(400,000: the first 100,000 and 300,000 more played on the graphics card). It fits the real
+hands 1.6 nats better late (27.22 against 28.83, held out), yet reads 0.703 with 2x64 layouts
+(+0.091 [-0.018, +0.197] over today's review) and 0.666 with 2x128. At 2x64 models d, e, eb, g
+and h read 0.67 to 0.71, whatever their fit. Model i (model h at half the width) is being
+scored.
+
+**Two positions hold most of the gap.** Model eb's late reading misses 0.293 of the key's own
+spread (it keeps 0.707). Position 53 alone accounts for 0.141 of that, and 545 for 0.036; the
+other 83 positions together add about 0.12. The reading on the key's own layouts (64 a half)
+misses 0.156: 0.056 at 53, under 0.005 at 545 and about 0.10 on the rest. So on all but these
+two positions the hand-drawing network already reads about as well as the key's own layouts.
+At 53 the network's first choice throws 7p, and the key ranks throwing G 94 points better: in
+the key one seat holds a flush in dots waiting on 7p or 8p (7p deals in 0.48 of the time), and
+another waits on G (0.65). Model eb puts 0.11 on 7p and 0.20 on G. At 545 one seat has a single
+tile left: the key says 7p (153 of 256 layouts), model eb says the white dragon (109).
+
+**Where the models fall short: who is ready.** Against the key, every model puts too little
+danger on the player's throws: model eb 0.029 a throw, where the key has 0.041 (the share of
+layouts in which some seat wins at once on the tile, over 532 throws at 72 late positions). And
+it misjudges which seat is ready. Its ready rate for a seat differs from the key's by 0.122 on
+average, twice the key's own noise (0.059 between its two halves of 128 layouts). At position
+600 the key holds two seats ready, at 0.89 and 0.91: one with pairs of the honours it never
+threw, one with a flush in bamboos. Model eb holds them ready at 0.36 and 0.16. The key's
+certainty comes from the whole run of a seat's choices, which no model reads as sharply. Three
+cheap repairs fail. Dropping the layouts the play rules out moves eb from 0.707 to 0.711.
+Weighing each layout by the network's chance of each seat's last discard (that turn rebuilt
+from the layout) barely moves readiness: 0.272 to 0.256 on the five worst positions. And
+tilting the layouts toward ready seats, until their danger matches the model's own danger
+output, puts the wrong seats in and scores 0.667.
 
 ## 7. The same question for the other games
 
