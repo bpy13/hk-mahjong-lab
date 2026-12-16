@@ -4,6 +4,10 @@ Limits and traps found so far, newest first within each section.
 
 ## Windows build and environment
 
+- **A one-item argument array built by an `if` reaches a native command as single characters.**
+  `$a = if ($x) { @("k=v") } else { @() }` unrolls to a string, and `& node script @a` then
+  passes `k`, `=`, `v` one by one (2026-12-16: timing job 2196 ran without `hand=`, so without
+  the late reading). Write `$a = @(if ($x) { "k=v" })`.
 - **`test_ppo_cnn.py::test_smoke_run_checkpoints_and_resume` can fail under load.** It trains
   for a fixed 0.67 minutes and needs two iterations; with several queue jobs running, one
   iteration took 0.69 minutes (`assert (1 >= 2)`, 2026-12-06, job 949). Rerun the one test
