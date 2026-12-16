@@ -20,7 +20,7 @@ already previously told you".
 
 - **The new key reads no hidden tile.** For each decision it draws whole layouts in proportion
   to how likely they make the other seats' play (section 2). Where a seat's possible hands are
-  few it lists them all; it samples only past 1,000,000 (4 of 85 late positions). A walk
+  few it lists them all; it samples only past 1,000,000 (3 of 85 late positions). A walk
   started without the real wall gives the same answer (section 4).
 - **It is a better truth than the old key** (section 4). The old key shared a quarter more with
   the real hands' result than a fair key can: the wrong part the owner named. Both its halves
@@ -244,8 +244,12 @@ and 434 are made with the seat sampled (`key/m0-cap`) and set against their exac
 version's late share moves by more than about 0.01, the figures for 103 and 330 are
 provisional. At 434 the exact list ended (25 hands for the seat; the sampled file reached the
 cap of 1,000,000 states first). With the sampled file in place of the exact one, every late
-share in sections 5 and 6 moves by 0.003 or less, and the paired gains by 0.001 or less. The
-exact lists of 45 and 545 are still running.
+share in sections 5 and 6 moves by 0.003 or less, and the paired gains by 0.001 or less. At 45
+the exact list ended too (16 December); with the sampled file in its place every late share on
+the whole key (section 12) moves by 0.004 or less, and every move by 0.001 or less. The exact
+list of 545 was lost: after 25 hours the queue ended its job during a game to free memory, and
+the restart found the sampled file in place. A second listing of 545, at other settings, still
+runs. So 103, 330 and 545 stay sampled past the cap, and this test marks no figure provisional.
 
 From four tiles on the hands cannot be listed. One seat has tens of thousands of possible
 hands, each with many orders of arrival, and the three seats multiply. They are not few after
@@ -868,7 +872,9 @@ By the evening the samples of the other positions were done. The key now covers 
 positions: before the 24th discard the heavy 30 and 23 of the other 324; from the 24th to the
 47th the heavy 30 and 18 of the other 302; from the 48th the heavy 40 and 45 of the other 130.
 Each sample is pooled by its true numbers, so every move now has a figure. The sums are 126,988
-before the 24th discard, 309,996 to the 47th, 174,984 from the 48th and 611,968 in all.
+before the 24th discard, 309,996 to the 47th, 174,984 from the 48th and 611,968 in all. Three
+late positions have a seat sampled past the listing cap: 103, 330 and 545 (45 and 434 are now
+listed in full, section 2).
 
 **The heavy lists were too kind.** In the middle the head scores 0.901 on the heavy 30 but 0.510
 on the sample of the other 302, which carry most of the stage's sum. So section 5's look at
