@@ -18,7 +18,28 @@ already previously told you".
 
 ## The answer in short
 
-TODO(results)
+- **The new key reads no hidden tile.** For each decision it draws whole layouts in proportion
+  to how likely they make the other seats' play (section 2). Where a seat's possible hands are
+  few it lists them all; it samples only past 1,000,000 (4 of 85 late positions). A walk
+  started without the real wall gives the same answer (section 4).
+- **It is a better truth than the old key** (section 4). The old key shared a quarter more with
+  the real hands' result than a fair key can: the wrong part the owner named. Both its halves
+  also started from the same real wall.
+- **The review versions from the 48th discard** (section 5): today's review 0.62, Task 57's
+  result head 0.57, Task 58's second pass 0.57. Neither later version beats today's review late,
+  so the second pass stays off. Every move waits for the early and middle parts of the key,
+  which are still running.
+- **0.90 can be reached; the layouts are what is missing** (section 6). The network's
+  four-discard look-ahead on the key's own layouts scores 0.85 to 0.87 late (0.87 to 0.92 mixed
+  with a fast play-out), and 0.93 to 0.94 on the middle's heavy positions.
+- **Within the phone's time the best is far lower** (section 6). The samplers average 0.63 to
+  0.65 over 11 runs. A network that draws the other hands without the drawn-tile mark scores
+  0.71, +0.10 [+0.01, +0.20] over today's review, at about 30 phone thread-seconds a decision.
+  Task 59 builds it. Model h (four times the hands) and model i (half the size) are being
+  scored.
+- **The other games** (section 7). Dou Dizhu and Big 2 still start their walks at the real deal
+  in their largest classes; one test each found no lean there. Only Dou Dizhu's last version and
+  parts of 13 cards were paired against the previous best.
 
 ## Words
 
@@ -215,8 +236,10 @@ against 5.6% expected with 16 runs; the worst is one hand drawn 1.4% of the time
 exact. Past the cap, 545, 45
 and 434 are made with the seat sampled (`key/m0-cap`) and set against their exact lists: if a
 version's late share moves by more than about 0.01, the figures for 103 and 330 are
-provisional.
-TODO(m0-cap against the exact lists)
+provisional. At 434 the exact list ended (25 hands for the seat; the sampled file reached the
+cap of 1,000,000 states first). With the sampled file in place of the exact one, every late
+share in sections 5 and 6 moves by 0.003 or less, and the paired gains by 0.001 or less. The
+exact lists of 45 and 545 are still running.
 
 From four tiles on the hands cannot be listed. One seat has tens of thousands of possible
 hands, each with many orders of arrival, and the three seats multiply. They are not few after
@@ -343,7 +366,22 @@ positions.
 
 ## 5. The review versions scored again
 
-TODO(results)
+On the new key, from the 48th discard: 85 positions, the 40 heavy and 45 of the other 130,
+pooled by their true numbers. Four of the 45 have one seat drawn past the listing cap (section
+2): 45, 103, 330 and 545.
+
+| late, new key | share | less today's review (Task 55) | less Task 57 |
+|---|---:|---:|---:|
+| today's review (Task 55) | 0.616 [0.362, 0.833] | | |
+| Task 57: the result head | 0.571 [0.294, 0.813] | -0.045 [-0.099, +0.012] | |
+| Task 58: the second pass | 0.565 [0.286, 0.800] | -0.051 [-0.108, +0.006] | -0.006 [-0.040, +0.026] |
+
+Neither later version helps late: both sit a little under today's review, inside their ranges.
+On the old key both were judged over every move, and their gains came before the 48th discard
+(Task 57: 0.78 to 0.91 before the 24th, 0.41 to 0.39 from the 48th). The result head learned
+from the results of self-play hands, not from any key, so nothing in it leans on the old key's
+error. Whether its early and middle gains hold on the new key waits for those parts of the key,
+which are still running. Task 58's second pass stays off.
 
 ## 6. Against the goal of 0.90
 
@@ -351,56 +389,89 @@ The goal is 0.90 on every move, within the phone's time for one hand. After the 
 the owner set the order (16 December): the 0.03 left between the late reading and 0.90 matters
 far less than the 0.35 between it and today's review. So this section is about the late
 decisions, from the 48th discard, where today's review loses most. The figures are on the new
-key's late heavy list (40 positions) unless said otherwise; the rest of the late stage is still
-being made (section 5). Two positions carry most of what separates the designs: 53, and 545,
-which the key draws past the listing cap (section 2).
+key's whole late stage (85 positions, as in section 5) unless said otherwise. Two positions
+carry most of what separates the designs: 53, and 545, which the key draws past the listing cap
+(section 2).
 
-**The reading reaches 0.90 when its layouts are drawn as the key draws them.** One half's
-layouts, read the way the late reading reads (every move played out by the network, four
-rounds), score 0.90, 0.87 and 0.90 against the other half with 32, 64 and 128 layouts; pulled
-to today's review by their own noise, 0.92, 0.93 and 0.95. The reading never sees the half it
-is scored on. In the middle stage the same reading scores 0.94 and 0.93 (today's review 0.87).
-So the reading is not what stands between today's review and 0.90: the layouts are. The key
-draws them in 1,000 to 6,800 PC seconds a late position (section 8), about a thousand times
-what a phone can spend.
+**On layouts drawn as the key draws them, the reading scores 0.85 to 0.87.** One half of the
+key's layouts feeds the reading, and the other half's truth scores it: the reading never sees
+the half it is scored on. The reading plays each move four discards ahead with the network, then
+reads the network's value. On all 85 late positions it scores 0.85, 0.85 and 0.87 with 32, 64
+and 128 layouts; today's review scores 0.62. The gains are 0.24, 0.23 and 0.26, each interval
+above zero. Mixed with a fast play-out to the end and pulled to today's review by its own noise,
+it scores 0.87, 0.91 and 0.92. The heavy list (40 positions) gives 0.90, 0.87 and 0.90, and
+0.92, 0.93 and 0.95 mixed and pulled. In the middle stage (30 heavy positions) the reading
+scores 0.93, 0.94 and 0.93; today's review scores 0.87 there. So the reading is not what stands
+between today's review and 0.90: the layouts are. The key draws them in 1,000 to 6,800 PC
+seconds a late position (section 8): 40 to 250 times what a phone can spend on one decision.
 
 **What a phone can spend.** A hand leaves about 618 phone thread-seconds spare and has about 7
 late decisions (section 8): 88 a decision if all are read, 206 if three are.
 
-**Layouts from the samplers** (section 8; one run each, two runs of 32 or 64 layouts):
+**Layouts from the samplers** (section 8). One run of a sampler is a draw of luck: at 545 and
+53 one run finds the dangerous hand and the next does not. So each design ran 11 times on the
+eight heaviest late positions, the other positions kept from its first run. Two runs of 32
+layouts, the mix pulled to today's review by the runs' gap:
 
-| layouts drawn by | network round, 2x32 / 2x64 | pulled to today's review by the runs' gap | phone thread-s a read |
+| layouts drawn by | first run | mean of 11 runs (spread) | phone thread-s a read |
 |---|---:|---:|---:|
-| the key's other half (one run, 32 / 64) | 0.90 / 0.87 | 0.92 / 0.93 | (the key's cost) |
-| 32 lines, the key's network (`n32b`) | 0.73 / 0.73 | 0.79 / 0.80 | 312 |
-| 32 lines, the small network (`sn32`) | 0.72 / 0.73 | 0.76 / 0.78 | 100 to 130 |
-| 16 lines, the key's network (`liteb`) | 0.59 / 0.56 | 0.73 / 0.74 | 181 |
-| today's review | 0.64 | | 6 |
+| 32 lines, the key's network (`n32b`) | 0.728 | 0.653 (0.050) | 312 |
+| 16 lines, the key's network (`liteb`) | 0.691 | 0.627 (0.031) | 181 |
+| 32 lines, a small student network (`sn32`) | 0.732 | 0.651 (0.087) | about 120 |
+| today's review | 0.616 | | 6 |
 
-TODO(results: the seed replicates of `liteb` and `n32b`)
+The first runs of `n32b` and `liteb` were their luckiest; the runs of `sn32` spread from 0.49
+to 0.81. On average the samplers gain 0.01 to 0.04 over today's review, at 20 to 50 times its
+cost.
 
 **Layouts from a hand-drawing network.** `experiments/hand_model.py` learns to draw the three
 other hands from the public facts. It learns from 100,000 hands of the network's own play at
 temperature 1, where the hidden hands are exactly what a fair key draws: the network plays every
-seat, as in the benchmark. So it learns the key's target without any weighing. It reads no
-drawn-tile mark. Model d first draws whether each seat is ready, then the hands, tile kind by
+seat, as in the benchmark. So it learns the key's target without any weighing. But models a
+to g read the other seats' drawn-tile marks through the inputs `passed` and `history`
+(section 8, found on 16 December): their figures show what better layouts are worth, not a
+review the owner's ruling allows. The blind models (`--blind`) read none. Model d first draws whether each seat is ready, then the hands, tile kind by
 tile kind; it learned from a quarter of the hands. Its draws take about 1 PC thread-second a
 position for 256 layouts. The reading of 2x32 of them takes 7.2 PC seconds (14 phone
 thread-seconds; 9 in 10 under 22, from the reading's own times), plus 1 to 4 for the draws;
 2x64 about 30. All seven late decisions of a hand fit.
 
-| late, 55 positions (heavy 40, 15 of the rest) | 2x32 | 2x64 | 2x128 |
+| late, 85 positions | 2x32 | 2x64 | 2x128 |
 |---|---:|---:|---:|
-| network round on model d's layouts | 0.665 | 0.708 | 0.700 |
-| the same, pulled to today's review by the runs' gap | 0.660 | 0.676 | 0.679 |
-| today's review | 0.637 | | |
+| network round on model d's layouts | 0.673 | 0.704 | 0.694 |
+| less today's review (0.616) | +0.057 [-0.010, +0.125] | +0.088 [+0.028, +0.155] | +0.078 [+0.028, +0.136] |
 
-Paired against today's review, network round 2x64 gains +0.071 [+0.009, +0.139]; 2x32 +0.028
-[-0.046, +0.103]. On the heavy list alone: 0.69, 0.71, 0.70. More layouts stop helping at 64:
+On the heavy list alone: 0.69, 0.71, 0.70. More layouts stop helping at 64:
 what is left is how the network draws, not how many draws. At position 53 the key puts one
 seat ready on tile 15 at 0.41 and 0.55 (its two halves) and on tile 32 at 0.78 and 0.52. Model d
 says 0.11 and 0.13, 0.21 and 0.23; 16 lines say 0.99 and 0.00, 0.00 and 0.00. Model d sees part
 of the danger, every time; the samplers see all of it or none.
+
+**Model d everywhere, a sampler where the stakes look high.** Read every late decision with model
+d, and the decisions where model d's own gaps between moves are largest (a public trigger: the
+sum of its squared gaps) with a sampler instead. With the sampler on the top 20 % of decisions,
+the mean of 11 runs is 0.713 with `liteb`, 0.724 with `n32b` and 0.714 with `sn32`, against
+0.704 for model d alone; on the top 30 %, 0.686, 0.724 and 0.700, with a spread of 0.03 to
+0.09. A sampler on top adds 0.01 to 0.02 at most. The hand-drawing network's layouts carry the gain.
+
+**Where model d falls short.** Over 54 late positions and their 381 legal discards, take the
+share of layouts in which some seat could win at once on the discard. Model d's draws miss
+the key's share by 0.039 on average (correlation 0.66). Its own danger output, which says the
+same thing without drawing, is no better (0.045, correlation 0.52). Where the key says 0.2 or
+more (31 discards, 0.42 on average), both say about 0.15. Model d puts about as many seats
+ready as the key (0.23 to 0.24 a seat against the key's 0.18 to 0.26). But where the key has a seat ready in half
+its layouts or more (30 positions), model d has it ready in 0.59 of its layouts against the
+key's 0.78, and spreads the seat's wait over more tiles. Tilting model d's draws toward ready
+hands does not help: the miss grows from 0.041 to 0.052 as the tilt grows. So what model d
+lacks is which tiles a ready seat waits on. The key gets that from how each seat played, discard
+by discard; the hand-drawing network has to learn it from examples.
+
+**Layouts the play rules out.** A seat that could have won on a tile thrown since its last
+discard would have declared it: the network always takes a legal win (3 faan or more). So such
+a layout is impossible, from the public facts alone. The key has none (19,456 layouts on 76
+late positions). Of model d's draws 1.5 % are such layouts (22,016 on 86 positions), over 10 %
+at three positions. Drawing those again is a cheap filter; it is not what separates model d
+from the key.
 
 **Weighing the network's draws by the play does not work.** The key weighs each layout by how
 well it explains the seats' play. Weighing model d's draws the same way would keep its best
@@ -416,9 +487,30 @@ sampler start from model d's draws instead of the tables (section 2), and lets t
 weighing finish the job. Without the option the key's files are the same bit for bit. On four
 late positions with `liteb`'s settings (one half of 16 layouts) the different hands joined rose
 at 45 from 1 to 1,463 and at 51 from 1 to 1,025, where the tables let the join settle on one;
-the samplers took the same or less time. TODO(results: `phone-m0-ldg` and `phone-m0-n8bdg`)
+the samplers took the same or less time. One run of `ldg` (`liteb`'s settings started from
+model d's draws) scores 0.648 late, against 0.627 for `liteb` over 11 runs.
+Its other runs, and a design of 8 lines started the same way, are still running.
 
-TODO(results: model e, model c, where 0.90 stands)
+**More data fits better but does not read better.** Model e is model d's design trained on all
+100,000 hands, where model d had a quarter. It fits the real hands better (held out, the 48th
+to 59th discard: 32.8 nats after two of its three passes, model d at most 34.4). Yet its reading scores
+0.672 with 2x64 layouts and 0.695 with 2x128 (+0.060 [-0.035, +0.155] and +0.083 [-0.019,
++0.183] over today's review), level with model d. Both read the drawn-tile mark.
+
+**The blind model reads as well.** Model eb is model e's design and hands with the drawn-tile
+mark zeroed (`--blind`). It fits the real hands 0.30 nats worse late (28.83 against 28.53, held
+out), yet reads at least as well:
+
+| late, 85 positions | 2x32 | 2x64 | 2x128 |
+|---|---:|---:|---:|
+| network round on model eb's layouts | 0.645 | 0.707 | 0.710 |
+| less today's review (0.616) | +0.033 [-0.085, +0.166] | +0.095 [+0.006, +0.197] | +0.098 [+0.011, +0.193] |
+
+So the review needs no drawn-tile mark to gain late. A sampler on the decisions where model
+eb's own gaps are largest adds nothing: 0.68 to 0.72 on the top 10 to 40 % of decisions (11
+runs each of `liteb`, `n32b` and `sn32`), against 0.707 alone. Model eb's reading is the late
+step that Task 59 builds (section 9).
+Model h (blind, four times the hands) and model i (model h at half the width) are being scored.
 
 ## 7. The same question for the other games
 
@@ -483,6 +575,30 @@ file with fewer rows (the heavy lists were made that way). `marks=1` makes the f
 the key, which read the drawn-tile mark. The other commands of `evkey` (`diff`, `rank`,
 `exact`, `pop`, `probe`, `walk`, `carry`) are the checks and experiments of sections 3, 4 and
 6; its head comment lists their options.
+
+**Section 6's options** (research, not the shipped review). `evkey run guide_draws=<dir>` starts
+each seat's sampler from a hand model's draws (`hand_model.py sample` files) instead of the
+tables; `guide_point=` and `guide_eps=` set how much of the guide holds the drawn hands as
+they are. `rescue_below=` and `rescue_seat=` widen the rescue, and `seat_lines=1` writes what
+each seat's lines found. `evkey cmd=weigh` weighs a hand model's draws by the play over
+`fills=` random back-stories. `hand_model.py train --device cuda` fits on the graphics card,
+about nine times faster than two busy CPU threads; `--min-disc N` fits on the decisions from
+the N-th discard on. `--blind` reads no other seat's drawn-tile mark (below). `--more <chunk
+folders> --group K` fits on more hands than fit in memory, `K` chunks at a time, watching the
+same held-out rows; `--best late` keeps the checkpoint best on the rows from the 48th discard
+on. `hand_real_gpu.py` makes the same training rows as `hand_real.py` with the hands played on
+the graphics card in lockstep (2,000 hands in 37 s on two threads, against 67 minutes for
+100,000 on seven); its network's moves match the Rust export within 2e-5.
+
+**The hand models and the drawn-tile mark.** A hand model reads the network's whole input row,
+and that row's `passed` and `history` blocks carry whether each of the other seats' discards was
+the tile just drawn. The owner ruled that nobody can tell this (2026-11-20). Rebuilding each of
+the 1,200 benchmark positions twice from the same public facts, once with the other seats'
+marks flipped, changes 382 of the row's 4,881 inputs, all within a list of 489; the 933 base
+features never change. Models a to g read those inputs, so their figures here are not
+admissible as they stand. With `--blind` the model multiplies those 489 inputs by zero; a test
+pins that its outputs then do not move with the marks. On the same hands and schedule the blind
+model's held-out late figure is 28.83 nats against 28.53 for model e: blindness costs 1 %.
 
 **The scorer** (`experiments/evkey_score.py`) reads key files and rows files and nothing else.
 It pools each stage's heavy list and the sample of the others by their true numbers
@@ -581,10 +697,14 @@ with batched network calls (batching gains `liteb` x1.69 there). With the runs' 
 32 and 64 lines cost about 0.3, 0.45 and 0.8 of `liteb`'s sampler: about 70, 100 and 150 phone
 thread-seconds a read against 181. If the small network gains less on the phone than on the PC
 (x4.9 against x8.8 a call), add up to a quarter. So within the phone's time 32 lines read 5 or
-6 of a hand's 7 late decisions, where `liteb` reads 3. They still score lower: 0.62 on the top
-75 % and 0.65 on all, against 0.68 for `liteb` on the top 40 % by today's gaps. (The runs' own
-seconds vary with the queue's load: the same five positions took 1.4 times longer in `liteb`'s
-run than in that job. So the phone times are a guide; the ranking holds.) The small network is out, as proposer and as the samplers' own weight.
+6 of a hand's 7 late decisions, where `liteb` reads 3. On the stand-in key they scored lower:
+0.62 on the top 75 % and 0.65 on all, against 0.68 for `liteb` on the top 40 % by today's gaps.
+(The runs' own seconds vary with the queue's load: the same five positions took 1.4 times longer
+in `liteb`'s run than in that job. So the phone times are a guide.) The corrected key and 11
+runs each change the ranking: 32 lines with the small network as the samplers' own weight
+(`sn32`) score 0.651, level with `n32b` (0.653) and above `liteb` (0.627), at about 120 phone
+thread-seconds a read against 312 and 181 (section 6). So as the samplers' own weight the small
+network is the cheapest at the same score. As a proposer for the key's network it stays out.
 
 **Files** (in the main checkout's `runs/evgap/key`, not in git): `m0-bench` and `m0-fresh` hold
 the key without the mark; `bench` holds the first version with the mark (late positions only);
@@ -600,7 +720,12 @@ found) and `reweigh` (the mark-free step: proposals, effective number, spread).
 
 ## 9. For the workers
 
-TODO(results)
+Task 59 in `docs/plans/2026-11-16-self-play-network.md` builds the late reading of section 6.
+From the 48th discard the review reads every legal move with the network's 4-discard round, on
+2x64 layouts drawn by the blind hand-drawing network (model eb) with the missed-win filter. It
+must keep a late share of at least 0.687 on the new key and fit the phone's time for one hand.
+Before the 48th discard nothing changes. Task 58's second pass stays off: it adds nothing late
+(section 5).
 
 ## 10. Limits
 
