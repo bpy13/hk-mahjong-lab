@@ -1233,6 +1233,66 @@ impl<'a> Seat<'a> {
         })
     }
 
+    /// [`Seat::backward`] without the pricing: the seat's hidden draws filled
+    /// in backward from `hand` in the same way, with the same chances, and
+    /// `log_like` left at 0. For whole layouts made elsewhere, which the
+    /// replay of the whole wall prices (`evkey cmd=weigh`). `None`: the hand
+    /// cannot have played the record.
+    pub fn story<R: Rng + ?Sized>(&self, hand: &TileCounts, rng: &mut R) -> Option<Line> {
+        let base = self.base;
+        let script = &base.scripts[self.seat];
+        if hand.total() != base.size[self.seat] {
+            return None;
+        }
+        let mut cur = *hand;
+        let mut chosen: Vec<Option<Tile>> = vec![None; script.len()];
+        let mut prop = 0.0f64;
+        let mut draws = Vec::new();
+        for ix in (0..script.len()).rev() {
+            match script[ix] {
+                Op::Give(t) => {
+                    if cur[t] >= 4 {
+                        return None;
+                    }
+                    cur.add(t);
+                }
+                Op::Turn { draw, .. } => {
+                    if let Some(d) = draw {
+                        debug_assert_eq!(d + 1, ix);
+                        Self::pick(script, d, &cur, &mut chosen, &mut prop, rng)?;
+                    }
+                }
+                Op::Window { .. } => {}
+                Op::Draw { pos, known, .. } => {
+                    let k = match chosen[ix] {
+                        Some(k) => k,
+                        None => Self::pick(script, ix, &cur, &mut chosen, &mut prop, rng)?,
+                    };
+                    cur.remove(k);
+                    if known.is_none() {
+                        draws.push((pos, k));
+                    }
+                }
+            }
+        }
+        let d = base.deal[self.seat].len();
+        if cur.total() != d {
+            return None;
+        }
+        let mut mult = ln_fact(d);
+        for &c in &cur.0 {
+            mult -= ln_fact(c as usize);
+        }
+        Some(Line {
+            hand: *hand,
+            draws,
+            deal: cur,
+            log_like: 0.0,
+            log_prop: prop,
+            log_mult: mult,
+        })
+    }
+
     /// Chooses the kind of the draw at step `ix` among the tiles of `cur`.
     fn pick<R: Rng + ?Sized>(
         script: &[Op],

@@ -5,8 +5,10 @@
 //! ```text
 //! evkey cmd=run   net=<net.mjnn> positions=<file> out=<dir> [tables=<file.jsonl>]
 //!       [old=<dir>[,<dir>]] [halves=2] [layouts=128] [islands=2] [checks=4] [late_first=0]
-//!       [list_max=1] [list_cap=1000000] [fills=8] [rescue=0] [rescue_n=n] [rescue_always=0] [reweigh=1] [play=1]
-//!       [look=8] [seat_net=<net.mjnn>]
+//!       [list_max=1] [list_cap=1000000] [fills=8] [rescue=0] [rescue_n=n] [rescue_always=0]
+//!       [rescue_below=0] [rescue_seat=most] [reweigh=1] [play=1]
+//!       [look=8] [seat_net=<net.mjnn>] [seat_lines=0]
+//!       [guide_draws=<dir>] [guide_point=0.75] [guide_eps=0.05]
 //! evkey cmd=diff  ... [halves=2] [layouts=128] [islands=1] [list_max=1] [fills=8]
 //! evkey cmd=rank  ... [halves=1] [layouts=256] [islands=2] [list_max=0]
 //! evkey cmd=exact ... [max_size=1] [runs=16] [weigh=1] [list_cap=1000000]
@@ -15,10 +17,11 @@
 //! evkey cmd=walk  net=<net.mjnn> positions=<file> out=<dir> [halves=2] [layouts=128] [burn=5000] [thin=100]
 //! evkey cmd=carry net=<net.mjnn> positions=<file> out=<dir> [halves=1] [layouts=256] [checks=4]
 //!       [creplace=replace] [cretime=retime] [cswap=swap] [clast=0] [cess=ess]
+//! evkey cmd=weigh net=<net.mjnn> positions=<file> layouts=<dir> out=<dir> [fills=4]
 //!   every command: [n=128; probe 2000, pop 256] [replace=8] [retime=4] [swap=4]
 //!       [ess=0.5] [last=2] [steps=60] [eps=0.2] [shape=0.4] [seed=1] [from=0] [to=N]
 //!       [step=1] [offset=0] [min_discards=0] [max_discards=N] [threads=T]
-//!       [marks=0 for run, 1 for the others] [over=4]
+//!       [marks=0 for run and weigh, 1 for the others] [over=4]
 //! ```
 //! `marks=0` makes every record with `Record::without_marks`: the key does not
 //! read whether a discard was the tile just drawn or came from the hand, which
@@ -847,6 +850,15 @@ struct RunArgs {
     rescue_n: usize,
     /// The rescue in place of the join even where triples fit (a check).
     rescue_always: bool,
+    /// The rescue also where the join's effective number of triples is under
+    /// this (small populations late in a hand often join on one or two
+    /// triples); 0: only where no triple fits.
+    rescue_below: f64,
+    /// Which seat the rescue draws again.
+    rescue_seat: RescueSeat,
+    /// Each seat's own lines (hand and log weight) in its report, for a
+    /// check of the seats' draws against the joined layouts.
+    seat_lines: bool,
     /// Without the mark: the joined layouts drawn again by the replay's whole
     /// weight ([`mahjong_evcheck::hands::reweigh`]). Off: the lines' own
     /// weights stand (a phone-sized stand-in; the key keeps it on).
@@ -862,6 +874,17 @@ struct RunArgs {
     /// when not the key's own: then the lines only propose and the joined
     /// layouts are always drawn again by the key's network (`reweigh`).
     seat_model: Option<Model>,
+    /// A hand model's draws (`guide_draws=<dir>`, files as `cmd=weigh` reads
+    /// them) that the seats' guides are made from in place of the tables
+    /// ([`draws_guide`]); the samplers then start from them.
+    guide_draws: Option<PathBuf>,
+    /// The share of such a guide on the draws themselves, each different
+    /// hand a part of its own (`guide_point=`); the rest is their counts
+    /// kind by kind.
+    guide_point: f64,
+    /// How far a draw's own part strays from its hand, kind by kind
+    /// (`guide_eps=`: the share of the plain chance in each kind's counts).
+    guide_eps: f64,
 }
 
 /// The seats' own network (`seat_net=`), if one is given.
@@ -918,6 +941,80 @@ struct Sampled<'a> {
     report: Vec<Value>,
 }
 
+/// The plain chance of holding each count of a kind's `r` hidden copies, for
+/// a hand of `size` of the `total` hidden tiles.
+fn plain_counts(r: usize, size: usize, total: usize) -> [f64; 5] {
+    let p = (size as f64 / total.max(1) as f64).clamp(1e-6, 1.0 - 1e-6);
+    let mut plain = [0.0f64; 5];
+    let mut choose = 1.0f64;
+    for (c, x) in plain.iter_mut().enumerate().take(r.min(4) + 1) {
+        *x = choose * p.powi(c as i32) * (1.0 - p).powi((r - c) as i32);
+        choose = choose * (r - c) as f64 / (c + 1) as f64;
+    }
+    plain
+}
+
+/// A seat's guide from a hand model's draws (`guide_draws=`). The first part
+/// is the draws' counts kind by kind, each kind mixed with the plain chances
+/// at `cfg.eps` as [`guide_of`] does a table's (the samplers' moves step by the
+/// first part); `cfg.guide_point` of the whole is spread over the different
+/// hands drawn, by how often each was drawn, each a part that holds that hand
+/// but for the plain chance at `cfg.guide_eps` in every kind. Draws of
+/// another size are left out; `None` if none is left. The draws read no
+/// hidden tile (`experiments/hand_model.py` draws from public facts).
+fn draws_guide(
+    drawn: &[[TileCounts; 3]],
+    rel: usize,
+    unseen: &TileCounts,
+    size: usize,
+    cfg: &RunArgs,
+) -> Option<Guide> {
+    let total = unseen.total();
+    let mut counts = [[0.0f64; 5]; NUM_KINDS];
+    let mut seen: HashMap<[u8; NUM_KINDS], usize> = HashMap::new();
+    let mut order: Vec<[u8; NUM_KINDS]> = Vec::new();
+    for d in drawn {
+        let h = &d[rel];
+        if h.total() != size || (0..NUM_KINDS).any(|k| h.0[k] > unseen.0[k]) {
+            continue;
+        }
+        for (k, row) in counts.iter_mut().enumerate() {
+            row[h.0[k] as usize] += 1.0;
+        }
+        let n = seen.entry(h.0).or_insert(0);
+        if *n == 0 {
+            order.push(h.0);
+        }
+        *n += 1;
+    }
+    if order.is_empty() {
+        return None;
+    }
+    let mix = |pick: &dyn Fn(usize, usize) -> f64, eps: f64| -> Option<HandDist> {
+        let mut t = [[0.0f64; 5]; NUM_KINDS];
+        for (k, row) in t.iter_mut().enumerate() {
+            let r = (unseen.0[k] as usize).min(4);
+            let plain = plain_counts(r, size, total);
+            for (c, x) in row.iter_mut().enumerate().take(r + 1) {
+                *x = (1.0 - eps) * pick(k, c) + eps * plain[c];
+            }
+        }
+        HandDist::new(&t, unseen, size)
+    };
+    let n: f64 = seen.values().sum::<usize>() as f64;
+    let first = mix(&|k, c| counts[k][c] / n, cfg.eps)?;
+    let mut parts = vec![(1.0 - cfg.guide_point, first)];
+    if cfg.guide_point > 0.0 {
+        for h in &order {
+            let own = |k: usize, c: usize| f64::from(u8::from(h[k] as usize == c));
+            if let Some(d) = mix(&own, cfg.guide_eps) {
+                parts.push((cfg.guide_point * seen[h] as f64 / n, d));
+            }
+        }
+    }
+    Guide::new(parts)
+}
+
 /// The three other seats' hands for one half: `cfg.islands` runs of each
 /// seat's population on `base`. A few runs apart, each counted by the whole
 /// weight it found: where a seat's hands fall into kinds far apart, one run
@@ -940,10 +1037,18 @@ fn sample_seats<'a>(
     let mut lws: Vec<Vec<f64>> = Vec::with_capacity(3);
     let mut listed: Vec<bool> = Vec::with_capacity(3);
     let mut report = Vec::with_capacity(3);
+    let drawn: Option<Vec<[TileCounts; 3]>> = cfg
+        .guide_draws
+        .as_ref()
+        .and_then(|d| load_layouts(d, id))
+        .map(|l| l.iter().filter_map(|x| hands_of(x)).collect());
     for rel in 1..4usize {
         let s = (obs + rel) % 4;
-        let Some(guide) = guide_of(table.map(|t| &t[rel - 1]), &unseen, base.size[s], cfg.eps)
-        else {
+        let guide = match &drawn {
+            Some(d) => draws_guide(d, rel - 1, &unseen, base.size[s], cfg),
+            None => guide_of(table.map(|t| &t[rel - 1]), &unseen, base.size[s], cfg.eps),
+        };
+        let Some(guide) = guide else {
             return Err(format!("half {half} seat {s}: no guide"));
         };
         let ts = Instant::now();
@@ -1022,6 +1127,19 @@ fn sample_seats<'a>(
             "fallbacks": seat.stats.fallbacks, "unmarked": seat.stats.unmarked,
             "runs": runs, "lines_eff": ess(&lw), "listed": list,
         }));
+        if cfg.seat_lines && !is_listed {
+            if let Some(r) = report.last_mut() {
+                let own: Vec<Value> = lines
+                    .iter()
+                    .zip(&lw)
+                    .map(|(l, w)| {
+                        let h: String = l.hand.0.iter().map(|&c| char::from(b'0' + c)).collect();
+                        json!([h, w])
+                    })
+                    .collect();
+                r["lines"] = Value::Array(own);
+            }
+        }
         seats.push(seat);
         pops.push(lines);
         lws.push(lw);
@@ -1049,23 +1167,40 @@ fn hand_digits(lines: [&Line; 3]) -> String {
         .collect()
 }
 
+/// Which seat [`rescue`] draws again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RescueSeat {
+    /// The seat whose lines hold the most different hands (the first rescue).
+    Most,
+    /// The seat whose lines hold the fewest different hands.
+    Fewest,
+    /// Each seat in turn, the layouts drawn evenly from the three.
+    All,
+}
+
+/// The groups of one seat's rescue: (pair of the other two seats' lines, log
+/// weight, first of the seat's new lines, how many).
+type Groups = Vec<([usize; 2], f64, usize, usize)>;
+
 /// What [`rescue`] made of one half.
 struct Rescued {
-    /// The triples drawn: line indices into the seats' populations, the
-    /// redrawn seat's into `lines`.
+    /// The triples drawn: line indices into the seats' populations, a seat
+    /// drawn again into its new population in `pops`.
     picks: Vec<[usize; 3]>,
-    /// The seat drawn again (0, 1 or 2 after the observer).
-    seat: usize,
-    /// Its new lines: those of every pair's run, one run after another.
-    lines: Vec<Line>,
-    /// The effective number of pairs behind the draw.
+    /// The new population of each seat drawn again (`None`: unchanged). One
+    /// seat: the lines of every pair's run, one run after another. Every seat
+    /// (`rescue_seat=all`): its old lines, then those.
+    pops: [Option<Vec<Line>>; 3],
+    /// The effective number of pairs behind the draw (summed over the seats
+    /// drawn again).
     pairs_eff: f64,
     report: Value,
 }
 
 /// A stand-in for [`join`] where no three of the seats' lines fit together
-/// (small populations late in a hand). The seat whose lines hold the most
-/// different hands is drawn again: `cfg.rescue` pairs of the other two seats'
+/// (small populations late in a hand), or where few do (`rescue_below`). The
+/// seat whose lines hold the most different hands (`rescue_seat`: or the
+/// fewest, or each seat in turn) is drawn again: `cfg.rescue` pairs of the other two seats'
 /// lines are drawn by how the pair lies together ([`fitting_pairs`]), and for each a
 /// run of `cfg.rescue_n` lines of the seat from the tiles that pair leaves. A
 /// pair then counts by its run's whole weight times the ways those tiles can
@@ -1097,7 +1232,12 @@ fn rescue(
     };
     let mut order = [0usize, 1, 2];
     order.sort_by_key(|&i| std::cmp::Reverse(distinct(&pops[i])));
+    if cfg.rescue_seat == RescueSeat::Fewest {
+        order.reverse();
+    }
     let mut tried = Vec::new();
+    // Every seat drawn again: (seat, its new lines, its groups).
+    let mut found: Vec<(usize, Vec<Line>, Groups)> = Vec::new();
     for &x in &order {
         let (y, z) = match x {
             0 => (1, 2),
@@ -1126,7 +1266,7 @@ fn rescue(
         let evals0 = seats[x].stats.evals;
         let mut lines: Vec<Line> = Vec::new();
         // (pair, log weight, first line, lines)
-        let mut groups: Vec<([usize; 2], f64, usize, usize)> = Vec::new();
+        let mut groups: Groups = Vec::new();
         let mut runs = Vec::new();
         for (g, &(q, m)) in times.iter().enumerate() {
             let [iy, iz] = all[q].0;
@@ -1135,7 +1275,16 @@ fn rescue(
                 // `fitting_pairs` keeps only pairs that fit.
                 left.0[k] -= pops[y][iy].hand.0[k] + pops[z][iz].hand.0[k];
             }
-            let Some(guide) = guide_of(table.map(|t| &t[x]), &left, base.size[s], cfg.eps) else {
+            // With a hand model's draws: those of this seat that fit the pair.
+            let from_draws = cfg
+                .guide_draws
+                .as_ref()
+                .and_then(|d| load_layouts(d, id))
+                .map(|l| l.iter().filter_map(|t| hands_of(t)).collect::<Vec<_>>())
+                .and_then(|d| draws_guide(&d, x, &left, base.size[s], cfg));
+            let Some(guide) =
+                from_draws.or_else(|| guide_of(table.map(|t| &t[x]), &left, base.size[s], cfg.eps))
+            else {
                 runs.push(json!({ "pair": [iy, iz], "times": m, "guide": false }));
                 continue;
             };
@@ -1173,6 +1322,12 @@ fn rescue(
         tried.push(json!({
             "seat": x, "pairs": all.len(), "drawn": times.len(), "runs": runs, "evals": evals,
         }));
+        if cfg.rescue_seat == RescueSeat::All {
+            if !groups.is_empty() {
+                found.push((x, lines, groups));
+            }
+            continue;
+        }
         let gw: Vec<f64> = groups.iter().map(|g| g.1).collect();
         let Some((gpick, geff)) = resample(&gw, count, rng.gen()) else {
             continue;
@@ -1188,15 +1343,57 @@ fn rescue(
                 t
             })
             .collect();
+        let mut new: [Option<Vec<Line>>; 3] = [None, None, None];
+        new[x] = Some(lines);
         return Some(Rescued {
             picks,
-            seat: x,
-            lines,
+            pops: new,
             pairs_eff: geff,
             report: json!({ "seat": x, "tried": tried, "pairs_eff": geff }),
         });
     }
-    None
+    // Every seat drawn again: the layouts drawn evenly from the seats whose
+    // runs found hands; a seat's new lines go after its old ones, which the
+    // other seats' pairs point into.
+    let m = found.len();
+    let mut picks = Vec::with_capacity(count);
+    let mut new: [Option<Vec<Line>>; 3] = [None, None, None];
+    let (mut effs, mut eff_sum) = (Vec::new(), 0.0f64);
+    for (j, (x, lines, groups)) in found.into_iter().enumerate() {
+        let (y, z) = match x {
+            0 => (1, 2),
+            1 => (0, 2),
+            _ => (0, 1),
+        };
+        let share = count / m + usize::from(j < count % m);
+        let gw: Vec<f64> = groups.iter().map(|g| g.1).collect();
+        let Some((gpick, geff)) = resample(&gw, share, rng.gen()) else {
+            continue;
+        };
+        let off = pops[x].len();
+        for &g in &gpick {
+            let (pair, _, first, n) = groups[g];
+            let mut t = [0usize; 3];
+            t[x] = off + first + rng.gen_range(0..n);
+            t[y] = pair[0];
+            t[z] = pair[1];
+            picks.push(t);
+        }
+        let mut grown = pops[x].clone();
+        grown.extend(lines);
+        new[x] = Some(grown);
+        effs.push(json!({ "seat": x, "pairs_eff": geff }));
+        eff_sum += geff;
+    }
+    if picks.is_empty() {
+        return None;
+    }
+    Some(Rescued {
+        picks,
+        pops: new,
+        pairs_eff: eff_sum,
+        report: json!({ "seats": effs, "tried": tried, "pairs_eff": eff_sum }),
+    })
 }
 
 fn run_position(p: &Position, model: &Model, tables: Option<&Tables>, cfg: &RunArgs) -> Value {
@@ -1270,6 +1467,25 @@ fn run_position(p: &Position, model: &Model, tables: Option<&Tables>, cfg: &RunA
             )
         };
         let (picks, triples, rescued) = match joined3 {
+            // A join on too few triples (`rescue_below`): the rescue in its
+            // place where the rescue finds hands.
+            Some((jp, jt)) if cfg.rescue > 0 && jt < cfg.rescue_below => {
+                match rescue(
+                    p.id, &rec, &base, &mut seats, &pops, &lws, table, cfg, half, count, &mut rng,
+                ) {
+                    Some(r) => {
+                        for (k, np) in r.pops.into_iter().enumerate() {
+                            if let Some(np) = np {
+                                pops[k] = np;
+                            }
+                        }
+                        let mut report = r.report;
+                        report["join_triples"] = json!(jt);
+                        (r.picks, r.pairs_eff, report)
+                    }
+                    None => (jp, jt, json!({ "failed": true, "join_triples": jt })),
+                }
+            }
             Some((picks, triples)) => (picks, triples, Value::Null),
             None if cfg.rescue > 0 => {
                 let r = rescue(
@@ -1280,7 +1496,11 @@ fn run_position(p: &Position, model: &Model, tables: Option<&Tables>, cfg: &RunA
                         "half {half}: no three hands fit together, nor after the rescue"
                     ));
                 };
-                pops[r.seat] = r.lines;
+                for (k, np) in r.pops.into_iter().enumerate() {
+                    if let Some(np) = np {
+                        pops[k] = np;
+                    }
+                }
                 (r.picks, r.pairs_eff, r.report)
             }
             None => return fail_json(format!("half {half}: no three hands fit together")),
@@ -1470,10 +1690,21 @@ fn cmd_run(args: &Args) {
         rescue: args.num("rescue", 0usize),
         rescue_n: args.num("rescue_n", args.num("n", 128usize)).max(2),
         rescue_always: args.num("rescue_always", 0usize) == 1,
+        rescue_below: args.num("rescue_below", 0.0f64),
+        rescue_seat: match args.0.get("rescue_seat").map(String::as_str) {
+            None | Some("most") => RescueSeat::Most,
+            Some("fewest") => RescueSeat::Fewest,
+            Some("all") => RescueSeat::All,
+            Some(v) => fail(&format!("bad rescue_seat={v} (most, fewest or all)")),
+        },
         reweigh: args.num("reweigh", 1usize) == 1,
+        seat_lines: args.num("seat_lines", 0usize) == 1,
         play: args.num("play", 1usize) == 1,
         look: args.num("look", 8usize).max(1),
         seat_model: seat_model(args),
+        guide_draws: args.0.get("guide_draws").map(PathBuf::from),
+        guide_point: args.num("guide_point", 0.75f64).clamp(0.0, 0.99),
+        guide_eps: args.num("guide_eps", 0.05f64).clamp(1e-6, 1.0),
     };
     // Late positions first when asked: they are the cheapest to play out.
     if args.num("late_first", 0usize) == 1 {
@@ -2029,6 +2260,12 @@ fn cmd_diff(args: &Args) {
         rescue: 0,
         rescue_n: 2,
         rescue_always: false,
+        rescue_below: 0.0,
+        rescue_seat: RescueSeat::Most,
+        seat_lines: false,
+        guide_draws: None,
+        guide_point: 0.0,
+        guide_eps: 0.05,
         reweigh: true,
         play: true,
         look: args.num("look", 8usize).max(1),
@@ -2282,6 +2519,12 @@ fn cmd_rank(args: &Args) {
         rescue: 0,
         rescue_n: 2,
         rescue_always: false,
+        rescue_below: 0.0,
+        rescue_seat: RescueSeat::Most,
+        seat_lines: false,
+        guide_draws: None,
+        guide_point: 0.0,
+        guide_eps: 0.05,
         reweigh: true,
         play: true,
         look: args.num("look", 8usize).max(1),
@@ -2615,15 +2858,195 @@ fn cmd_carry(args: &Args) {
     });
 }
 
+// ----- weigh: whole layouts made elsewhere, weighed by the replay -----------------
+
+/// The layouts `layouts=<dir>` holds for a position (`pos-<id>.json` as
+/// `experiments/hand_model.py sample` writes it: `layouts`, each 102 digits,
+/// the three seats' counts of the 34 kinds, the seat after the player first).
+fn load_layouts(dir: &Path, id: usize) -> Option<Vec<String>> {
+    let text = std::fs::read_to_string(dir.join(format!("pos-{id:05}.json"))).ok()?;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    Some(
+        v["layouts"]
+            .as_array()?
+            .iter()
+            .filter_map(|x| x.as_str().map(str::to_string))
+            .collect(),
+    )
+}
+
+/// The three hands of a layout's digits; `None` unless it is 102 digits.
+fn hands_of(digits: &str) -> Option<[TileCounts; 3]> {
+    let b = digits.as_bytes();
+    if b.len() != 3 * NUM_KINDS || !b.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    Some(std::array::from_fn(|s| {
+        TileCounts(std::array::from_fn(|k| b[s * NUM_KINDS + k] - b'0'))
+    }))
+}
+
+/// `cmd=weigh` for one position. Each layout gets `fills` stories of the
+/// seats' hidden draws ([`Seat::story`]), and each story's wall is weighed in
+/// full by the replay ([`Record::log_weights`]). Per layout and story it
+/// writes, in logs, the orders the seats' dealt tiles can lie in, less the
+/// chance of the story, plus the replay (`null`: no story fits); per layout,
+/// the orders of the undrawn wall (`held`; `null`: the hands hold more of a
+/// kind than is hidden). With the layout's own log chance where it was drawn
+/// these make its importance weight (`mj8/weigh_key.py`). The record's wall
+/// is replaced by a layout from the public facts first, as in `run`, so
+/// nothing here reads a hidden tile of the real deal.
+fn weigh_position(
+    p: &Position,
+    model: &Model,
+    layouts: &[String],
+    fills: usize,
+    seed: u64,
+) -> Value {
+    let t0 = Instant::now();
+    let mut rec = record_new(RuleSet::default(), &p.wall, &p.actions)
+        .unwrap_or_else(|e| fail(&format!("position {}: {e}", p.id)));
+    let obs = rec.observer;
+    let fail_json = |why: String| json!({ "id": p.id, "discards": p.discards, "error": why });
+    let mut r0 = ChaCha8Rng::seed_from_u64(keyed(seed, p.id as u64, 0, 7));
+    match rec.free_layout(&mut r0, 20_000) {
+        Some(w) => rec.wall = w,
+        None => return fail_json("no layout fits the public facts".to_string()),
+    }
+    let unseen = unseen_now(&rec);
+    let mut rng = ChaCha8Rng::seed_from_u64(keyed(seed, p.id as u64, 0, 13));
+    let base = match Base::new(&rec, &mut rng) {
+        Ok(b) => b,
+        Err(e) => return fail_json(e),
+    };
+    let seats: [Seat; 3] =
+        std::array::from_fn(|i| Seat::new(&rec, model, &base, (obs + 1 + i) % 4));
+    let mut walls: Vec<Vec<Tile>> = Vec::new();
+    let mut slots: Vec<(usize, usize, f64)> = Vec::new();
+    let mut held: Vec<Option<f64>> = Vec::with_capacity(layouts.len());
+    let (mut bad, mut no_story) = (0usize, 0usize);
+    for (i, digits) in layouts.iter().enumerate() {
+        let Some(hands) = hands_of(digits) else {
+            bad += 1;
+            held.push(None);
+            continue;
+        };
+        let mut orders = 0.0f64;
+        let mut fits = true;
+        for k in 0..NUM_KINDS {
+            let n: usize = hands.iter().map(|h| h.0[k] as usize).sum();
+            let r = unseen.0[k] as usize;
+            if n > r {
+                fits = false;
+                break;
+            }
+            orders -= ln_fact(r - n);
+        }
+        held.push(fits.then_some(orders));
+        if !fits {
+            continue;
+        }
+        for f in 0..fills {
+            let lines: Option<Vec<Line>> = seats
+                .iter()
+                .zip(&hands)
+                .map(|(seat, h)| seat.story(h, &mut rng))
+                .collect();
+            let wall = lines
+                .as_ref()
+                .and_then(|l| assemble(&rec, &base, &seats, [&l[0], &l[1], &l[2]], &mut rng));
+            match (lines, wall) {
+                (Some(lines), Some(wall)) => {
+                    slots.push((i, f, lines.iter().map(|l| l.log_mult - l.log_prop).sum()));
+                    walls.push(wall);
+                }
+                _ => no_story += 1,
+            }
+        }
+    }
+    let story_s = t0.elapsed().as_secs_f64();
+    let t1 = Instant::now();
+    let weights = rec.log_weights(model, &walls);
+    let replay_s = t1.elapsed().as_secs_f64();
+    let mut story: Vec<Vec<Option<f64>>> = vec![vec![None; fills]; layouts.len()];
+    for (&(i, f, terms), w) in slots.iter().zip(&weights.logw) {
+        story[i][f] = w.map(|v| terms + v);
+    }
+    json!({
+        "id": p.id, "hand": p.hand, "seat": p.seat, "discards": p.discards, "call": p.call,
+        "key": "weigh", "fills": fills, "layouts": layouts.len(),
+        "story": story, "held": held, "bad_digits": bad, "no_story": no_story,
+        "walls": walls.len(), "calls": weights.calls, "single_calls": weights.single_calls,
+        "marks": rec.marks,
+        "seconds": { "story": story_s, "replay": replay_s },
+    })
+}
+
+fn cmd_weigh(args: &Args) {
+    let net =
+        Arc::new(Mlp::load(args.text("net")).unwrap_or_else(|e| fail(&format!("network: {e}"))));
+    let model = Model::new(net);
+    let mut positions = load_positions(&args.text("positions"));
+    let (from, to) = (args.num("from", 0usize), args.num("to", usize::MAX));
+    let (min_discards, max_discards) = (
+        args.num("min_discards", 0usize),
+        args.num("max_discards", usize::MAX),
+    );
+    positions.retain(|p| {
+        p.id >= from && p.id < to && p.discards >= min_discards && p.discards <= max_discards
+    });
+    let dir = PathBuf::from(args.text("layouts"));
+    let out = PathBuf::from(args.text("out"));
+    std::fs::create_dir_all(&out).unwrap_or_else(|e| fail(&format!("{}: {e}", out.display())));
+    let (fills, seed) = (args.num("fills", 4usize).max(1), args.num("seed", 1u64));
+    let todo: Vec<&Position> = positions
+        .iter()
+        .filter(|p| dir.join(format!("pos-{:05}.json", p.id)).exists())
+        .filter(|p| !out.join(format!("pos-{:05}.json", p.id)).exists())
+        .collect();
+    let threads = args.threads();
+    eprintln!(
+        "weigh: {} of {} positions to do; {fills} stories a layout, {threads} threads",
+        todo.len(),
+        positions.len()
+    );
+    let done = AtomicUsize::new(0);
+    let t0 = Instant::now();
+    parallel(todo.len(), threads, |i| {
+        let p = todo[i];
+        let v = match load_layouts(&dir, p.id) {
+            Some(l) => weigh_position(p, &model, &l, fills, seed),
+            None => json!({ "id": p.id, "discards": p.discards, "error": "no layouts" }),
+        };
+        let name = if v.get("error").is_some() {
+            "err"
+        } else {
+            "pos"
+        };
+        write_atomic(&out.join(format!("{name}-{:05}.json", p.id)), &v);
+        let d = done.fetch_add(1, Ordering::Relaxed) + 1;
+        if d.is_multiple_of(5) || d == todo.len() {
+            eprintln!(
+                "  {d}/{} positions, {:.0} s",
+                todo.len(),
+                t0.elapsed().as_secs_f64()
+            );
+        }
+    });
+}
+
 fn main() {
     let args = Args::parse();
     SHAPE.store(
         args.num("shape", 0.4f64).clamp(0.0, 0.95).to_bits(),
         Ordering::Relaxed,
     );
-    // The key (`run`) does not read the mark unless told to; the other commands
-    // test the seats' own factors, which hold as they are only with the mark.
-    let marks = args.num("marks", u8::from(args.text("cmd") != "run")) != 0;
+    // The key (`run`, `weigh`) does not read the mark unless told to; the other
+    // commands test the seats' own factors, which hold as they are only with the mark.
+    let marks = args.num(
+        "marks",
+        u8::from(!matches!(args.text("cmd").as_str(), "run" | "weigh")),
+    ) != 0;
     MARKS.store(marks, Ordering::Relaxed);
     OVER.store(args.num("over", 4usize).max(1), Ordering::Relaxed);
     match args.text("cmd").as_str() {
@@ -2635,6 +3058,7 @@ fn main() {
         "carry" => cmd_carry(&args),
         "diff" => cmd_diff(&args),
         "rank" => cmd_rank(&args),
+        "weigh" => cmd_weigh(&args),
         other => fail(&format!("unknown cmd={other}")),
     }
 }

@@ -411,6 +411,48 @@ fn a_seat_that_prices_in_batches_draws_the_same_lines() {
 }
 
 #[test]
+fn a_story_without_pricing_fills_in_what_backward_fills_in() {
+    // `Seat::story` (`evkey cmd=weigh`) is `Seat::backward` without the
+    // seat's factors: from the same seed it fills in the same draws, with the
+    // same chance and the same orders of the dealt tiles, and prices nothing.
+    MARKS.with(|m| m.set(false));
+    READS.with(|r| r.set(6.0));
+    let m = model(1, 0.8);
+    let mut compared = 0;
+    for p in &positions(&m, 13, 4, 40) {
+        let rec = record(p);
+        let mut rng = ChaCha8Rng::seed_from_u64(70 + p.id as u64);
+        let Ok(base) = Base::new(&rec, &mut rng) else {
+            continue;
+        };
+        for s in others(&rec) {
+            let hand = *rec.state.hand(s);
+            let mut seat = Seat::new(&rec, &m, &base, s);
+            for k in 0..3u64 {
+                let before = seat.stats.evals;
+                let b = seat.story(&hand, &mut ChaCha8Rng::seed_from_u64(k));
+                assert_eq!(seat.stats.evals, before, "a story asks the network nothing");
+                let a = seat.backward(&hand, f64::NEG_INFINITY, &mut ChaCha8Rng::seed_from_u64(k));
+                let (Some(a), Some(b)) = (a, b) else {
+                    // A story the seat's choices rule out (a win passed up) is
+                    // dropped by `backward` only.
+                    continue;
+                };
+                assert_eq!(a.hand, b.hand);
+                assert_eq!(a.draws, b.draws, "position {}, seat {s}", p.id);
+                assert_eq!(a.deal, b.deal);
+                assert_eq!(a.log_prop.to_bits(), b.log_prop.to_bits());
+                assert_eq!(a.log_mult.to_bits(), b.log_mult.to_bits());
+                assert_eq!(b.log_like, 0.0);
+                assert!(a.log_like <= 0.0);
+                compared += 1;
+            }
+        }
+    }
+    assert!(compared >= 12, "only {compared} stories compared");
+}
+
+#[test]
 fn the_walls_weighed_together_weigh_what_each_weighs_alone() {
     // `Record::log_weights` puts all the walls' factors through the network
     // at once and asks a factor two walls share once: each wall's weight must
