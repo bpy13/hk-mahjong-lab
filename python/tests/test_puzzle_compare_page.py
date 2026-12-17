@@ -1,5 +1,5 @@
 """`experiments/puzzle_compare_page.py`: tile names, the app's grades, tie-breaks, verdicts, what
-another seat shows, each figure's spread and the JSON export."""
+another seat shows, each figure's 95 % range, the too-close marks and the JSON export."""
 
 import importlib.util
 import json
@@ -57,11 +57,11 @@ def test_times_and_stages() -> None:
     assert [pcp.stage_of(d) for d in (23, 24, 47, 48)] == ["early", "middle", "middle", "late"]
 
 
-def _verdict(today: list[float], best: dict[str, int]) -> str:
+def _verdict(today: list[float], best: dict[str, int], close: np.ndarray | None = None) -> str:
     key = np.array([10.0, 0.0, -20.0])
     halves = (np.array([12.0, 0.0, -18.0]), np.array([8.0, 0.0, -22.0]))
     values = {"key": key, "own": key, "today": np.array(today), "t59": np.array(today)}
-    return pcp.verdict([0, 9, 31], values, best, halves, pcp.tile_name, LINES, "blunder")
+    return pcp.verdict([0, 9, 31], values, best, halves, pcp.tile_name, LINES, "blunder", close)
 
 
 def test_verdict_when_all_agree() -> None:
@@ -80,6 +80,9 @@ def test_verdict_groups_picks_and_names_the_kindest_miss() -> None:
         "halves: 0.0 and 0.0 against 12.0 and 8.0). Today's review grades 白 很好 (great); the "
         "key grades it 大錯 (blunder): -20.0 points against 10.0 for 一萬."
     )
+    # A move the key cannot tell from its best has no firm grade there: it is not named.
+    unsure = _verdict([-5.0, 0.0, -0.4], best, np.array([False, False, True]))
+    assert unsure.endswith("against 12.0 and 8.0).") and "白" not in unsure
 
 
 def test_quick_gaps_become_expected_points() -> None:
@@ -102,6 +105,34 @@ def test_a_figure_carries_its_spread() -> None:
     assert two is not None and np.allclose(two, [np.sqrt(2.0), 0.0])
     assert pcp.pm(np.array([1.94, np.nan]), 0) == " ±1.9"
     assert pcp.pm(np.array([1.94, np.nan]), 1) == "" and pcp.pm(None, 0) == ""
+
+
+def test_a_95_percent_range_and_the_moves_too_close_to_call() -> None:
+    rows = np.array([[1.0, 4.0], [3.0, 4.0], [5.0, 4.0], [7.0, 4.0]])
+    se = pcp.mean_se(rows)
+    # A mean over layouts: 1.96 standard errors; the mean of two halves' means takes both.
+    assert np.allclose(pcp.mean_range([rows]), 1.96 * se)
+    assert np.allclose(pcp.mean_range([rows, rows]), 1.96 * se / np.sqrt(2))
+    # Few repeat runs: Student's t in place of 1.96 (nine runs: 2.306); many runs: 1.96.
+    assert (pcp.t95(1), pcp.t95(8), pcp.t95(30), pcp.t95(31)) == (12.706, 2.306, 2.042, 1.96)
+    assert np.isnan(pcp.t95(0))
+    runs = [np.array([1.0, 2.0]), np.array([3.0, 2.0]), np.array([2.0, 2.0])]
+    got = pcp.run_range(runs)
+    assert got is not None and np.allclose(got, [4.303 * 1.0, 0.0])
+    assert pcp.run_range(runs[:1]) is None and pcp.run_gap_range(runs[:1], 0) is None
+    # A gap's range comes from each layout's (or run's) own difference: two moves that rise and
+    # fall together have a narrow one, however wide their own ranges.
+    pair = np.array([[10.0, 8.0, 0.0], [30.0, 29.0, 0.0], [50.0, 47.0, 0.0], [70.0, 68.0, 0.0]])
+    gap = pcp.gap_range([pair], 0)
+    assert gap[0] == 0.0 and np.isclose(gap[1], 1.96 * np.std([2, 1, 3, 2], ddof=1) / 2)
+    assert gap[1] < pcp.mean_range([pair])[0] / 10
+    run_gap = pcp.run_gap_range(runs, 1)
+    assert run_gap is not None and np.allclose(run_gap, [4.303 * 1.0, 0.0])
+    # Too close to call: the gap to the best move is inside the gap's range. Never the best itself.
+    values = np.array([10.0, 9.0, 4.0])
+    assert pcp.too_close(values, 0, np.array([0.0, 1.5, 1.5])).tolist() == [False, True, False]
+    assert pcp.too_close(values, 0, np.array([0.0, 0.5, np.nan])).tolist() == [False, False, False]
+    assert pcp.too_close(values, 0, None) is None
 
 
 def test_a_repeat_runs_level_is_its_own_play_outs_or_todays() -> None:
@@ -147,19 +178,18 @@ def test_the_keys_lead_carries_the_spread_of_the_gap() -> None:
     assert np.isclose(se, np.sqrt(2 * half**2) / 2) and se < pcp.mean_se(pa)[0] / 10
     assert pcp.key_lead(pa[:, :1], pb[:, :1], 0) is None
     words = pcp.lead_words([0, 9, 31], 0, lead, pcp.tile_name)
-    want = "The key puts 一萬 2.0 ±0.3 points ahead of its second choice, 一筒: "
-    assert words == want + "clear of that spread."
-    # A lead under twice its spread is called not settled; no lead gives no sentence.
+    want = "The key puts 一萬 2.0 points ahead of its second choice, 一筒 "
+    assert words == want + "(95 % range +1.4 to +2.6): clear."
+    # A lead whose 95 % range reaches 0 is too close to call; no lead gives no sentence.
     close = pcp.lead_words([0, 9, 31], 0, (1, 2.0, 1.7), pcp.tile_name)
-    assert close.endswith(
-        "2.0 ±1.7 points ahead of its second choice, 一筒: under twice that "
-        "spread, so the two are not settled."
-    )
+    assert close == want + "(95 % range -1.3 to +5.3): too close to call."
+    assert pcp.signed(-0.04) == "+0.0" and pcp.signed(2.25) == "+2.2"
     assert pcp.lead_words([0, 9, 31], 0, None, pcp.tile_name) == ""
     # The puzzle's data carries the sentence, and the plain list ends the verdict with it.
     pz = {**_puzzle(), "lead": (1, 10.0, 1.5)}
     said = (
-        "The key puts 一萬 10.0 ±1.5 points ahead of its second choice, 一筒: clear of that spread."
+        "The key puts 一萬 10.0 points ahead of its second choice, 一筒 "
+        "(95 % range +7.1 to +12.9): clear."
     )
     assert pcp.puzzle_data(1, pz, LINES, "blunder", pcp.tile_name)["lead"] == said
     assert pcp.puzzle_data(1, _puzzle(), LINES, "blunder", pcp.tile_name)["lead"] == ""
@@ -180,7 +210,13 @@ def test_the_table_shows_the_spread_and_one_hands_swing() -> None:
     assert "<td class='sw'>95</td>" in t and "<td class='sw'>81</td>" in t
     # Without them the table is as before: no ± and no last column.
     plain = pcp.grades_table([0, 9], values, best, LINES, "blunder", pcp.tile_html)
-    assert "±" not in plain and "swing" not in plain
+    assert "±" not in plain and "swing" not in plain and "?" not in plain
+    # A move too close to its column's best to call: its grade and the best move's end in a ?.
+    close = {"key": np.array([False, True]), "today": np.array([False, False])}
+    t = pcp.grades_table([0, 9], values, best, LINES, "blunder", pcp.tile_html, close=close)
+    assert '<span class="gw best unsure">★ 最佳?</span>' in t
+    assert '<span class="gw blunder unsure">大錯?</span>' in t
+    assert '<span class="gw best">★ 最佳</span>' in t and t.count("unsure") == 2
 
 
 def test_another_seat_shows_no_hidden_tiles() -> None:
@@ -252,16 +288,19 @@ def test_puzzle_data_is_plain_json_from_the_players_view() -> None:
     assert d["pending"] is False
     assert (d["key_layouts"], d["key_plays"]) == (512, 512)
     # No spread or swing was measured for this puzzle: the page gets none, not a zero.
-    assert key["spread"] is None and d["swing"] is None
+    assert key["spread"] is None and d["swing"] is None and key["close"] is None
     pz["spread"] = {"key": np.array([1.234, np.nan, 2.0])}
+    pz["close"] = {"key": np.array([False, True, False])}
     pz["swing"] = np.array([95.44, 80.0, 71.26])
     d = pcp.puzzle_data(2, pz, LINES, "blunder", pcp.tile_name)
     assert json.loads(json.dumps(d)) == d
     # Unrounded, so a page's one decimal is the plain list's; the swing in whole points.
     assert d["methods"][0]["spread"] == [1.234, None, 2.0] and d["methods"][1]["spread"] is None
+    assert d["methods"][0]["close"] == [False, True, False] and d["methods"][1]["close"] is None
     assert d["swing"] == [95, 80, 71]
     page = pcp.page_html([pz], LINES, "blunder", pcp.tile_html, pcp.tile_name)
-    assert "EV 10.0 ±1.2" in page and "± after a figure is its spread" in page
+    assert "EV 10.0 ±1.2" in page and "± after a figure is its 95 % range" in page
+    assert '<span class="gw best unsure">★ 最佳?</span>' in page
     assert "One hand's own result swings far more" in page
 
 
