@@ -13,6 +13,7 @@ its layouts draw the hidden tiles from those public facts (study note
 usage: python experiments/puzzle_compare_page.py out=<page.html> [data=<puzzles.json>]
        [lab=<folder holding runs/>] [ids=502,562,...] [key=<dir>,<dir>] [grids=<dir>,<dir>]
        [today=<rows>] [t59=<rows>] [positions=<positions.jsonl>] [old=<dir>,<dir>]
+       [today_runs=<rows>,<rows>] [t59_runs=<rows>,<rows>] [hands=<dir>,<dir>]
 Give out=, data= or both. data= writes the same puzzles as plain JSON (`puzzle_data`) for a page
 that draws its own table. Paths are relative to lab= (default: this repository). The first key or
 grid folder holding a position wins.
@@ -21,6 +22,17 @@ old= adds a fifth column, the old answer key: give key= the plan key's folder
 (`experiments/evkey_plan_key.py` writes `<out>/plan`) and old= the old player's on the same walls
 (`<out>/plain`). The old key let the network choose every later move; the plan key puts the
 seat's next discard right first.
+
+Each figure carries its spread where the stored results give one: how far it would move if that
+method ran again. For the answer keys and the look-ahead test that is the standard error over
+their layouts (`mean_se`); for a phone review the standard deviation over repeat runs with other
+seeds (`run_spread`; today_runs= and t59_runs= name their rows files, both in the same order of
+seeds: a run with no play-outs of its own takes its level from the same run of today's review,
+`repeat_points`). hands= names key folders whose files have a row a play-out (the key of 16
+December): from them the page gives one hand's swing, how far a single hand's result lies from
+the move's expected points. A puzzle's verdict ends with the key's lead over its second choice
+and that gap's own spread (`key_lead`: the two moves share their layouts, so the gap is
+steadier than their two spreads suggest).
 """
 
 from __future__ import annotations
@@ -42,6 +54,9 @@ DEFAULTS = {
     "today": "runs/evgap/t55-review.jsonl",
     "t59": "runs/evgap/t59-review-late-cut.jsonl",
     "positions": "runs/evcheck/positions.jsonl",
+    "hands": "runs/evgap/key/m0-mid7,runs/evgap/key/m0-bench",
+    "today_runs": "",
+    "t59_runs": "",
 }
 NUMBERS = "一二三四五六七八九"
 SUITS = "萬筒索"
@@ -53,10 +68,14 @@ RELATIVE = ("你", "下家", "對家", "上家")
 METHODS = (
     ("key", "Answer key", "expensive"),
     ("old", "Old answer key", "expensive"),
-    ("own", "Reading on the key's layouts", "expensive"),
+    ("own", "Look-ahead test", "expensive"),
     ("today", "Today's review", "quick"),
-    ("t59", "Task 59", "quick"),
+    ("t59", "Late-hand review", "quick"),
 )
+# The headings are plain names for a reader of the page: "Look-ahead test" is the network's
+# 4-discard reading on the key's own layouts, "Late-hand review" the plan's Task 59. A kind
+# is shown as where it runs.
+KIND_WORDS = {"expensive": "PC, offline", "quick": "phone, seconds"}
 GRADE_WORDS = {
     "best": "最佳",
     "great": "很好",
@@ -73,6 +92,12 @@ PENDING = (
 )
 
 Values = dict[str, np.ndarray]
+# One run of a quick method: each position's gaps by move, and each position's play-out points
+# by move where its rows hold them.
+Run = tuple[dict[int, dict[int, float]], dict[int, dict[int, float]]]
+# The key's best move against its second choice: the second choice's index among the legal
+# moves, the lead in points and the lead's spread.
+Lead = tuple[int, float, float]
 
 
 def grade_lines(root: Path = ROOT) -> tuple[list[tuple[str, float]], str]:
@@ -194,6 +219,60 @@ def verdict(
     return " ".join(parts)
 
 
+def mean_se(rows: np.ndarray) -> np.ndarray:
+    """The standard error of each move's mean over independent rows (one row a layout)."""
+    if len(rows) < 2:
+        return np.full(rows.shape[1], np.nan)
+    return rows.std(0, ddof=1) / np.sqrt(len(rows))
+
+
+def key_lead(pa: np.ndarray, pb: np.ndarray, best: int) -> Lead | None:
+    """The key's best move against its second choice. Both moves were played on the same
+    layouts, so the lead's spread is the standard error of each layout's own difference (a
+    half each, combined as the key's own spread): it can be well under what the two moves' own
+    spreads would suggest."""
+    val = (pa.mean(0) + pb.mean(0)) / 2
+    rest = [int(j) for j in np.argsort(-val, kind="stable") if int(j) != best]
+    if not rest:
+        return None
+    nxt = rest[0]
+    da, db = (h[:, [best]] - h[:, [nxt]] for h in (pa, pb))
+    se = float(np.sqrt(mean_se(da)[0] ** 2 + mean_se(db)[0] ** 2) / 2)
+    return nxt, float(val[best] - val[nxt]), se
+
+
+def lead_words(
+    legal: Sequence[int], best: int, lead: Lead | None, name: Callable[[int], str]
+) -> str:
+    """One sentence: how far the key's best move leads its second choice, with that gap's own
+    spread, and whether the spread settles the two (a lead of twice its spread or more)."""
+    if lead is None or not np.isfinite(lead[2]):
+        return ""
+    nxt, gap, se = lead
+    settled = "clear of that spread"
+    if gap < 2 * se:
+        settled = "under twice that spread, so the two are not settled"
+    return (
+        f"The key puts {name(legal[best])} {gap:.1f} ±{se:.1f} points ahead of its second "
+        f"choice, {name(legal[nxt])}: {settled}."
+    )
+
+
+def run_spread(runs: Sequence[np.ndarray]) -> np.ndarray | None:
+    """A quick method's spread: the standard deviation of each move's points over repeat runs
+    (other seeds). Fewer than two runs give none."""
+    if len(runs) < 2:
+        return None
+    return np.std(np.array(runs, float), axis=0, ddof=1)
+
+
+def pm(spread: np.ndarray | None, i: int) -> str:
+    """` ±1.9` to follow move `i`'s figure; nothing where the spread is not known."""
+    if spread is None or not np.isfinite(spread[i]):
+        return ""
+    return f" ±{spread[i]:.1f}"
+
+
 def seat_html(view: dict[str, Any], seat: int, me: int) -> str:
     """One seat as the player at `me` sees it."""
     rel = (seat - me) % 4
@@ -239,11 +318,15 @@ def grades_table(
     lines: Sequence[tuple[str, float]],
     worst: str,
     move_html: Callable[[int], str],
+    spread: dict[str, np.ndarray] | None = None,
+    swing: np.ndarray | None = None,
 ) -> str:
     """Rows are the legal moves in the key's order; each cell the grade and the move's expected
-    points by that method (not its gap to the best move)."""
+    points by that method (not its gap to the best move), with the figure's spread where it is
+    known. `swing` adds a last column: how far one hand's own result lies from those points."""
+    spread = spread or {}
     heads = "".join(
-        f"<th>{html.escape(h)}<br><small>{kind}</small></th>"
+        f"<th>{html.escape(h)}<br><small>{KIND_WORDS[kind]}</small></th>"
         for m, h, kind in METHODS
         if m in values
     )
@@ -259,11 +342,18 @@ def grades_table(
             star = "★ " if i == best[m] else ""
             cells.append(
                 f'<td><span class="gw {word}">{star}{GRADE_WORDS[word]}</span>'
-                f"<small>{word} · EV {v[i]:.1f}</small></td>"
+                f"<small>{word} · EV {v[i]:.1f}{pm(spread.get(m), i)}</small></td>"
             )
+        if swing is not None:
+            cells.append(f"<td class='sw'>{swing[i]:.0f}</td>")
         body.append("<tr>" + "".join(cells) + "</tr>")
+    last = (
+        "<th>One hand's swing<br><small>points, either side</small></th>"
+        if swing is not None
+        else ""
+    )
     return (
-        f'<table class="g"><thead><tr><th>Move</th>{heads}</tr></thead>'
+        f'<table class="g"><thead><tr><th>Move</th>{heads}{last}</tr></thead>'
         f"<tbody>{''.join(body)}</tbody></table>"
     )
 
@@ -289,7 +379,12 @@ def puzzle_html(
     if pz.get("pending"):
         head += f'<p class="meta pending">{PENDING}</p>'
     say = verdict(legal, pz["values"], pz["best"], pz["halves"], move_name, lines, worst)
-    grades = grades_table(legal, pz["values"], pz["best"], lines, worst, move_html)
+    lead = lead_words(legal, pz["best"]["key"], pz.get("lead"), move_name)
+    if lead:
+        say = f"{say} {lead}"
+    grades = grades_table(
+        legal, pz["values"], pz["best"], lines, worst, move_html, pz.get("spread"), pz.get("swing")
+    )
     return (
         f'<section class="puzzle">{head}<p class="verdict">{html.escape(say)}</p>'
         f'<div class="table">{table}</div>{grades}</section>'
@@ -364,6 +459,7 @@ table{border-collapse:collapse;width:100%}
 .g th small{font-weight:400;color:#777}
 .g td small{display:block;color:#777;font-size:11px}
 .g td.mv{white-space:nowrap}
+.g td.sw{color:#555;font-size:13px}
 .gw{display:inline-block;padding:1px 7px;border-radius:9px;font-size:14px}
 .gw.best{background:#1b7f3b;color:#fff;font-weight:700}
 .gw.great{background:#cdebdc}.gw.good{background:#e3f2d3}.gw.inaccuracy{background:#fff0bf}
@@ -388,57 +484,89 @@ def page_html(
     lay = sorted({pz["key_layouts"] for pz in puzzles})
     layouts = f"{lay[0]}" if len(lay) == 1 else f"{lay[0]} to {lay[-1]}"
     walls = max(pz.get("key_plays", pz["key_layouts"]) // pz["key_layouts"] for pz in puzzles)
-    again = f" (a layout is played on up to {walls} walls)" if walls > 1 else ""
+    again = (
+        f" (a layout is played up to {walls} times, each on a fresh shuffle of the wall)"
+        if walls > 1
+        else ""
+    )
     secs = [pz["key_seconds"] for pz in puzzles]
     took = f"From {pc_time(min(secs))} to {pc_time(max(secs))} of PC time for one decision here."
     if any("old" in pz["values"] for pz in puzzles):
         # The plan key (`experiments/evkey_plan_key.py`) beside the key it replaces.
         ref = "the old key"
         keys = (
-            "<div><b>Answer key</b><small>Expensive. Every move played to the end of the hand, "
-            f"on {layouts} layouts of the hidden tiles drawn to fit what you have seen{again}. "
-            "After the move, the seat's next discard is the network's own or one named tile, "
-            "whichever scores more on the other half of the layouts; then the network plays "
-            f"every seat. {took} The reference the grades below are measured against."
-            "</small></div>"
-            "<div><b>Old answer key</b><small>Expensive. The same play-outs with the network "
-            "choosing that next discard too. A move then also paid for what the network does a "
+            "<div><b>Answer key</b><small>PC, offline; the reference. After each move the bot "
+            f"plays every seat to the end of the hand, on {layouts} layouts{again}. The "
+            "seat's next discard is the bot's own or one named tile, whichever scores more on "
+            f"the other half of the layouts. {took}</small></div>"
+            "<div><b>Old answer key</b><small>PC, offline. The same play-outs with the bot "
+            "choosing that next discard too. A move then also paid for what the bot does a "
             "turn later, such as keeping a pair it should break.</small></div>"
         )
     else:
         ref = "the key"
         keys = (
-            "<div><b>Answer key</b><small>Expensive. Every move played to the end of the hand by "
-            f"the network, on {layouts} layouts of the hidden tiles drawn to fit what you have "
-            f"seen. {took} The reference the scores below are measured against.</small></div>"
+            "<div><b>Answer key</b><small>PC, offline; the reference. After each move the bot "
+            f"plays every seat to the end of the hand, on {layouts} layouts. {took}"
+            "</small></div>"
         )
     methods = (
         f"{keys}"
-        "<div><b>Reading on the key's layouts</b><small>Expensive. The network looks four "
-        f"discards ahead on {OWN_LAYOUTS} of the key's layouts. Scores 0.89 on {ref} over "
-        "every move. It needs the key's layouts, and drawing those takes most of the key's "
-        "PC time.</small></div>"
-        f"<div><b>Today's review</b><small>Quick: seconds on the phone. Scores 0.735 on {ref} "
-        "over every move.</small></div>"
-        "<div><b>Task 59</b><small>Quick. From the 48th discard the network looks four discards "
-        "ahead on 128 layouts a phone network draws; before that, Task 57's result head. "
-        f"Scores 0.81 on {ref} (mean of three runs; this page shows the first).</small></div>"
+        "<div><b>Look-ahead test</b><small>PC, offline. The bot looks four discards ahead, "
+        f"then judges the position, on {OWN_LAYOUTS} of the answer key's layouts: what a short "
+        f"look-ahead can do with good guesses of the hidden hands. Scores 0.89 on {ref} over "
+        "every move. No phone can run it: drawing those layouts takes most of the key's PC "
+        "time.</small></div>"
+        "<div><b>Today's review</b><small>On the phone, in seconds: what the app's review "
+        "uses now. It mixes a four-discard look-ahead with quick play-outs by simple bots "
+        "and rates no move above the bot's first choice. "
+        f"Scores 0.735 on {ref} over every move.</small></div>"
+        "<div><b>Late-hand review</b><small>On the phone, in seconds; not in the app yet. "
+        "From the 48th discard the bot itself looks four discards ahead, on 128 layouts a "
+        "second small network draws; before that it is today's review with a judge of "
+        f"positions trained on real results. Scores 0.81 on {ref} (mean of three runs; this "
+        "page shows the first).</small></div>"
     )
     cards = "".join(
         puzzle_html(n, pz, lines, worst, move_html, move_name) for n, pz in enumerate(puzzles, 1)
     )
+    spreads = ""
+    if any(pz.get("spread") for pz in puzzles):
+        spreads = (
+            '<p class="lines">± after a figure is its spread: how far the figure would move if '
+            "that grader ran again (for a PC grader one standard error over its layouts; for a "
+            "phone review the spread of repeat runs). Two moves of one column closer than about "
+            "twice their ± are not settled. That is a rule of thumb: a column's moves share its "
+            "layouts or its level, so the gap between two is often steadier than their two ± "
+            "suggest. Each puzzle's verdict gives the key's lead over its second choice with "
+            "that gap's own ±."
+        )
+        if any(pz.get("swing") is not None for pz in puzzles):
+            spreads += (
+                " One hand's own result swings far more: the last column gives how far a "
+                "single hand lands from the expected points, either side (the standard "
+                "deviation over the play-outs of the key of 16 December)."
+            )
+        spreads += "</p>"
     return (
         '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
-        "<title>Mahjong puzzles: expensive and quick grades</title>"
+        "<title>Mahjong puzzles: the PC's answer keys and the phone's reviews</title>"
         f"<style>{CSS}</style></head><body><main>"
-        "<h1>Mahjong puzzles: how the expensive and quick methods grade each move</h1>"
+        "<h1>Mahjong puzzles: how the PC's answer keys and the phone's reviews grade each "
+        "move</h1>"
         f'<p class="lead">{len(puzzles)} decisions from the benchmark\'s self-play hands, '
         "shown as the player to move sees them. Each cell gives the move's expected points "
         "for the hand (EV) by that method, and the grade of its gap to that method's own best "
-        "move (★). Rows follow the answer key's order. Today's review and Task 59 store gaps: "
-        "their best move takes the points of today's review's own play-outs.</p>"
+        "move (★). Rows follow the answer key's order. Compare points down a column, not "
+        "across columns: each grader fills in the rest of the hand its own way, so its level "
+        "differs. The two phone reviews store gaps: their best move takes the points of "
+        "today's review's own quick play-outs.</p>"
         f'<div class="methods">{methods}</div>'
+        '<p class="lines">The bot is the app\'s network. A layout is one guess of the three '
+        "hands you cannot see, drawn to fit what you have seen. A score says how closely a "
+        "grader's point gaps between moves match the key's: 1 is a perfect match.</p>"
+        f"{spreads}"
         f'<p class="lines">Grades, as in the app: {html.escape(line_text)}. '
         "A red cell in the summary is a best move that differs from the answer key's.</p>"
         f"{summary_html(puzzles, move_html)}{cards}"
@@ -458,9 +586,21 @@ def puzzle_data(
     move_name: Callable[[int], str],
 ) -> dict[str, Any]:
     """Puzzle `n` as plain JSON for a page that draws its own table: the deciding seat's view and,
-    per method, each move's value, its loss against that method's best and the app's grade.
+    per method, each move's value, its loss against that method's best, the app's grade and the
+    value's spread (`None` where it is not known); `swing` is one hand's own swing a move, in
+    whole points. Values and spreads go out unrounded, so a page that shows them to one decimal
+    shows what `grades_table` shows. `lead` is the sentence on the key's lead over its second
+    choice ("" where it is not known).
     Another seat's concealed set goes out face down (tiles `None`), as `seat_html` shows it."""
     view, me, legal = pz["view"], pz["seat"], pz["legal"]
+    spread = pz.get("spread") or {}
+    swing = pz.get("swing")
+
+    def plain(x: np.ndarray | None) -> list[float | None] | None:
+        if x is None:
+            return None
+        return [float(v) if np.isfinite(v) else None for v in x]
+
     methods = []
     for m, heading, kind in METHODS:
         if m not in pz["values"]:
@@ -473,9 +613,10 @@ def puzzle_data(
                 "name": heading,
                 "kind": kind,
                 "best": b,
-                "value": [round(float(x), 2) for x in v],
+                "value": [float(x) for x in v],
                 "loss": [round(x, 2) for x in loss],
                 "grade": [grade(i == b, x, lines, worst) for i, x in enumerate(loss)],
+                "spread": plain(spread.get(m)),
             }
         )
 
@@ -498,6 +639,8 @@ def puzzle_data(
         "moves": [{"code": int(m), "name": move_name(m)} for m in legal],
         "methods": methods,
         "verdict": verdict(legal, pz["values"], pz["best"], pz["halves"], move_name, lines, worst),
+        "lead": lead_words(legal, pz["best"]["key"], pz.get("lead"), move_name),
+        "swing": None if swing is None else [int(f"{float(x):.0f}") for x in swing],
         "view": {
             "hand": [int(t) for t in view["hand"]],
             "last_drawn": None if drawn is None else int(drawn),
@@ -524,14 +667,17 @@ def _rows(path: Path, ids: set[int]) -> dict[int, dict[int, float]]:
 
 
 def _fulls(path: Path, ids: set[int]) -> dict[int, dict[int, float]]:
-    """Each move's own points where the rows hold them (`full`: today's review's play-outs)."""
+    """Each move's own points where the rows hold them (`full`: today's review's play-outs; the
+    late-hand review makes none late in the hand and writes null)."""
     out = {}
     for line in path.read_text(encoding="utf-8").splitlines():
         if line.strip():
             r = json.loads(line)
             if int(r["id"]) in ids:
                 out[int(r["id"])] = {
-                    int(m["move"]): float(m["full"]) for m in r["moves"] if "full" in m
+                    int(m["move"]): float(m["full"])
+                    for m in r["moves"]
+                    if m.get("full") is not None
                 }
     return out
 
@@ -544,6 +690,27 @@ def with_points(gaps: np.ndarray, legal: Sequence[int], full: dict[int, float]) 
     if legal[top] not in full:
         return gaps
     return gaps - gaps[top] + full[legal[top]]
+
+
+def repeat_points(
+    pid: int, legal: Sequence[int], own: Sequence[Run], today: Sequence[Run]
+) -> list[np.ndarray]:
+    """A quick method's expected points in each of its repeat runs (other seeds). A run's level
+    is its own play-outs' where its rows hold them; otherwise (the late-hand review late in the
+    hand) those of the same run of today's review, as the page's own figure borrows them. A run
+    with no level, or without every move, is left out."""
+    out = []
+    for i, (gaps_by_id, fulls) in enumerate(own):
+        r = gaps_by_id.get(pid)
+        if r is None or not all(x in r for x in legal):
+            continue
+        gaps = np.array([r[x] for x in legal], float)
+        top = legal[int(np.argmax(gaps))]
+        sources = (fulls.get(pid), today[i][1].get(pid) if i < len(today) else None)
+        level = next((s for s in sources if s and top in s), None)
+        if level is not None:
+            out.append(with_points(gaps, legal, level))
+    return out
 
 
 def layout_count(half: dict[str, Any]) -> int:
@@ -579,33 +746,55 @@ def load_puzzle(
     core: Any,
     positions: dict[int, dict[str, Any]],
     rows: dict[str, dict[int, dict[int, float]]],
+    runs: dict[str, list[Run]] | None = None,
 ) -> dict[str, Any]:
     keyf = _first([lab / d for d in args["key"].split(",")], f"pos-{pid:05d}.json")
     if keyf is None:
         raise SystemExit(f"position {pid}: no answer key file")
     k = json.loads(keyf.read_text(encoding="utf-8-sig"))
     legal = [int(m) for m in k["legal"]]
-    a, b = (np.array(h["points"], float).mean(0) for h in k["halves"][:2])
+    pa, pb = (np.array(h["points"], float) for h in k["halves"][:2])
+    a, b = pa.mean(0), pb.mean(0)
     prior = np.array(k["model_logp"], float)
     values: Values = {"key": (a + b) / 2}
+    # The key is the mean of its two halves' means: half the root of their summed squares.
+    spread: Values = {"key": np.sqrt(mean_se(pa) ** 2 + mean_se(pb) ** 2) / 2}
     oldf = _first([lab / d for d in args.get("old", "").split(",") if d], f"pos-{pid:05d}.json")
     if oldf is not None:
         o = json.loads(oldf.read_text(encoding="utf-8-sig"))
         if [int(m) for m in o["legal"]] == legal:
-            values["old"] = np.concatenate(
-                [np.array(h["points"], float) for h in o["halves"][:2]]
-            ).mean(0)
+            both = np.concatenate([np.array(h["points"], float) for h in o["halves"][:2]])
+            values["old"] = both.mean(0)
+            spread["old"] = mean_se(both)
     gridf = _first([lab / d for d in args["grids"].split(",")], f"grid-{pid:05d}.json")
     if gridf is not None:
         g = json.loads(gridf.read_text(encoding="utf-8"))
         if [int(m) for m in g["moves"]] == legal:
             d4 = np.array(g["sources"]["belief"]["net"]["d4"], float)
-            values["own"] = d4[: len(d4) // 2][:OWN_LAYOUTS].mean(0)
+            read = d4[: len(d4) // 2][:OWN_LAYOUTS]
+            values["own"] = read.mean(0)
+            spread["own"] = mean_se(read)
     for m in ("today", "t59"):
         r = rows[m].get(pid)
         if r is not None and all(x in r for x in legal):
             gaps = np.array([r[x] for x in legal], float)
-            values[m] = with_points(gaps, legal, rows.get("full", {}).get(pid, {}))
+            full = rows.get("full", {}).get(pid, {})
+            values[m] = with_points(gaps, legal, full)
+            every = runs or {}
+            s = run_spread(repeat_points(pid, legal, every.get(m, []), every.get("today", [])))
+            if s is not None:
+                spread[m] = s
+    # One hand's own swing: the standard deviation over the play-outs of a key file that has a
+    # row a play-out (the plan key's files have a row a layout and name their `plays`).
+    swing = None
+    handf = _first([lab / d for d in args.get("hands", "").split(",") if d], f"pos-{pid:05d}.json")
+    if handf is not None:
+        hk = json.loads(handf.read_text(encoding="utf-8-sig"))
+        single = not any("plays" in h for h in hk["halves"][:2])
+        if single and [int(m) for m in hk["legal"]] == legal:
+            swing = np.concatenate([np.array(h["points"], float) for h in hk["halves"][:2]]).std(
+                0, ddof=1
+            )
     p = positions[pid]
     s = core.HkState.from_wall(p["wall"])
     for act in p["actions"]:
@@ -634,6 +823,9 @@ def load_puzzle(
         "discards": int(p["discards"]),
         "legal": legal,
         "values": values,
+        "spread": spread,
+        "swing": swing,
+        "lead": key_lead(pa, pb, best["key"]),
         "best": best,
         "halves": (a, b),
         "view": view,
@@ -663,7 +855,13 @@ def main(argv: Sequence[str]) -> int:
                 positions[int(v["id"])] = v
     rows = {m: _rows(lab / args[m], want) for m in ("today", "t59")}
     rows["full"] = _fulls(lab / args["today"], want)
-    puzzles = [load_puzzle(i, lab, args, core, positions, rows) for i in ids]
+    runs = {
+        m: [
+            (_rows(lab / f, want), _fulls(lab / f, want)) for f in args[f"{m}_runs"].split(",") if f
+        ]
+        for m in ("today", "t59")
+    }
+    puzzles = [load_puzzle(i, lab, args, core, positions, rows, runs) for i in ids]
     mark_pending(puzzles)
     lines, worst = grade_lines()
 
