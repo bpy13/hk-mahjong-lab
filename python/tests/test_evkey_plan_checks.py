@@ -141,6 +141,17 @@ def test_an_open_move_is_real_on_all_layouts_but_not_chosen_on_both_halves() -> 
     assert chk.open_moves([pos], 1.5, 2.0, 8.0)[0] == []
     # At a guard both halves pass, the move is settled.
     assert chk.open_moves([pos], 0.5, 2.0, 5.0)[1:] == (3, 2)
+    # Two more plays of move 0 alone (layouts 0 and 1 of half 0, the same gains): its own
+    # plays count them, so a move that has had its extra sets shows.
+    a["more"] = {
+        0: {
+            "layout": np.array([0, 1]),
+            "plain": np.array([10.0, 10.0]),
+            "then": np.array([[19.0], [21.0]]),
+        }
+    }
+    again = chk.open_moves([pos], 1.5, 2.0, 5.0)[0]
+    assert [(r["move"], r["plays"], r["gain"]) for r in again] == [(0, 10, 7.0)]
 
 
 def test_the_placebo_keeps_every_edges_size_and_flips_a_play_as_one() -> None:

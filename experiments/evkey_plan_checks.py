@@ -27,8 +27,10 @@ found on, the natural plan at a low guard loses points, so the key treats every 
     ... cmd=open plan=<dir>[,<dir>] [guard=1.5] [z=2] [gain=5]
 
 The moves whose best plan is real on all layouts together (its z and gain at least those) but
-is not chosen on both halves at the guard. Their positions get more play-outs (`evkey cmd=plan
-seed=`), once; all sets together then decide by the same rule.
+is not chosen on both halves at the guard. They get more play-outs, once (`evkey cmd=plan
+seed=`: the whole position again, or with `moves=` the open moves alone); all sets together
+then decide by the same rule. A line gives the move's own number of plays, so a move that
+has had its sets shows.
 
     ... cmd=placebo plan=<dir>[,<dir>] key=<dir>[,<dir>] [guards=0.5,1.5,2,2.5] [runs=100]
 
@@ -264,12 +266,15 @@ def open_moves(
     """The open moves, the number of moves and how many have a plan chosen on both halves.
 
     A move is open when a plan is real on all layouts together (z at least `z_min`, gain at
-    least `gain_min`) and yet no plan is chosen on both halves at the guard.
+    least `gain_min`) and yet no plan is chosen on both halves at the guard. `plays` is the
+    move's own number of plays, its extra rows counted in.
     """
     found: list[dict[str, Any]] = []
     moves = settled = 0
     for pos in positions:
-        mean, se = pk.gains(whole(pos))
+        both = whole(pos)
+        mean, se = pk.gains(both)
+        own = pk.by_layout(both)[3].sum(0)
         halves = [pk.gains(h) for h in pos["halves"]]
         picks = [pk.choose(h, guard) for h in pos["halves"]]
         for j, m in enumerate(pos["moves"]):
@@ -296,7 +301,7 @@ def open_moves(
                     "z": float(z[x]),
                     "half_z": half_z,
                     "chosen_on": on,
-                    "plays": len(pos["halves"][0]["layout"]) + len(pos["halves"][1]["layout"]),
+                    "plays": int(own[j]),
                 }
             )
     return found, moves, settled
@@ -522,7 +527,7 @@ def show_open(positions: Sequence[dict[str, Any]], guard: float, z: float, gain:
             f"   position {r['id']:4d} {pk.move_name(r['move']):>6} then {pk.tile(r['plan']):>3}: "
             f"{r['gain']:+5.1f} (se {r['se']:.1f}, z {r['z']:.1f}); halves z "
             f"{r['half_z'][0]:+.1f} / {r['half_z'][1]:+.1f}; chosen on {r['chosen_on']}; "
-            f"{r['plays']} plays a move"
+            f"{r['plays']} plays of the move"
         )
     print("positions: " + ",".join(str(i) for i in sorted({r["id"] for r in found})))
 
