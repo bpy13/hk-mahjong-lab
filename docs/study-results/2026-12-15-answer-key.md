@@ -20,10 +20,10 @@ already previously told you".
 
 - **17 December: the key graded a move by the network's next discard too; the plan key puts
   that right** (section 13). In Puzzle 1 of the puzzle page (position 502) the key put 四筒 12.6
-  points under 二筒, and 18.3 when its play-outs are run again. On those second play-outs, with
-  the seat's next discard put right, the gap is 4.3 points (standard error 4.0). The plan key is
-  being made for all 204 positions; until it is whole, every score below is on the key of 16
-  December.
+  points under 二筒, and 15.8 on three sets of fresh play-outs. With the seat's next discard put
+  right the three good moves are level: 七萬 51.6, 四筒 51.3, 二筒 50.7 (二筒 less 四筒 -0.5, standard
+  error 2.5). In Puzzle 3, 白 led 南 by 34.3 and now trails it by 1.6 (3.2). The plan key is being
+  made for all 204 positions; until it is whole, every score below is on the key of 16 December.
 - **The new key reads no hidden tile.** For each decision it draws whole layouts in proportion
   to how likely they make the other seats' play (section 2). Where a seat's possible hands are
   few it lists them all; it samples only past 1,000,000 (3 of 85 late positions). A walk
@@ -1014,8 +1014,8 @@ and, told that the play-out player's later moves count in the grade of the move 
 **He is right, and the fault is in the key's method.** The key plays a move and then lets the
 network play every seat to the end (section 2), the deciding seat too. So a move's value also
 holds whatever the network does at that seat's later turns. In position 502 the seat holds a pair
-of 二筒 beside a sou hand. After 四筒 the network's own next discard scores 34.2 points; 二筒 as the
-next discard scores 48.1 on the same layouts. The key charged that difference to 四筒.
+of 二筒 beside a sou hand. After 四筒 the network's own later discards score 34.2 points; with 二筒
+as the next discard the same play-outs score 51.3. The key charged that difference to 四筒.
 
 **The plan key.** `evkey cmd=plan` plays every legal move again on the key's own layouts: once
 as the key does, and once for every tile kind X the seat holds as "this move, then X at the
@@ -1023,52 +1023,56 @@ seat's next discard, then the network in every seat". A move takes the value of 
 
 - The plan used on half a's layouts is chosen on half b's, and the other way round. The luck
   that picks a plan never counts in its value.
-- A plan is chosen only when it beats the network's own next discard by half a standard error
-  of the paired difference on the choosing half. With none, the move keeps the key's value.
+- A plan is chosen only when it beats the network's own next discard by 1.5 standard errors of
+  the paired difference on the choosing half. That figure is the guard; how it was set stands
+  below. With no plan chosen, the move keeps the key's value.
 - While a planned tile waits, the seat passes a pung or a kong on that tile: a seat that means
-  to throw 二筒 does not pung 二筒.
+  to throw 二筒 does not pung 二筒. A planned tile the seat does not hold waits until it is drawn.
 - A win is still declared whenever it is legal, as in the key.
 - A plan is one tile for every layout, so it reads nothing hidden, and a player at the table
   could follow it. The layouts are the key's, drawn from the public facts (section 2).
 
 `experiments/evkey_plan_key.py` turns the runs into key files that `evkey_score.py` reads:
 `<out>/plan` is the plan key and `<out>/plain` the old player on the same walls.
+`experiments/evkey_plan_checks.py` prints the checks of the rule that this section quotes.
 
-**Puzzle 1 (position 502, after 8 discards, 512 layouts).** The seat holds 七萬, 二筒 二筒, 四筒,
-一索, 二索 二索 二索, 八索, 九索 九索 and a pung of 五索. Expected points of the hand after each move:
-
-| move | old player, same play-outs | plan key | next discard by plan (half a / half b) |
-|---|---:|---:|---|
-| 七萬 | 31.4 | 52.8 | 二筒 / 二筒 |
-| 二筒 | 52.5 | 52.4 | 二筒 / 七萬 |
-| 四筒 | 34.2 | 48.1 | 二筒 / 二筒 |
-| 八索 | 14.9 | 24.0 | 二筒 / 二筒 |
-| 一索 | 9.9 | 17.9 | 二筒 / 二筒 |
-| 二索 | 3.6 | 14.0 | 二筒 / 二筒 |
-| 九索 | 13.6 | 13.6 | none |
-
-The plan runs play the key's layouts again with other random numbers, and both columns share
-them, so their difference is the method's alone. (The key's own file gives 二筒 47.9, 四筒 35.3 and
-七萬 34.2: 二筒 less 四筒 +12.6, standard error 4.5.) On the shared play-outs 二筒 less 四筒 was +18.3
-(4.7) and is +4.3 (4.0); 二筒 less 七萬 was +21.2 (4.8) and is -0.4 (3.9). The three moves that keep
-the sou hand now score alike, as the owner said: whichever goes first, 二筒 goes next.
-
-**Puzzle 3 (position 859, after 32 discards, 512 layouts).** The seat holds 四萬 四萬 四萬, 五萬,
-六萬 六萬, 九萬 九萬, 七索, 南, 白 白 and a pung of 一萬:
+**Puzzle 1 (position 502, after 8 discards).** The seat holds 七萬, 二筒 二筒, 四筒, 一索, 二索 二索 二索,
+八索, 九索 九索 and a pung of 五索. Expected points of the hand after each move, on 512 layouts, each
+played on three walls (1,536 play-outs a move):
 
 | move | old player, same play-outs | plan key | next discard by plan (half a / half b) |
 |---|---:|---:|---|
-| 南 | 39.0 | 76.2 | 白 / 白 |
-| 白 | 72.1 | 75.3 | 白 / 南 |
-| 七索 | 38.7 | 68.3 | 白 / 白 |
-| 五萬 | 44.8 | 44.5 | 五萬 / none |
-| 四萬 | 20.9 | 36.0 | 白 / 白 |
-| 九萬 | 25.3 | 25.6 | 七索 / none |
-| 六萬 | 24.4 | 21.7 | 白 / 六萬 |
+| 七萬 | 32.8 | 51.6 | 二筒 / 二筒 |
+| 四筒 | 34.2 | 51.3 | 二筒 / 二筒 |
+| 二筒 | 50.0 | 50.7 | none / 七萬 |
+| 八索 | 11.2 | 24.0 | 二筒 / 二筒 |
+| 一索 | 12.0 | 20.8 | 二筒 / 二筒 |
+| 二索 | 6.9 | 16.1 | 二筒 / 二筒 |
+| 九索 | 13.4 | 13.4 | none |
 
-The old player put 白 33.0 points (4.9) over 南 (the key's own file: 35.7). Those points belong
+Both columns share their play-outs, so their difference is the method's alone. (The key's own
+file gives 二筒 47.9, 四筒 35.3 and 七萬 34.2: 二筒 less 四筒 +12.6, standard error 4.5.) On the shared
+play-outs 二筒 less 四筒 was +15.8 (2.5) and is -0.5 (2.5); 二筒 less 七萬 was +17.2 (2.6) and is -0.9
+(2.0). The three moves that keep the sou hand score alike, as the owner said: whichever goes
+first, 二筒 goes next.
+
+**Puzzle 3 (position 859, after 32 discards; 512 layouts on three walls).** The seat holds 四萬
+四萬 四萬, 五萬, 六萬 六萬, 九萬 九萬, 七索, 南, 白 白 and a pung of 一萬:
+
+| move | old player, same play-outs | plan key | next discard by plan (half a / half b) |
+|---|---:|---:|---|
+| 南 | 40.1 | 76.1 | 白 / 白 |
+| 白 | 74.5 | 74.5 | none |
+| 七索 | 40.8 | 74.1 | 白 / 白 |
+| 五萬 | 48.6 | 51.1 | 五萬 / 五萬 |
+| 四萬 | 23.5 | 31.5 | 白 / 白 |
+| 六萬 | 24.7 | 25.4 | 白 / none |
+| 九萬 | 23.3 | 23.3 | none |
+
+The old player put 白 34.3 points (2.9) over 南 (the key's own file: 35.7). Those points belong
 to breaking the pair of 白, which the network does not do a turn later. With the next discard put
-right, 白 less 南 is -0.9 (5.1).
+right, 白 less 南 is -1.6 (3.2) and 白 less 七索 +0.4 (2.8). (五萬's plan: a 五萬 drawn later goes
+straight out again.)
 
 **Position 851 (after 25 discards, 512 layouts).** The seat holds a sou hand (一索, 三索, 五索 五索
 五索, 六索, 七索, 八索, 九索), a pair of 發 and the loose tiles 九萬, 東 and 中:
@@ -1079,59 +1083,150 @@ right, 白 less 南 is -0.9 (5.1).
 | 中 | 29.2 | 52.2 | 發 / 發 |
 | 九萬 | 29.4 | 49.4 | 發 / 發 |
 | 東 | 29.4 | 48.9 | 發 / 發 |
-| 一索 | 21.5 | 21.6 | none / 九萬 |
+| 一索 | 21.5 | 21.5 | none |
 | 六索 | 21.1 | 21.1 | none |
+| 八索 | 20.2 | 20.2 | none |
 | 九索 | 19.9 | 19.9 | none |
-| 八索 | 20.2 | 19.8 | none / 八索 |
-| 五索 | 17.7 | 15.8 | 中 / 東 |
-| 七索 | 10.7 | 12.6 | 發 / 東 |
-| 三索 | 13.8 | 11.1 | 東 / 九萬 |
+| 五索 | 17.7 | 17.7 | none |
+| 三索 | 13.8 | 13.8 | none |
+| 七索 | 10.7 | 12.4 | 中 / none |
 
 發 led the three loose tiles by 6.0 to 6.2 points (4.2 to 4.4; the key's own file: 12.7 to 17.2)
 and leads them by 0.5 to 3.7 (4.5 to 5.6). Every good line throws one 發 within two discards. The
 old player did not, so each loose tile lost about 20 points for it.
 
 **Position 142 (after 32 discards, 256 layouts)** is a claim: pung or pass. The old player gave
-pass 15.3 and the pung 9.5; the plan key gives 13.2 and 10.2. No plan pays there (the pung's
+pass 15.3 and the pung 9.5; the plan key gives 15.3 and 10.2. No plan pays there (the pung's
 +0.8 has a standard error of 3.1), so that gap was not the next discard's.
 
-**Fewer layouts lose little.** 144 of the 204 positions have 128 layouts a half, not 256. Drawing
-128 a half from the 256 of positions 502 and 859 keeps 83 % and 94 % of the correction on the
-moves corrected by 5 points or more; 64 a half keep 54 % and 93 %.
+**The six other puzzles** (positions 573, 418, 591, 158, 45 and 434) keep their values: no
+move's value moves by more than 3.5 points. Only 434's 二筒 moves by more than twice its standard
+error (-12.8 to -10.3, standard error 1.0). Puzzle 5 (591) has one open move (below).
+
+**Late in a hand the next discard is the dangerous one (positions 53 and 602).** Position 53
+(after 63 discards, 256 layouts):
+
+| move | old player, same play-outs | plan key | next discard by plan (half a / half b) |
+|---|---:|---:|---|
+| 一萬 | -83.1 | -27.2 | 發 / 發 |
+| 五索 | -59.4 | -29.2 | 一萬 / 發 |
+| 發 | -32.2 | -29.8 | 五索 / 發 |
+| 西 | -101.9 | -38.4 | 西 / 發 |
+| 七筒 | -120.1 | -120.1 | none |
+
+七筒 is the network's first choice. After 一萬, 五索 or 西 the old player's next discard cost 30 to
+64 points; a safe tile next costs nothing. 發 less 一萬 was +50.9 (7.2) and is -2.6 (2.2); 發 less
+西 was +69.6 (8.2) and is +8.6 (4.5). In position 602 (after 60 discards, 256 layouts) 九萬 goes
+from -42.2 to -31.9 and 三索 from -49.5 to -32.2, both by "七萬 next"; 七萬 keeps -33.0, 南 -70.5 and
+西 -59.8. 七萬 less 三索 was +16.3 (3.4) and is -0.8 (2.1).
+
+**Not every gap is carry-forward (position 32, after 32 discards, 512 layouts).** 南 scores 95.1
+with the old player and 95.7 on the plan key. 二萬 goes from 24.0 to 61.9, 五萬 from 27.3 to 49.8,
+三萬 from 19.1 to 43.6 and 七萬 from 16.8 to 31.2, all four by "南 next"; 九萬 keeps 13.4. 南 less 二萬
+was +71.1 (4.2) and is +33.8 (4.9). Half of that gap was the next discard's. The other half is
+the move's own: 南 has to go now.
+
+**How strict the guard must be.** A loose guard lets luck choose plans. Luck never counts in a
+plan's value, since the other half grades it. But a plan chosen by luck is a forced discard, and
+a forced discard is on average worse than the network's own: such a pick pulls the move's value
+down. A strict guard misses real plans, which leaves the move's value down too. So the right
+guard is the one whose plans gain the most on the half that did not choose them
+(`evkey_plan_checks.py cmd=guard`). On the 38 positions done so far (288 moves):
+
+| guard | plans chosen (a move, a half) | their gain on the other half | of that, gains | losses | under the best by |
+|---:|---:|---:|---:|---:|---:|
+| 0.5 | 333 | +934 | +1,444 | -510 | 127 (standard error 71) |
+| 1.0 | 215 | +972 | +1,261 | -289 | 89 (44) |
+| 1.5 | 126 | +1,061 | +1,162 | -101 | the best |
+| 2.0 | 75 | +996 | +1,051 | -55 | 65 (30) |
+| 2.5 | 46 | +909 | +926 | -17 | 152 (39) |
+| 3.0 | 32 | +803 | +813 | -10 | 258 (45) |
+
+The key takes the strictest guard within one standard error of the best: 1.5. (The standard
+error is taken per layout, since a position's moves share their walls.) By the evidence on the
+choosing half, a move's best plan gains this much on the other half: z from 1.0 to 1.5, -1.1
+points (standard error 0.5); from 1.5 to 2.0, +1.0 (0.8); from 2.0 to 2.5, +3.8 (2.1); above 4,
++32.9. The whole key will fix the figure.
+
+**The choice itself adds almost nothing to the share that moved.** With a random sign on every
+play-out's (plan less no plan), no plan has a real gain. The gaps then "move" by 0.26 % of their
+second moment at guard 1.5, by 1.1 % at 0.5 and by 0.06 % at 2 (`cmd=placebo`, 40 runs).
+
+**A plan named beforehand earns no lower guard.** In the first 29 positions one plan carried
+nearly all real gains: "throw at the next discard the tile that is the best discard now" (the
+natural plan). There it gained on the other half even on weak evidence: +1.5 points (standard
+error 0.7) with z from 0 to 0.5. A sharper rule was written down before any further position was
+converted. By it the natural plan passes at any gain above zero, another plan at 3 standard
+errors. On the 9 positions converted afterwards the natural plan with z from 0 to 0.5 loses 2.9
+points (1.2) on the other half. The rule's picks lose 70 points there in all, where a guard of 1.5 for
+every plan gains 42 (`cmd=natural`). The first 29 had been picked for their carry-forward, so
+their weak evidence was better than it looked. The rule is rejected: every plan has the same
+guard.
+
+**More play-outs where one half misses a real plan.** A layout is the three other hands; every
+play-out draws its own wall. In position 502 at most 13 % of the spread of a move's points lies
+between layouts: the wall decides. So another wall on the same layouts (`seed=`) is nearly a
+fresh sample. The converter adds its rows, and a layout still counts once in every standard
+error.
+
+On its first 512 play-outs Puzzle 1's "四筒, then 二筒" passed the guard on one half only (+7.5
+points on one half, +20.2 on the other). 四筒 then took half of its correction and read 37.9,
+14.6 under 二筒. A plan missed on one half leaves the key between the old player and the truth.
+So a move is called open when a plan is real on all layouts together but is not chosen on both
+halves. Real means a z of 2 or more and 5 points or more. A position with an open move gets two
+more sets of play-outs, once, and all sets together decide by the same rule (`cmd=open`). So
+far: position 502 (three open moves, settled above), 591, 675 and 830. A plan picked on one half
+by luck does no such harm. It moves one half's values only, and the score multiplies the two
+halves' gaps, so that noise cancels on average.
+
+**Fewer layouts lose part of a correction.** 144 of the 204 positions have 128 layouts a half,
+not 256. Take 128 a half from the first set of positions 502, 859 and 851, and the moves
+corrected by 5 points or more keep 71 %, 93 % and 71 % of that set's correction. With 64 a half
+they keep 50 %, 74 % and 43 % (200 draws each). What is lost stays with the old player's value;
+the open-move rule is there to find it.
 
 **The cut list.** Every plan on every layout costs one play-out more per tile kind held: about
-eight times the key's own play-outs in these two positions. So for the other positions the plans
+eight times the key's own play-outs in positions 502 and 859. So for 172 positions the plans
 are cut to the four best discards by the key of 16 December (`evkey_plan_key.py sets=`, read by
 `evkey cmd=plan plans_file=`): a tile that is a poor discard now is a poor one a turn later. A
-claim, or a position with four legal discards or fewer, keeps every tile kind held. In the three
-positions above, 38 of the 40 chosen plans lie inside the cut list. The two outside were picked
-by noise: without them one move scores 2.2 points more and another 0.5, and no other value
-moves. The 29 other positions run with every plan will check the cut again.
+claim, or a position with four legal discards or fewer, keeps every tile kind held. Of the 18
+positions done with every plan, 14 have more than four legal discards. There 62 of the 74
+chosen plans lie inside the cut list, and with the cut list alone no move's value changes by 3
+points (the largest changes: 2.8 and 2.3; `cmd=cut`).
+
+**A later player that takes the network's top choice changes nothing.** `evkey cmd=plan
+later=top` makes the seat's free later choices the network's top-scoring move, where the key
+draws from its scores. On 14 positions (the eight puzzles and 851, 142, 53, 602, 279, 420) a
+move's value changes by +0.33 points on average (standard error 0.33), and 0.5 % of the gaps'
+second moment moves. The habit lies in what the network prefers, not in its dice. The key's
+player stays as it was.
 
 **What the plan key does not do.** It puts one later discard right. After it the network plays
-the seat again, so a habit two turns later still counts. How much is left is measured by making
-the chosen plans one step longer (`evkey cmd=plan chain_file=`, read back by
-`evkey_plan_key.py chain=`): each chosen plan is played as it is and with every tile kind as a
-second step, and the second step is chosen the same way. The other seats play as the network
+the seat again, so a habit two turns later still counts. The other seats play as the network
 does, as before: the key is still the EV at a table of such players. A plan is also one tile
 whatever the seat draws, where a player would look at the draw first. So the plan key gives a
 move no more than that player would get from the same discard.
 
-**The second step on Puzzle 1.** With each chosen plan made one step longer (512 layouts, the
-second step chosen the same way) the values are 四筒 53.4, 七萬 52.8, 二筒 51.8, 八索 24.0, 一索 21.1,
-二索 14.5 and 九索 14.5. Only 四筒 moves by more than its noise: after 四筒 and 二筒 the third discard
-is 七萬. 二筒 less 四筒 is now -1.6 (standard error 4.5) and 二筒 less 七萬 -1.0 (3.9): the three moves
-are level. The second step moves 1.6 % of the old gaps' second moment there, against 59 % for the
-first. So in this position one step took nearly all of the carry-forward.
+**A second corrected discard adds nothing so far.** `evkey cmd=plan chain_file=` plays each
+chosen plan as it is and with every tile kind as one more step; `evkey_plan_key.py chain=`
+chooses the second step the same way. In positions 502, 859, 53, 602 and 32 (first set of
+play-outs, guard 1.5) no second step is chosen on both halves, so none of the gaps moves again.
+The largest second steps on all layouts together are +8.3 points (z 2.3) in position 32 and +7.4
+(z 2.5) in position 53. One corrected discard takes nearly all of the carry-forward there, late
+in the hand too.
 
 **How to run it.**
 
 ```
 evkey cmd=plan net=<playing network> positions=<positions.jsonl> key=<key dir>;<key dir> \
-    out=<plan dir> ids=502,859 [plans_file=<cut list.json>] [chain_file=<plans.json>] [seed=1]
+    out=<plan dir> ids=502,859 [plans_file=<cut list.json>] [chain_file=<plans.json>] \
+    [seed=1] [later=top]
 python experiments/evkey_plan_key.py sets=<cut list.json> key=<key dir>,<key dir> top=4
 python experiments/evkey_plan_key.py plan=<plan dir>[,<plan dir>] key=<key dir>,<key dir> \
-    out=<out> parts=experiments/evkey_parts_bench.json show=502,859
+    out=<out> guard=1.5 parts=experiments/evkey_parts_bench.json show=502,859
+python experiments/evkey_plan_checks.py cmd=guard plan=<plan dir>[,<plan dir>]
+python experiments/evkey_plan_checks.py cmd=open plan=<plan dir>[,<plan dir>] guard=1.5
+python experiments/evkey_plan_checks.py cmd=changes made=<out> parts=...
 python experiments/evkey_score.py key=<out>/plan,<key dir>,<key dir> parts=... rows=...
 ```
 
@@ -1141,10 +1236,10 @@ the converter adds its rows to the first folder's.
 
 **Still running (17 December).** The plan key is made on the job queue in this order: the four
 positions where a kept pair made the gap (502, 859, 851, 142), the six other positions of the
-puzzle page, 22 more where the key preferred a move its own player would not choose, then the
-other 172 with the cut list, heaviest in the score first. The 32 run first hold 13 % of the
-key's weighted sum of gaps. The other 172 cost about 74 thread-hours by the key's own time per
-play-out; on a busy PC a play-out took 1.4 to 1.6 times as long. When they are done this section
-will give: how much of the key's gaps was carry-forward over all 204 positions, what the second
-step still moves, and the scores of today's review and Task 59 on the plan key.
-
+puzzle page and 22 more where the key preferred a move its own player would not choose, all with
+every plan; then the other 172 with the cut list, heaviest in the score first. 38 positions are
+done. They were picked for likely carry-forward, so the whole key will show less of it than
+they do: in 13 of the 38 some move's value changes by 5 points or more, in 6 by 10 or more, and
+the best move changes in 8. When all 204 are done this section will give: how much of the key's
+gaps was carry-forward, the final guard, and the scores of today's review and Task 59 on the
+plan key.

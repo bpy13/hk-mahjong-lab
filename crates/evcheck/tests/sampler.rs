@@ -702,3 +702,62 @@ fn a_longer_plan_takes_its_steps_in_order() {
     assert!(left > 0, "some free steps were counted");
     assert!(waited > 0, "some named tile waited for the free step");
 }
+
+/// The top-choice later player: the observer's free later choices are the
+/// model's top choice, the other seats' are the sampled ones on their own
+/// numbers, and without it the play-out is the old one.
+#[test]
+fn the_top_choice_player_takes_the_models_top_move() {
+    use mahjong_evcheck::keyed;
+    use mahjong_evcheck::playout::{play_move_plan, play_move_plan_with, Later};
+    let m = model(10, 1.5);
+    let p = positions(&m, 17, 1, 0).remove(0);
+    let rec = record(&p);
+    let obs = rec.observer;
+    // The top choice is the move the model gives the most.
+    let lp = m.log_probs(&rec.state, &rec.legal);
+    let most = (0..lp.len()).fold(0, |b, i| if lp[i] > lp[b] { i } else { b });
+    assert_eq!(m.top_at(&rec.state, &rec.legal), rec.legal[most]);
+    let mut differ = 0;
+    for &mv in rec.legal.iter().take(3) {
+        for k in 0..8 {
+            let plain = play_move(&rec.state, obs, mv, &m, k).unwrap();
+            // Sampled is the old play-out, point for point.
+            assert_eq!(
+                play_move_plan_with(&rec.state, obs, mv, &[], Later::Sampled, &m, k),
+                play_move_plan(&rec.state, obs, mv, &[], &m, k)
+            );
+            // Top, played out by hand.
+            let mut s = rec.state.clone();
+            let mut legal = Vec::new();
+            let mut first = true;
+            let mut choices = [0u64; 4];
+            while let Some(seat) = s.current_player() {
+                s.legal_actions(&mut legal);
+                let a = if first && seat == obs {
+                    first = false;
+                    mv
+                } else if legal.len() == 1 {
+                    legal[0]
+                } else {
+                    let bits = keyed(k, seat as u64, choices[seat], 31);
+                    choices[seat] += 1;
+                    if seat == obs {
+                        m.top_at(&s, &legal)
+                    } else {
+                        m.choose_at(&s, &legal, (bits >> 11) as f64 / (1u64 << 53) as f64)
+                    }
+                };
+                s.apply(a);
+            }
+            let by_hand = s.result().expect("the hand is over").deltas[obs];
+            let top = play_move_plan_with(&rec.state, obs, mv, &[], Later::Top, &m, k).unwrap();
+            assert_eq!(top.0, by_hand);
+            differ += usize::from(top.0 != plain);
+        }
+    }
+    assert!(
+        differ > 0,
+        "the top choice and the sampled one part in some play-out"
+    );
+}

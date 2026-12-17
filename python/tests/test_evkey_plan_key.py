@@ -56,6 +56,18 @@ def test_the_guard_asks_for_more_than_a_small_edge() -> None:
     assert epk.choose(worse, 0.0).tolist() == [-1]
 
 
+def test_a_guard_for_each_plan() -> None:
+    # Two plans with the same edge on move 0 (mean 1, standard error 1.73): only the one whose
+    # own guard is low is chosen.
+    h = half([[10]] * 4, [[[14, 14]], [[8, 8]], [[14, 14]], [[8, 8]]])
+    assert epk.choose(h, np.array([[3.0, 0.5]])).tolist() == [1]
+    assert epk.choose(h, np.array([[3.0, 3.0]])).tolist() == [-1]
+    # No guard at all still wants a gain, and an endless one lets nothing pass.
+    flat = half([[10]] * 4, [[[10]]] * 4)
+    assert epk.choose(flat, 0.0).tolist() == [-1]
+    assert epk.choose(h, float("inf")).tolist() == [-1]
+
+
 def test_the_best_of_several_plans_is_taken() -> None:
     h = half([[10]] * 2, [[[12, 15, 9]], [[12, 15, 9]]])
     assert epk.choose(h, 0.5).tolist() == [1]

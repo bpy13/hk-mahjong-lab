@@ -387,6 +387,8 @@ def page_html(
     )
     lay = sorted({pz["key_layouts"] for pz in puzzles})
     layouts = f"{lay[0]}" if len(lay) == 1 else f"{lay[0]} to {lay[-1]}"
+    walls = max(pz.get("key_plays", pz["key_layouts"]) // pz["key_layouts"] for pz in puzzles)
+    again = f" (a layout is played on up to {walls} walls)" if walls > 1 else ""
     secs = [pz["key_seconds"] for pz in puzzles]
     took = f"From {pc_time(min(secs))} to {pc_time(max(secs))} of PC time for one decision here."
     if any("old" in pz["values"] for pz in puzzles):
@@ -394,8 +396,8 @@ def page_html(
         ref = "the old key"
         keys = (
             "<div><b>Answer key</b><small>Expensive. Every move played to the end of the hand, "
-            f"on {layouts} layouts of the hidden tiles drawn to fit what you have seen. After "
-            "the move, the seat's next discard is the network's own or one named tile, "
+            f"on {layouts} layouts of the hidden tiles drawn to fit what you have seen{again}. "
+            "After the move, the seat's next discard is the network's own or one named tile, "
             "whichever scores more on the other half of the layouts; then the network plays "
             f"every seat. {took} The reference the grades below are measured against."
             "</small></div>"
@@ -491,6 +493,7 @@ def puzzle_data(
         "stage": stage_of(pz["discards"]),
         "key_time": pc_time(pz["key_seconds"]),
         "key_layouts": int(pz["key_layouts"]),
+        "key_plays": int(pz.get("key_plays", pz["key_layouts"])),
         "pending": bool(pz.get("pending")),
         "moves": [{"code": int(m), "name": move_name(m)} for m in legal],
         "methods": methods,
@@ -541,6 +544,11 @@ def with_points(gaps: np.ndarray, legal: Sequence[int], full: dict[int, float]) 
     if legal[top] not in full:
         return gaps
     return gaps - gaps[top] + full[legal[top]]
+
+
+def layout_count(half: dict[str, Any]) -> int:
+    """A half's layouts; one played on several walls (other seeds) counts once."""
+    return len(set(half["layouts"])) if half.get("layouts") else len(half["points"])
 
 
 def mark_pending(puzzles: Sequence[dict[str, Any]]) -> None:
@@ -623,7 +631,8 @@ def load_puzzle(
         "halves": (a, b),
         "view": view,
         "key_seconds": sum(float((k.get("seconds") or {}).get(x, 0.0)) for x in ("walk", "play")),
-        "key_layouts": sum(len(h["points"]) for h in k["halves"][:2]),
+        "key_layouts": sum(layout_count(h) for h in k["halves"][:2]),
+        "key_plays": sum(len(h["points"]) for h in k["halves"][:2]),
         "plan_key": k.get("key") == "plan",
     }
 

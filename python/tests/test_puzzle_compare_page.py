@@ -157,6 +157,14 @@ def test_puzzle_data_is_plain_json_from_the_players_view() -> None:
     assert view["river"] == [[1, 5, False], [0, 31, True]]
     assert d["verdict"].startswith("The answer key picks 一萬. Today's review picks 一筒:")
     assert d["pending"] is False
+    assert (d["key_layouts"], d["key_plays"]) == (512, 512)
+
+
+def test_a_layout_played_on_several_walls_counts_once() -> None:
+    assert pcp.layout_count({"layouts": [0, 0, 1, 1, 2, 2], "points": [[1.0]] * 6}) == 3
+    assert pcp.layout_count({"points": [[1.0]] * 6}) == 6
+    pz = {**_puzzle(), "key_layouts": 512, "key_plays": 1536}
+    assert pcp.puzzle_data(1, pz, LINES, "blunder", pcp.tile_name)["key_plays"] == 1536
 
 
 def _with_old() -> dict:

@@ -49,6 +49,23 @@ impl Model {
         forced(legal).unwrap_or_else(|| pick_at(legal, &self.net.scores(state, legal), u))
     }
 
+    /// The model's top choice: a legal win outright, a single legal move
+    /// outright, otherwise the move the network scores highest (the first of
+    /// equals, in the order of `legal`). It is the move [`Model::choose_at`]
+    /// plays most often, with the luck of the draw taken out.
+    pub fn top_at(&self, state: &State, legal: &[Action]) -> Action {
+        forced(legal).unwrap_or_else(|| {
+            let scores = self.net.scores(state, legal);
+            let mut best = 0;
+            for (i, &x) in scores.iter().enumerate() {
+                if x > scores[best] {
+                    best = i;
+                }
+            }
+            legal[best]
+        })
+    }
+
     /// [`Model::choose_at`] of several positions (state, legal moves, `u`) with
     /// batched network passes ([`Mlp::scores_batch`], [`BATCH`] at a time):
     /// the same moves.

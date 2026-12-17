@@ -176,6 +176,20 @@ pub fn play_move_ahead(
     })
 }
 
+/// How the observer makes its free later choices in [`play_move_plan_with`].
+/// The other seats' moves are always sampled from the model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Later {
+    /// Sampled from the model, as [`play_move`] does (the key's first player).
+    Sampled,
+    /// The model's top choice ([`Model::top_at`]): the seat never throws a tile
+    /// the model itself rates below another, which sampling does now and then.
+    /// Tried as the key's later player on 14 positions it moved almost nothing
+    /// (answer-key study note, section 13): the habit a first move is graded by
+    /// lies in what the model prefers, not in the luck of its draws.
+    Top,
+}
+
 /// [`play_move`] with one more move of the observer fixed: a plan of two moves,
 /// "this tile now, that tile at my next discard" ([`play_move_plan`] with a
 /// plan of one step). Returns the observer's points and whether `then` was
@@ -219,7 +233,23 @@ pub fn play_move_plan(
     model: &Model,
     seed: u64,
 ) -> Option<(i32, usize)> {
-    let (s, done) = run_plan(state, observer, mv, plan, model, seed)?;
+    play_move_plan_with(state, observer, mv, plan, Later::Sampled, model, seed)
+}
+
+/// [`play_move_plan`] with the observer's free later choices made as `later`
+/// says. The numbers behind the other seats' choices do not depend on it, so
+/// two play-outs that differ only in `later` run alike until the observer's
+/// top choice and its sampled one part.
+pub fn play_move_plan_with(
+    state: &State,
+    observer: usize,
+    mv: Action,
+    plan: &[Option<Action>],
+    later: Later,
+    model: &Model,
+    seed: u64,
+) -> Option<(i32, usize)> {
+    let (s, done) = run_plan(state, observer, mv, plan, later, model, seed)?;
     Some((s.result().expect("the hand is over").deltas[observer], done))
 }
 
@@ -233,7 +263,7 @@ pub fn plan_discards(
     model: &Model,
     seed: u64,
 ) -> Option<Vec<mahjong_tiles::Tile>> {
-    let (s, _) = run_plan(state, observer, mv, plan, model, seed)?;
+    let (s, _) = run_plan(state, observer, mv, plan, Later::Sampled, model, seed)?;
     Some(
         s.events()[state.events().len()..]
             .iter()
@@ -251,6 +281,7 @@ fn run_plan(
     observer: usize,
     mv: Action,
     plan: &[Option<Action>],
+    later: Later,
     model: &Model,
     seed: u64,
 ) -> Option<(State, usize)> {
@@ -294,7 +325,11 @@ fn run_plan(
                 }
                 Some(_) if mine && claims_it => Action::Pass,
                 step => {
-                    let a = model.choose_at(&s, &legal, u);
+                    let a = if later == Later::Top && p == observer {
+                        model.top_at(&s, &legal)
+                    } else {
+                        model.choose_at(&s, &legal, u)
+                    };
                     if step == Some(None) && mine && matches!(a, Action::Discard(_)) {
                         done += 1;
                     }

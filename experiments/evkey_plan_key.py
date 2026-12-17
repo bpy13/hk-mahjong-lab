@@ -10,7 +10,8 @@ at its next discard, then the network plays on". Here each move takes the value 
 - the plan used on half A's layouts is chosen on half B's, and the other way round, so the luck
   that chose a plan is never counted in its value;
 - a plan is chosen when it beats no plan by `guard` standard errors of the paired difference
-  (layouts played more than once count once); with none, the move keeps the old player.
+  (layouts played more than once count once); with none, the move keeps the old player. The
+  guard's size and the other checks of this rule: `evkey_plan_checks.py`.
 
 Two folders are written in the key's format, which `evkey_score.py` reads: `<out>/plan` (the new
 key) and `<out>/plain` (the old player on the same walls). Printed: how far the gaps moved.
@@ -23,7 +24,7 @@ the public facts, so their noise drops out of both sums. Positions are weighted 
 `evkey_score.py` when `parts=` is given.
 
     python experiments/evkey_plan_key.py plan=<dir>[,<dir>] key=<dir>[,<dir>] out=<dir> \
-        [guard=0.5] [parts=experiments/evkey_parts_bench.json] [show=502,859] [boot=2000]
+        [guard=1.5] [parts=experiments/evkey_parts_bench.json] [show=502,859] [boot=2000]
 
 Several `plan=` folders (other seeds) add their rows; only plans that every folder of a position
 played are candidates.
@@ -125,13 +126,18 @@ def gains(half: dict[str, Any]) -> tuple[np.ndarray, np.ndarray]:
     return mean, per.std(0, ddof=1) / np.sqrt(len(groups))
 
 
-def choose(half: dict[str, Any], guard: float) -> np.ndarray:
-    """Each move's plan on this half's layouts: its index, or -1 for the old player."""
+def choose(half: dict[str, Any], guard: float | np.ndarray) -> np.ndarray:
+    """Each move's plan on this half's layouts: its index, or -1 for the old player.
+
+    A plan must beat the old player by `guard` standard errors (one figure, or one for each move
+    and plan); the largest mean gain among those that do wins.
+    """
     mean, se = gains(half)
     picks = np.full(mean.shape[0], -1, int)
     if mean.shape[1] == 0:
         return picks
-    ok = (mean > 0) & (mean > guard * se)
+    with np.errstate(invalid="ignore"):  # (an endless guard times no spread: not chosen)
+        ok = (mean > 0) & (mean > np.asarray(guard, float) * se)
     best = np.where(ok, mean, -np.inf).argmax(1)
     rows = np.arange(mean.shape[0])
     picks[ok[rows, best]] = best[ok[rows, best]]
@@ -271,18 +277,27 @@ def move_name(c: int) -> str:
 def show(pos: dict[str, Any], points: Sequence[np.ndarray], picks: Sequence[np.ndarray]) -> None:
     """One position's moves: the old player's points, the new key's, and the plans used."""
     n = sum(len(h["layout"]) for h in pos["halves"])
-    print(f"position {pos['id']} ({pos['discards']} discards, {n} plays a move)")
     plain = np.concatenate([h["plain"] for h in pos["halves"]])
     new = np.concatenate(list(points))
+    # A layout played several times (other seeds) counts once in the standard error.
+    step = 1 + max(int(h["layout"].max()) for h in pos["halves"])
+    group = np.concatenate([h["layout"] + k * step for k, h in enumerate(pos["halves"])])
+    _, index = np.unique(group, return_inverse=True)
+    per = np.zeros((index.max() + 1, new.shape[1]))
+    np.add.at(per, index, new - plain)
+    per /= np.bincount(index)[:, None]
+    se = per.std(0, ddof=1) / np.sqrt(len(per))
+    print(
+        f"position {pos['id']} ({pos['discards']} discards, {len(per)} layouts, {n} plays a move)"
+    )
     for j, m in enumerate(pos["moves"]):
         used = " / ".join(
             tile(pos["plans"][x]) if x >= 0 else "-" for x in (picks[0][j], picks[1][j])
         )
-        se = (new[:, j] - plain[:, j]).std(ddof=1) / np.sqrt(len(new))
         print(
             f"   {move_name(m):>14}: old player {plain[:, j].mean():6.1f}, "
             f"new key {new[:, j].mean():6.1f} ({new[:, j].mean() - plain[:, j].mean():+5.1f}, "
-            f"se {se:.1f}); next discard by plan: {used}"
+            f"se {se[j]:.1f}); next discard by plan: {used}"
         )
 
 
@@ -377,7 +392,7 @@ def main(argv: Sequence[str]) -> int:
     if not {"plan", "key"} <= set(args) or not {"out", "chains"} & set(args):
         print(__doc__)
         return 2
-    guard = float(args.get("guard", 0.5))
+    guard = float(args.get("guard", 1.5))
     plans = load_plan(args["plan"].split(","))
     old = load_old(args["key"].split(","))
     chain = load_chain(args["chain"].split(",")) if "chain" in args else {}

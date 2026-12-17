@@ -102,7 +102,7 @@ use mahjong_evcheck::hands::{
     Base, Factors, Guide, HandDist, Kept, Line, Op, PopCfg, Seat,
 };
 use mahjong_evcheck::playout::{
-    play_move, play_move_ahead, play_move_plan, play_move_then, Ahead, AheadRun,
+    play_move, play_move_ahead, play_move_plan_with, Ahead, AheadRun, Later,
 };
 use mahjong_evcheck::positions::Position;
 use mahjong_evcheck::walk::record_walk_from;
@@ -3159,6 +3159,9 @@ struct AheadArgs {
     /// `cmd=plan`: the plans already chosen, to be made one step longer
     /// (`chain_file=`); a position left out plays plans of one step.
     chains: HashMap<usize, Vec<Chain>>,
+    /// `cmd=plan`: how the seat makes its free later choices (`later=top`: the
+    /// network's top choice instead of a sampled one).
+    later: Later,
 }
 
 /// A move and the plans chosen for it so far (`None`: a discard left to the model).
@@ -3445,6 +3448,9 @@ fn plan_position(
     if let Some(c) = cfg.chains.get(&p.id) {
         tag.push_str(&format!(" chain {c:?}"));
     }
+    if cfg.later == Later::Top {
+        tag.push_str(" later top");
+    }
     let part = |c: usize| out.join(format!("plan-{:05}-{c:04}.json", p.id));
     parallel(chunks.len(), cfg.threads, |c| {
         if part(c).exists() {
@@ -3463,9 +3469,11 @@ fn plan_position(
                                 .iter()
                                 .map(|so_far| {
                                     let run = |plan: &[Option<Action>]| {
-                                        play_move_plan(state, obs, *mv, plan, model, seed)
-                                            .expect("a legal move")
-                                            .0
+                                        play_move_plan_with(
+                                            state, obs, *mv, plan, cfg.later, model, seed,
+                                        )
+                                        .expect("a legal move")
+                                        .0
                                     };
                                     let mut plan = so_far.clone();
                                     let mut out = vec![run(&plan)];
@@ -3481,8 +3489,13 @@ fn plan_position(
                         .collect();
                     return json!({ "half": half, "layout": l, "chain": longer });
                 }
+                // (points, and whether the plan's tile was thrown)
                 let run = |mv: Action, then: Option<Action>| {
-                    play_move_then(state, obs, mv, then, model, seed).expect("a legal move")
+                    let plan: Vec<Option<Action>> = then.map(Some).into_iter().collect();
+                    let (points, done) =
+                        play_move_plan_with(state, obs, mv, &plan, cfg.later, model, seed)
+                            .expect("a legal move");
+                    (points, then.is_some() && done == plan.len())
                 };
                 let plain: Vec<i32> = moves.iter().map(|&mv| run(mv, None).0).collect();
                 let then: Vec<Vec<(i32, bool)>> = moves
@@ -3553,6 +3566,7 @@ fn plan_position(
                 .collect::<Vec<_>>()
         }),
         "halves": halves, "skipped": skipped, "marks": rec.marks,
+        "later": if cfg.later == Later::Top { "top" } else { "sampled" },
         "threads": cfg.threads,
         "seconds": { "setup": setup_s, "play": play_s },
     })
@@ -3567,6 +3581,9 @@ fn plan_position(
 /// two-move plans instead ([`plan_position`]); `plans_file=` names the tile
 /// kinds each position's plans may use ([`plan_sets`]), and `chain_file=` the
 /// plans to make one step longer ([`chains`]; needs its own `out=` folder).
+/// `later=top` (plan only, its own `out=` folder): the seat's free later
+/// choices are the network's top choice instead of a sampled one
+/// ([`Later::Top`]); the other seats are sampled as before.
 fn cmd_ahead(args: &Args) {
     let net =
         Arc::new(Mlp::load(args.text("net")).unwrap_or_else(|e| fail(&format!("network: {e}"))));
@@ -3605,6 +3622,11 @@ fn cmd_ahead(args: &Args) {
         chains: match opt("chain_file").as_str() {
             "" => HashMap::new(),
             path => chains(path),
+        },
+        later: match opt("later").as_str() {
+            "" | "sampled" => Later::Sampled,
+            "top" => Later::Top,
+            other => fail(&format!("bad later={other} (sampled or top)")),
         },
     };
     if let Some(d) = cfg.ahead.depth {
