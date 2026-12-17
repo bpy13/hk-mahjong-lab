@@ -40,7 +40,8 @@ is what the choice itself adds to `evkey_plan_key.py`'s share (positions counted
 
 For positions played with every plan: how many of the chosen plans lie in the cut list
 (`evkey_plan_key.py sets=`), and the largest change of a move's value had only the cut list
-been played.
+been played. Then the share of the old gaps that moved on those positions, with every plan and
+with only the cut list (positions counted once each).
 
     ... cmd=changes made=<the converter's out folder> [parts=<file>] [top=15]
 
@@ -139,12 +140,12 @@ def chosen(
 
 def per_layout(half: dict[str, Any], picks: np.ndarray) -> np.ndarray:
     """Per layout of this half: the picked plans' results less no plan's, summed over the moves."""
-    d = np.zeros(len(half["layout"]))
+    _, gain, _, n = pk.by_layout(half)
+    d = np.zeros(len(n))
     for j, x in enumerate(picks):
         if x >= 0:
-            d += half["then"][:, j, x] - half["plain"][:, j]
-    _, index = np.unique(half["layout"], return_inverse=True)
-    return np.asarray(np.bincount(index, weights=d) / np.bincount(index))
+            d += gain[:, j, x] / n[:, j]
+    return d
 
 
 def captured(positions: Sequence[dict[str, Any]], picks: Picks) -> list[float]:
@@ -239,11 +240,22 @@ def by_z(
 def whole(pos: dict[str, Any]) -> dict[str, Any]:
     """Both halves as one set of layouts (a layout's number is its half's own)."""
     step = 1 + max(int(h["layout"].max()) for h in pos["halves"])
-    return {
+    out = {
         "layout": np.concatenate([h["layout"] + k * step for k, h in enumerate(pos["halves"])]),
         "plain": np.concatenate([h["plain"] for h in pos["halves"]]),
         "then": np.concatenate([h["then"] for h in pos["halves"]]),
     }
+    # A move's own extra rows (more play-outs of the first choice) go with it.
+    more: dict[int, list[dict[str, Any]]] = {}
+    for k, h in enumerate(pos["halves"]):
+        for j, m in (h.get("more") or {}).items():
+            more.setdefault(j, []).append(dict(m, layout=m["layout"] + k * step))
+    if more:
+        out["more"] = {
+            j: {x: np.concatenate([b[x] for b in blocks]) for x in ("layout", "plain", "then")}
+            for j, blocks in more.items()
+        }
+    return out
 
 
 def open_moves(
@@ -344,11 +356,14 @@ def placebo(
 def cut_to(pos: dict[str, Any], tiles: Sequence[int]) -> dict[str, Any]:
     """The position as if only these tiles had been played as plans."""
     keep = [k for k, x in enumerate(pos["plans"]) if x in tiles]
-    return dict(
-        pos,
-        plans=[pos["plans"][k] for k in keep],
-        halves=[dict(h, then=h["then"][:, :, keep]) for h in pos["halves"]],
-    )
+
+    def cut(h: dict[str, Any]) -> dict[str, Any]:
+        out = dict(h, then=h["then"][:, :, keep])
+        if h.get("more"):
+            out["more"] = {j: dict(m, then=m["then"][:, keep]) for j, m in h["more"].items()}
+        return out
+
+    return dict(pos, plans=[pos["plans"][k] for k in keep], halves=[cut(h) for h in pos["halves"]])
 
 
 def cut_check(
@@ -369,6 +384,27 @@ def cut_check(
         j = int(np.abs(d).argmax())
         out.append((pos["id"], inside, len(tiles) - inside, float(d[j]), pos["moves"][j]))
     return out
+
+
+def cut_moved(
+    positions: Sequence[dict[str, Any]],
+    old: dict[int, dict[str, Any]],
+    sets: dict[str, list[int]],
+    guard: float,
+) -> list[float]:
+    """Over the scored positions with a cut list: [sum dA dB with every plan played, the same
+    with only the cut list played, sum gA gB], the terms of the share of the old gaps that moved."""
+    tot = np.zeros(3)
+    for pos in scored({pos["id"]: pos for pos in positions}, old):
+        cut = sets.get(str(pos["id"]))
+        if cut is None:
+            continue
+        was = old[pos["id"]]
+        plain = [h["plain"] for h in pos["halves"]]
+        full = pk.moved(was, plain, pk.values(pos, guard)[0])
+        less = pk.moved(was, plain, pk.values(cut_to(pos, cut), guard)[0])
+        tot += [full[0], less[0], full[1]]
+    return [float(x) for x in tot]
 
 
 def changes(made: str) -> list[dict[str, Any]]:
@@ -509,7 +545,11 @@ def show_placebo(
 
 
 def show_cut(
-    positions: Sequence[dict[str, Any]], sets: dict[str, list[int]], guard: float, top: int
+    positions: Sequence[dict[str, Any]],
+    sets: dict[str, list[int]],
+    guard: float,
+    top: int,
+    old: dict[int, dict[str, Any]] | None = None,
 ) -> None:
     rows = cut_check(positions, sets, guard)
     for i, inside, outside, d, m in rows:
@@ -522,6 +562,15 @@ def show_cut(
         f"the cut list {sum(r[1] for r in rows)}, outside {sum(r[2] for r in rows)}; a move's "
         f"value changed by 3+ points in {sum(abs(r[3]) >= 3 for r in rows)} positions"
     )
+    if old is None:
+        return
+    full, less, gaps = cut_moved(positions, old, sets, guard)
+    if gaps > 0:
+        kept = f" ({less / full:.0%} of it kept)" if full > 0 else ""
+        print(
+            f"   share of the old gaps that moved on them: {full / gaps:.3f} with every plan, "
+            f"{less / gaps:.3f} with only the cut list{kept}"
+        )
 
 
 def show_changes(made: str, parts: dict[str, Any] | None, top: int) -> None:
@@ -600,7 +649,8 @@ def main(argv: Sequence[str]) -> int:
         show_placebo(scored(plans, old), old, guards, int(args.get("runs", 100)))
     else:
         top = int(args.get("top", 4))
-        show_cut(positions, pk.plan_sets(args["key"].split(","), top), guard, top)
+        dirs = args["key"].split(",")
+        show_cut(positions, pk.plan_sets(dirs, top), guard, top, pk.load_old(dirs))
     return 0
 
 

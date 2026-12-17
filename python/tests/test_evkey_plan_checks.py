@@ -182,6 +182,19 @@ def test_the_cut_list_check_counts_the_plans_outside_it() -> None:
     assert chk.cut_check([pos], {}, 1.5) == []  # no cut list: every plan is played anyway
 
 
+def test_the_cut_list_keeps_a_share_of_what_moved() -> None:
+    # Move 2 is 20 under the first choice on both halves; plan 5 brings it to 10 under. With every
+    # plan the gap moves by 10 on each half (10 x 10 of 20 x 20); a cut list without plan 5 moves
+    # nothing.
+    h = half([[30, 10]] * 4, [[[30, 30, 30], [10, 10, 20]]] * 4)
+    pos = {"id": 7, "moves": [1, 2], "legal": [1, 2], "plans": [1, 2, 5], "halves": [h, h]}
+    old = {7: {"legal": [1, 2], "model_logp": [0.0, -1.0], "win_legal": False}}
+    assert chk.cut_moved([pos], old, {"7": [1, 2]}, 1.5) == [100.0, 0.0, 400.0]
+    assert chk.cut_moved([pos], old, {"7": [2, 5]}, 1.5) == [100.0, 100.0, 400.0]
+    assert chk.cut_moved([pos], old, {}, 1.5) == [0.0, 0.0, 0.0]
+    assert chk.cut_moved([pos], {}, {"7": [1, 2]}, 1.5) == [0.0, 0.0, 0.0]  # not a scored one
+
+
 def plan_file(pid: int, plans: list[int], gain: float, layouts: int = 4) -> dict[str, Any]:
     """Moves 1 and 2; the old player scores 30 and 10; plan `1` lifts move 2 by `gain`."""
     then = [[[30.0] * len(plans), [10.0 + (gain if x == 1 else 0.0) for x in plans]]] * layouts
@@ -296,6 +309,7 @@ def test_the_checks_print_from_plan_runs(tmp_path: Path, capsys: Any) -> None:
     assert chk.main(["cmd=cut", plan, key, "top=1"]) == 0
     text = capsys.readouterr().out
     assert "chosen plans inside the cut list 4, outside 0" in text
+    assert "with only the cut list (100% of it kept)" in text
 
 
 def test_a_call_without_its_folders_prints_the_usage(capsys: Any) -> None:
@@ -303,3 +317,33 @@ def test_a_call_without_its_folders_prints_the_usage(capsys: Any) -> None:
     assert chk.main(["cmd=placebo", "plan=x"]) == 2
     assert chk.main(["cmd=changes"]) == 2
     assert "cmd=guard plan=" in capsys.readouterr().out
+
+
+def test_a_moves_extra_rows_go_through_the_checks() -> None:
+    # One move, two plans, two layouts a half; the move has one more play of layout 1 on half 0.
+    def one(extra: bool) -> dict[str, Any]:
+        h = half([[10]] * 2, [[[14, 11]], [[12, 11]]])
+        if extra:
+            h["more"] = {
+                0: {
+                    "layout": np.array([1]),
+                    "plain": np.array([10.0]),
+                    "then": np.array([[18.0, 11.0]]),
+                }
+            }
+        return h
+
+    pos = {"id": 7, "moves": [0], "plans": [3, 4], "halves": [one(True), one(False)]}
+    # Per layout, the picked plan's gain: layout 1 of half 0 is (2 + 8) / 2.
+    assert chk.per_layout(pos["halves"][0], np.array([0])).tolist() == [4.0, 5.0]
+    assert chk.per_layout(pos["halves"][1], np.array([0])).tolist() == [4.0, 2.0]
+    # Both halves as one: the extra row keeps its move and its layout (half 0's numbers first).
+    both = chk.whole(pos)
+    assert both["layout"].tolist() == [0, 1, 2, 3]
+    assert both["more"][0]["layout"].tolist() == [1]
+    assert epk.gains(both)[0][0].tolist() == [(4 + 5 + 4 + 2) / 4, 1.0]
+    # Cut to one plan: the extra rows lose the other plan's column too.
+    less = chk.cut_to(pos, [4])
+    assert less["plans"] == [4]
+    assert less["halves"][0]["more"][0]["then"].tolist() == [[11.0]]
+    assert epk.gains(less["halves"][0])[0].tolist() == [[1.0]]

@@ -163,6 +163,12 @@ def test_puzzle_data_is_plain_json_from_the_players_view() -> None:
 def test_a_layout_played_on_several_walls_counts_once() -> None:
     assert pcp.layout_count({"layouts": [0, 0, 1, 1, 2, 2], "points": [[1.0]] * 6}) == 3
     assert pcp.layout_count({"points": [[1.0]] * 6}) == 6
+    # The plan key's files have a row a layout and say how many plays stand behind them.
+    assert pcp.play_count({"layouts": [0, 1, 2], "plays": 15, "points": [[1.0]] * 3}) == 15
+    # ... and whether the key's own play-out of each layout is one more.
+    own = {"layouts": [0, 1, 2], "plays": 15, "own": 1, "points": [[1.0]] * 3}
+    assert pcp.play_count(own) == 18
+    assert pcp.play_count({"layouts": [0, 0, 1, 1], "points": [[1.0]] * 4}) == 4
     pz = {**_puzzle(), "key_layouts": 512, "key_plays": 1536}
     assert pcp.puzzle_data(1, pz, LINES, "blunder", pcp.tile_name)["key_plays"] == 1536
 

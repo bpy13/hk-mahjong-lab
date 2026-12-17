@@ -551,6 +551,13 @@ def layout_count(half: dict[str, Any]) -> int:
     return len(set(half["layouts"])) if half.get("layouts") else len(half["points"])
 
 
+def play_count(half: dict[str, Any]) -> int:
+    """The plays behind a half's rows. The plan key's files have a row a layout: they give the
+    plan runs' plays and say whether the key's own play-out of every layout is counted in."""
+    own = layout_count(half) if half.get("own") else 0
+    return int(half.get("plays", len(half["points"]))) + own
+
+
 def mark_pending(puzzles: Sequence[dict[str, Any]]) -> None:
     """On a page that has the plan key, marks the puzzles still read from the old key."""
     mixed = any(pz.get("plan_key") for pz in puzzles)
@@ -632,7 +639,7 @@ def load_puzzle(
         "view": view,
         "key_seconds": sum(float((k.get("seconds") or {}).get(x, 0.0)) for x in ("walk", "play")),
         "key_layouts": sum(layout_count(h) for h in k["halves"][:2]),
-        "key_plays": sum(len(h["points"]) for h in k["halves"][:2]),
+        "key_plays": sum(play_count(h) for h in k["halves"][:2]),
         "plan_key": k.get("key") == "plan",
     }
 

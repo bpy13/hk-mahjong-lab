@@ -23,8 +23,15 @@ three stages are there.
 Ranges are 90 % ranges from redrawing positions inside each part. `base=<name>` adds each other
 version's share less that version's, with the same redraws (paired).
 
+`noise=<redraws>` adds each score's play-out noise: the positions stay as they are and the
+layouts inside each half of each position are redrawn. The spread (one standard deviation) is
+what another set of layouts and play-outs of the same positions would change. Every gap of a
+position is taken to the first choice, so that move's luck shifts a half's gaps together, and
+a sampled position with a large weight N / n can carry much of it. Two versions are measured
+on the same play-outs, so their difference has far less of this noise than either score.
+
     python experiments/evkey_score.py key=<dir>[,<dir>] parts=experiments/evkey_parts_bench.json \
-        rows=today:<rows.jsonl>,head:<rows.jsonl> [base=today] [boot=2000] [seed=7]
+        rows=today:<rows.jsonl>,head:<rows.jsonl> [base=today] [boot=2000] [seed=7] [noise=400]
 
 Only positions that every named rows file covers are counted, so the versions are compared on the
 same positions.
@@ -64,6 +71,7 @@ def load_key(dirs):
                 "keep": keep,
                 "a": (a - a[top])[keep],
                 "b": (b - b[top])[keep],
+                "points": [np.array(h["points"], float) for h in halves[:2]],
             }
     return truth
 
@@ -132,12 +140,61 @@ def share(s):
     return 1.0 - s[..., 0] / s[..., 1]
 
 
+def redrawn(t, row, counts):
+    """`terms` of one position on redrawn layouts, [redraws, 2]; `counts[h]` says how often each
+    layout of half h is drawn, [redraws, layouts]."""
+    x = np.array([row[m] for m in t["legal"]], float)
+    x = (x - x[t["top"]])[t["keep"]]
+    gaps = []
+    for c, p in zip(counts, t["points"], strict=True):
+        mean = c @ p / len(p)
+        gaps.append((mean - mean[:, [t["top"]]])[:, t["keep"]])
+    a, b = gaps
+    return np.stack([((a - x) * (b - x)).sum(1), (a * b).sum(1)], axis=1)
+
+
+def noise(truth, parts, rows, draws, rng):
+    """Per stage the sums [redraws, versions, 2] with the layouts inside every half redrawn.
+
+    Positions, parts and weights are `build`'s; only the layouts change.
+    """
+    names = list(rows)
+    out = {}
+    for stage in STAGES:
+        spec = parts["stages"][stage]
+        covered = [i for i in spec["ids"] if all(i in rows[n] for n in names)]
+        heavy = set(spec["take_all"])
+        tot, made = np.zeros((draws, len(names), 2)), 0
+        for ids in ([i for i in covered if i in heavy], [i for i in covered if i not in heavy]):
+            got = [
+                i
+                for i in ids
+                if i in truth and all(terms(truth[i], rows[n][i]) is not None for n in names)
+            ]
+            if ids and not got:
+                made = 0
+                break
+            for i in got:
+                t = truth[i]
+                counts = [
+                    rng.multinomial(len(p), np.full(len(p), 1.0 / len(p)), size=draws)
+                    for p in t["points"]
+                ]
+                per = np.stack([redrawn(t, rows[n][i], counts) for n in names], axis=1)
+                tot += len(ids) / len(got) * per
+            made += bool(got)
+        if made:
+            out[stage] = tot
+    return out
+
+
 def main(argv):
     args = dict(a.split("=", 1) for a in argv if "=" in a)
     if not {"key", "parts", "rows"} <= set(args):
         print(__doc__)
         return 2
     boot, seed = int(args.get("boot", 2000)), int(args.get("seed", 7))
+    redraws = int(args.get("noise", 0))
     truth = load_key(args["key"].split(","))
     with open(args["parts"], encoding="utf-8") as f:
         parts = json.load(f)
@@ -159,6 +216,7 @@ def main(argv):
     picks = {
         s: [rng.integers(0, len(arr), (boot, len(arr))) for _, arr in ps] for s, ps in data.items()
     }
+    spread = noise(truth, parts, rows, redraws, np.random.default_rng(seed + 1)) if redraws else {}
     scopes = [(s, [s]) for s in STAGES if s in data]
     if all(s in data for s in STAGES):
         scopes.append(("every move", list(STAGES)))
@@ -179,6 +237,19 @@ def main(argv):
                 lo, hi = np.percentile(d, 5), np.percentile(d, 95)
                 line += f"   less {base}: {gap:+.3f} [{lo:+.3f}, {hi:+.3f}]"
             print(line)
+        if redraws:
+            drawn = share(sum(spread[s] for s in stages))
+            said = []
+            for j, n in enumerate(names):
+                item = f"{n} {np.std(drawn[:, j]):.3f}"
+                if base is not None and n != base:
+                    less = drawn[:, j] - drawn[:, names.index(base)]
+                    item += f" (less {base}: {np.std(less):.3f})"
+                said.append(item)
+            print(
+                f"   play-out noise, one standard deviation over {redraws} redraws of the "
+                f"layouts: {'; '.join(said)}"
+            )
     return 0
 
 

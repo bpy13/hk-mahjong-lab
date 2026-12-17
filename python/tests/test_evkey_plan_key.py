@@ -244,3 +244,101 @@ def test_the_new_files_carry_the_pc_time(tmp_path: Path) -> None:
     for name, play in (("plan", 16.0), ("plain", 10.0)):
         made = json.loads((tmp_path / "out" / name / "pos-00007.json").read_text(encoding="utf-8"))
         assert made["seconds"] == {"walk": 100.0, "play": play}
+
+
+def test_a_moves_own_rows_count_for_that_move_alone() -> None:
+    # Two layouts, two moves, one plan: it adds 4 and 0 to move 0, and 2 and 2 to move 1.
+    h = half([[10, 10]] * 2, [[[14], [12]], [[10], [12]]])
+    assert epk.gains(h)[0][:, 0].tolist() == [2.0, 2.0]
+    # Move 0 is played again, once on layout 0 and twice on layout 1, and the plan adds 4 each
+    # time: its layouts now show (4 + 4) / 2 and (0 + 4 + 4) / 3. A row of a layout the full run
+    # never played (9) is left out, and move 1 is as it was.
+    h["more"] = {
+        0: {
+            "layout": np.array([0, 1, 1, 9]),
+            "plain": np.array([10.0, 10.0, 10.0, 10.0]),
+            "then": np.array([[14.0], [14.0], [14.0], [99.0]]),
+        }
+    }
+    mean, se = epk.gains(h)
+    assert abs(mean[0, 0] - (4 + 8 / 3) / 2) < 1e-12
+    assert abs(se[0, 0] - (4 - 8 / 3) / 2) < 1e-12
+    assert mean[1, 0] == 2.0 and se[1, 0] == 0.0
+    layouts, _, plain, n = epk.by_layout(h)
+    assert layouts.tolist() == [0, 1]
+    assert n.tolist() == [[2.0, 1.0], [3.0, 1.0]]
+    assert plain.tolist() == [[20.0, 10.0], [30.0, 10.0]]
+
+
+def test_the_keys_own_play_out_is_one_more_set() -> None:
+    # Layout 0 is played twice by the plan run, layout 1 once; the key's own file has one play of
+    # each. Move 0 keeps the old player; move 1 takes the plan on half 0 only.
+    h = half(
+        [[10, 20], [14, 20], [30, 40]], [[[0], [26]], [[0], [22]], [[0], [44]]], layout=[0, 0, 1]
+    )
+    pos = {"halves": [h, h]}
+    picks = [np.array([-1, 0]), np.array([-1, -1])]
+    old = [np.array([[18.0, 26.0], [60.0, 10.0]])] * 2
+    (layouts, first), (_, second) = epk.layout_values(pos, picks, old)
+    assert layouts.tolist() == [0, 1]
+    # move 0: (10 + 14 + 18) / 3 and (30 + 60) / 2
+    assert first[:, 0].tolist() == [14.0, 45.0]
+    # move 1 without the plan: (20 + 20 + 26) / 3 and (40 + 10) / 2
+    assert second[:, 1].tolist() == [22.0, 25.0]
+    # move 1 with it: the plan's gain on the layout's own plays is added, (6 + 2) / 2 and 4
+    assert first[:, 1].tolist() == [26.0, 29.0]
+    # Without the key's file: the plan run's plays alone.
+    (_, alone), _ = epk.layout_values(pos, picks)
+    assert alone.tolist() == [[12.0, 24.0], [30.0, 44.0]]
+
+
+def test_a_run_of_some_moves_adds_rows_for_them(tmp_path: Path) -> None:
+    write(tmp_path / "s1", plan_file(7, [1, 2], 10.0))
+    # Move 2 alone on two layouts, its plans in another order: plan `1` gives 30, plan `2` 12.
+    one = {"layouts": [0, 1], "plain": [[12.0]] * 2, "then": [[[12.0, 30.0]]] * 2}
+    some = dict(plan_file(7, [2, 1], 0.0), moves=[2], halves=[one, one])
+    some["seconds"], some["threads"] = {"play": 2.0}, 3
+    write(tmp_path / "top", some)
+    # (the order of the folders does not matter: the run of every move leads)
+    pos = epk.load_plan([str(tmp_path / "top"), str(tmp_path / "s1")])[7]
+    assert pos["moves"] == [1, 2] and pos["plans"] == [1, 2] and pos["cost"] == 6.0
+    h = pos["halves"][0]
+    assert h["plain"].shape == (4, 2)
+    assert list(h["more"]) == [1]
+    assert h["more"][1]["layout"].tolist() == [0, 1]
+    assert h["more"][1]["plain"].tolist() == [12.0, 12.0]
+    assert h["more"][1]["then"].tolist() == [[30.0, 12.0]] * 2
+    # Move 2's plan `1`: +10 on four layouts, and on two of them once more +18; plan `2` adds
+    # nothing anywhere.
+    assert epk.gains(h)[0][1].tolist() == [12.0, 0.0]
+    # A run of other moves than the position's own is not read.
+    odd = dict(plan_file(7, [1, 2], 0.0), moves=[3])
+    write(tmp_path / "odd", odd)
+    again = epk.load_plan([str(tmp_path / n) for n in ("s1", "top", "odd")])[7]
+    assert again["halves"][0]["more"][1]["layout"].tolist() == [0, 1]
+
+
+def test_the_key_files_have_a_row_a_layout(tmp_path: Path, capsys: Any) -> None:
+    # The plan run on two seeds, and the key's own play-outs in its file.
+    write(tmp_path / "s1", plan_file(7, [1, 2], 10.0))
+    write(tmp_path / "s2", plan_file(7, [1, 2], 10.0))
+    one = {"points": [[36.0, 16.0]] * 4}
+    was = {"id": 7, "legal": [1, 2], "model_logp": [0.0, -1.0], "halves": [one, one]}
+    write(tmp_path / "old", was)
+    args = [
+        f"plan={tmp_path / 's1'},{tmp_path / 's2'}",
+        f"key={tmp_path / 'old'}",
+        f"out={tmp_path / 'out'}",
+        "show=7",
+    ]
+    assert epk.main(args) == 0
+    text = capsys.readouterr().out
+    assert "position 7 (20 discards, 8 layouts, 16 plays a move)" in text
+    made = json.loads((tmp_path / "out" / "plan" / "pos-00007.json").read_text(encoding="utf-8"))
+    first = made["halves"][0]
+    assert first["layouts"] == [0, 1, 2, 3] and first["plays"] == 8 and first["own"] == 1
+    # Move 1 keeps the old player: (30 + 30 + 36) / 3. Move 2: (10 + 10 + 16) / 3 and the plan's 10.
+    assert first["points"] == [[32.0, 22.0]] * 4
+    kept = json.loads((tmp_path / "out" / "plain" / "pos-00007.json").read_text(encoding="utf-8"))
+    assert kept["halves"][1]["points"] == [[32.0, 12.0]] * 4
+    assert "share of the old gaps that moved: 0.250" in text

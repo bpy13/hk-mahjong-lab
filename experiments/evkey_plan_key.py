@@ -14,7 +14,13 @@ at its next discard, then the network plays on". Here each move takes the value 
   guard's size and the other checks of this rule: `evkey_plan_checks.py`.
 
 Two folders are written in the key's format, which `evkey_score.py` reads: `<out>/plan` (the new
-key) and `<out>/plain` (the old player on the same walls). Printed: how far the gaps moved.
+key) and `<out>/plain` (the old player on the same layouts). Printed: how far the gaps moved.
+
+The files have a row a layout. A move that keeps the old player takes the mean of all its no-plan
+play-outs of the layout: every plan run's, and the key's own, which is one more set on the same
+layouts. A move with a plan adds the plan's paired gain to that, so the new key is the old
+player's value plus what the plan was seen to add. (With `chain=` the rows stay the plays of the
+plan run alone: the longer plans are compared play by play.)
 
     share moved = sum(dA dB) / sum(gA gB)
 
@@ -27,7 +33,9 @@ the public facts, so their noise drops out of both sums. Positions are weighted 
         [guard=1.5] [parts=experiments/evkey_parts_bench.json] [show=502,859] [boot=2000]
 
 Several `plan=` folders (other seeds) add their rows; only plans that every folder of a position
-played are candidates.
+played are candidates. A folder may hold a run of only some of a position's moves (`evkey cmd=plan
+moves=`): its rows count for those moves alone. That is how the first choice, which every gap is
+measured against, gets more play-outs than the other moves.
 
 Every plan on every layout costs about ten times the key's own play-outs. `sets=` writes the file
 `evkey cmd=plan plans_file=` reads, which cuts a position's plans to its `top` best discards by the
@@ -59,37 +67,39 @@ STAGES = ("early", "mid", "late")
 
 
 def load_plan(dirs: Sequence[str]) -> dict[int, dict[str, Any]]:
-    """Plan files by position: the rows of every folder, the plans all of them played."""
-    out: dict[int, dict[str, Any]] = {}
+    """Plan files by position: the rows of every folder, the plans all of them played.
+
+    A file that played only some of the position's moves gives those moves more rows (`more`).
+    """
+    found: dict[int, list[dict[str, Any]]] = {}
     for d in dirs:
         for path in sorted(glob.glob(d.rstrip("/\\") + "/pos-*.json")):
             with open(path, encoding="utf-8-sig") as f:
                 v = json.load(f)
             if v.get("key") != "plan" or len(v.get("halves") or []) < 2:
                 continue
-            got = out.setdefault(
-                int(v["id"]),
-                {
-                    "id": int(v["id"]),
-                    "legal": [int(m) for m in v["legal"]],
-                    "moves": [int(m) for m in v["moves"]],
-                    "discards": v.get("discards"),
-                    "files": [],
-                    "cost": 0.0,
-                },
-            )
-            if got["moves"] == [int(m) for m in v["moves"]]:
-                got["files"].append(v)
-                # (thread-seconds of play, as the key's own files count them)
-                got["cost"] += float((v.get("seconds") or {}).get("play", 0.0)) * float(
-                    v.get("threads", 1)
-                )
-    for pos in out.values():
-        files = pos.pop("files")
+            found.setdefault(int(v["id"]), []).append(v)
+    out: dict[int, dict[str, Any]] = {}
+    for pid, every in found.items():
+        played = [[int(m) for m in v["moves"]] for v in every]
+        moves = max(played, key=len)
+        files = [v for v, m in zip(every, played, strict=True) if m == moves]
+        some = [v for v, m in zip(every, played, strict=True) if m != moves and set(m) < set(moves)]
         plans = [int(x) for x in files[0]["plans"]]
-        plans = [x for x in plans if all(x in f["plans"] for f in files)]
-        pos["plans"] = plans
-        pos["halves"] = []
+        plans = [x for x in plans if all(x in f["plans"] for f in files + some)]
+        pos: dict[str, Any] = {
+            "id": pid,
+            "legal": [int(m) for m in files[0]["legal"]],
+            "moves": moves,
+            "discards": files[0].get("discards"),
+            # (thread-seconds of play, as the key's own files count them)
+            "cost": sum(
+                float((f.get("seconds") or {}).get("play", 0.0)) * float(f.get("threads", 1))
+                for f in files + some
+            ),
+            "plans": plans,
+            "halves": [],
+        }
         for h in (0, 1):
             layout, plain, then = [], [], []
             for f in files:
@@ -98,16 +108,59 @@ def load_plan(dirs: Sequence[str]) -> dict[int, dict[str, Any]]:
                 layout += [int(x) for x in half["layouts"]]
                 plain += half["plain"]
                 then += [[[row[c] for c in cols] for row in per_move] for per_move in half["then"]]
-            pos["halves"].append(
-                {
-                    "layout": np.array(layout, int),
-                    "plain": np.array(plain, float).reshape(len(layout), len(pos["moves"])),
-                    "then": np.array(then, float).reshape(
-                        len(layout), len(pos["moves"]), len(plans)
-                    ),
+            made: dict[str, Any] = {
+                "layout": np.array(layout, int),
+                "plain": np.array(plain, float).reshape(len(layout), len(moves)),
+                "then": np.array(then, float).reshape(len(layout), len(moves), len(plans)),
+            }
+            more: dict[int, dict[str, list]] = {}
+            for f in some:
+                half = f["halves"][h]
+                cols = [f["plans"].index(x) for x in plans]
+                for k, m in enumerate(f["moves"]):
+                    block = more.setdefault(
+                        moves.index(int(m)), {"layout": [], "plain": [], "then": []}
+                    )
+                    block["layout"] += [int(x) for x in half["layouts"]]
+                    block["plain"] += [row[k] for row in half["plain"]]
+                    block["then"] += [[per_move[k][c] for c in cols] for per_move in half["then"]]
+            if more:
+                made["more"] = {
+                    j: {
+                        "layout": np.array(b["layout"], int),
+                        "plain": np.array(b["plain"], float),
+                        "then": np.array(b["then"], float).reshape(len(b["layout"]), len(plans)),
+                    }
+                    for j, b in more.items()
                 }
-            )
+            pos["halves"].append(made)
+        out[pid] = pos
     return out
+
+
+def by_layout(half: dict[str, Any]) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """The layouts, and for each layout and move: the sum of every plan's result less no plan's
+    [layouts, moves, plans], the sum of no plan's results and the number of plays [layouts, moves].
+
+    A move's extra rows (`more`) go into its own sums; a layout the full runs did not play is
+    left out.
+    """
+    groups, index = np.unique(half["layout"], return_inverse=True)
+    d = half["then"] - half["plain"][:, :, None]
+    gain = np.zeros((len(groups),) + d.shape[1:])
+    np.add.at(gain, index, d)
+    plain = np.zeros((len(groups), d.shape[1]))
+    np.add.at(plain, index, half["plain"])
+    plays = np.bincount(index, minlength=len(groups)).astype(float)
+    n = np.repeat(plays[:, None], d.shape[1], axis=1)
+    extra = half.get("more") or {}
+    for j, m in extra.items() if len(groups) else ():
+        at = np.minimum(np.searchsorted(groups, m["layout"]), len(groups) - 1)
+        ok = groups[at] == m["layout"]
+        np.add.at(gain[:, j], at[ok], (m["then"] - m["plain"][:, None])[ok])
+        np.add.at(plain[:, j], at[ok], m["plain"][ok])
+        np.add.at(n[:, j], at[ok], 1.0)
+    return groups, gain, plain, n
 
 
 def gains(half: dict[str, Any]) -> tuple[np.ndarray, np.ndarray]:
@@ -115,15 +168,12 @@ def gains(half: dict[str, Any]) -> tuple[np.ndarray, np.ndarray]:
 
     A layout played several times counts once: its plays are averaged first.
     """
-    d = half["then"] - half["plain"][:, :, None]
-    groups, index = np.unique(half["layout"], return_inverse=True)
-    per = np.zeros((len(groups),) + d.shape[1:])
-    np.add.at(per, index, d)
-    per /= np.bincount(index)[:, None, None]
+    _, gain, _, n = by_layout(half)
+    per = gain / n[:, :, None]
     mean = per.mean(0)
-    if len(groups) < 2:
+    if len(per) < 2:
         return mean, np.full(mean.shape, np.inf)
-    return mean, per.std(0, ddof=1) / np.sqrt(len(groups))
+    return mean, per.std(0, ddof=1) / np.sqrt(len(per))
 
 
 def choose(half: dict[str, Any], guard: float | np.ndarray) -> np.ndarray:
@@ -145,7 +195,10 @@ def choose(half: dict[str, Any], guard: float | np.ndarray) -> np.ndarray:
 
 
 def values(pos: dict[str, Any], guard: float) -> tuple[list[np.ndarray], list[np.ndarray]]:
-    """Per half: every layout's result with the plans the other half chose; and those plans."""
+    """Per half: every play's result with the plans the other half chose; and those plans.
+
+    (The rows are the full runs' plays; `layout_values` makes the key's own rows.)
+    """
     picks = [choose(pos["halves"][1 - h], guard) for h in (0, 1)]
     points = []
     for h in (0, 1):
@@ -157,19 +210,50 @@ def values(pos: dict[str, Any], guard: float) -> tuple[list[np.ndarray], list[np
     return points, picks
 
 
+def layout_values(
+    pos: dict[str, Any], picks: Sequence[np.ndarray], old: Sequence[Any] | None = None
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Per half: the layouts, and every layout's value of every move under those plans.
+
+    A move that keeps the old player (-1) takes the mean of all its no-plan plays of the layout:
+    the plan runs', its own extra rows, and with `old` (the key's own points, a row a layout) the
+    key's play-out as one more. A move with a plan adds the plan's mean gain on the layout's plays
+    that have both.
+    """
+    out = []
+    for h in (0, 1):
+        groups, gain, plain, n = by_layout(pos["halves"][h])
+        tot, plays = plain.copy(), n.copy()
+        if old is not None:
+            rows = np.asarray(old[h], float)
+            ok = groups < len(rows)
+            tot[ok] += rows[groups[ok]]
+            plays[ok] += 1.0
+        value = tot / plays
+        for j, x in enumerate(picks[h]):
+            if x >= 0:
+                value[:, j] += gain[:, j, x] / n[:, j]
+        out.append((groups, value))
+    return out
+
+
 def load_old(dirs: Sequence[str]) -> dict[int, dict[str, Any]]:
-    """What the new files take from the key's own: the legal moves and the network's choice."""
+    """What the new files take from the key's own: the legal moves, the network's choice and,
+    where the file holds them, its play-outs (`points`, a row a layout)."""
     old: dict[int, dict[str, Any]] = {}
     for d in dirs:
         for path in sorted(glob.glob(d.rstrip("/\\") + "/pos-*.json")):
             with open(path, encoding="utf-8-sig") as f:
                 v = json.load(f)
             if int(v["id"]) not in old and "model_logp" in v:
+                halves = (v.get("halves") or [])[:2]
+                held = len(halves) == 2 and all("points" in h for h in halves)
                 old[int(v["id"])] = {
                     "legal": [int(m) for m in v["legal"]],
                     "model_logp": v["model_logp"],
                     "win_legal": bool(v.get("win_legal")),
                     "seconds": v.get("seconds") or {},
+                    "points": [np.array(h["points"], float) for h in halves] if held else None,
                 }
     return old
 
@@ -192,11 +276,19 @@ def plan_sets(dirs: Sequence[str], top: int) -> dict[str, list[int]]:
 
 
 def key_file(
-    pos: dict[str, Any], old: dict[str, Any], points: Sequence[np.ndarray], extra: dict[str, Any]
+    pos: dict[str, Any],
+    old: dict[str, Any],
+    points: Sequence[np.ndarray],
+    extra: dict[str, Any],
+    layouts: Sequence[np.ndarray] | None = None,
+    own: bool = False,
 ) -> dict[str, Any]:
-    """One position in the key's format (`halves[].points`: a row a layout, a column a move).
+    """One position in the key's format (`halves[].points`: a column a move).
 
-    `seconds` is the key's own PC time, plus the plans' play-outs where the file holds them.
+    A row is a play of the plan runs, or with `layouts` (each row's layout) a layout; `plays` is
+    the number of plan-run plays behind a half's rows, and `own` says that the key's own
+    play-out of every layout is counted in beside them. `seconds` is the key's own PC time,
+    plus the plans' play-outs where the file holds them.
     """
     sec = old.get("seconds") or {}
     plans_cost = 0.0 if extra.get("key") == "plan-plain" else float(pos.get("cost", 0.0))
@@ -213,7 +305,14 @@ def key_file(
         },
         **extra,
         "halves": [
-            {"layouts": [int(x) for x in pos["halves"][h]["layout"]], "points": points[h].tolist()}
+            {
+                "layouts": [
+                    int(x) for x in (pos["halves"][h]["layout"] if layouts is None else layouts[h])
+                ],
+                "plays": int(len(pos["halves"][h]["layout"])),
+                "own": int(own),
+                "points": points[h].tolist(),
+            }
             for h in (0, 1)
         ],
     }
@@ -274,19 +373,30 @@ def move_name(c: int) -> str:
     return f"chow from {tile(c - 107)}"
 
 
-def show(pos: dict[str, Any], points: Sequence[np.ndarray], picks: Sequence[np.ndarray]) -> None:
-    """One position's moves: the old player's points, the new key's, and the plans used."""
-    n = sum(len(h["layout"]) for h in pos["halves"])
-    plain = np.concatenate([h["plain"] for h in pos["halves"]])
+def show(
+    pos: dict[str, Any],
+    points: Sequence[np.ndarray],
+    picks: Sequence[np.ndarray],
+    plain: Sequence[np.ndarray] | None = None,
+    layouts: Sequence[np.ndarray] | None = None,
+) -> None:
+    """One position's moves: the old player's points, the new key's, and the plans used.
+
+    The rows of `points` and `plain` are the plan runs' plays, or with `layouts` those layouts.
+    """
+    halves = pos["halves"]
+    was = np.concatenate([h["plain"] for h in halves] if plain is None else list(plain))
     new = np.concatenate(list(points))
+    rows = [h["layout"] for h in halves] if layouts is None else list(layouts)
     # A layout played several times (other seeds) counts once in the standard error.
-    step = 1 + max(int(h["layout"].max()) for h in pos["halves"])
-    group = np.concatenate([h["layout"] + k * step for k, h in enumerate(pos["halves"])])
+    step = 1 + max(int(h["layout"].max()) for h in halves)
+    group = np.concatenate([r + k * step for k, r in enumerate(rows)])
     _, index = np.unique(group, return_inverse=True)
     per = np.zeros((index.max() + 1, new.shape[1]))
-    np.add.at(per, index, new - plain)
+    np.add.at(per, index, new - was)
     per /= np.bincount(index)[:, None]
     se = per.std(0, ddof=1) / np.sqrt(len(per))
+    n = sum(len(h["layout"]) for h in halves)
     print(
         f"position {pos['id']} ({pos['discards']} discards, {len(per)} layouts, {n} plays a move)"
     )
@@ -294,10 +404,12 @@ def show(pos: dict[str, Any], points: Sequence[np.ndarray], picks: Sequence[np.n
         used = " / ".join(
             tile(pos["plans"][x]) if x >= 0 else "-" for x in (picks[0][j], picks[1][j])
         )
+        more = sum(len(h["more"][j]["layout"]) for h in halves if j in (h.get("more") or {}))
         print(
-            f"   {move_name(m):>14}: old player {plain[:, j].mean():6.1f}, "
-            f"new key {new[:, j].mean():6.1f} ({new[:, j].mean() - plain[:, j].mean():+5.1f}, "
+            f"   {move_name(m):>14}: old player {was[:, j].mean():6.1f}, "
+            f"new key {new[:, j].mean():6.1f} ({new[:, j].mean() - was[:, j].mean():+5.1f}, "
             f"se {se[j]:.1f}); next discard by plan: {used}"
+            + (f"; {n + more} plays" if more else "")
         )
 
 
@@ -415,15 +527,25 @@ def main(argv: Sequence[str]) -> int:
             continue
         points, picks = values(pos, guard)
         plain = [h["plain"] for h in pos["halves"]]
+        layouts, own = None, False
+        if i not in chain:
+            # The key's rows: a row a layout, the key's own play-out counted in.
+            keeps = [np.full(len(p), -1, int) for p in picks]
+            own = old[i]["points"] is not None
+            new = layout_values(pos, picks, old[i]["points"])
+            layouts = [g for g, _ in new]
+            points = [v for _, v in new]
+            plain = [v for _, v in layout_values(pos, keeps, old[i]["points"])]
         used = [[pos["plans"][x] if x >= 0 else None for x in p] for p in picks]
         # The plans so far, for a run that makes them one step longer.
         chains[str(i)] = {
             str(m): [list(x) for x in dict.fromkeys(((used[0][j],), (used[1][j],)))]
             for j, m in enumerate(pos["moves"])
         }
+        about = {"key": "plan", "guard": guard, "picks": used}
         files = [
-            ("plan", key_file(pos, old[i], points, {"key": "plan", "guard": guard, "picks": used})),
-            ("plain", key_file(pos, old[i], plain, {"key": "plan-plain"})),
+            ("plan", key_file(pos, old[i], points, about, layouts, own)),
+            ("plain", key_file(pos, old[i], plain, {"key": "plan-plain"}, layouts, own)),
         ]
         scored = len(pos["legal"]) >= 2 and not old[i]["win_legal"]
         if scored:
@@ -441,7 +563,7 @@ def main(argv: Sequence[str]) -> int:
                 with open(out / name / f"pos-{i:05d}.json", "w", encoding="utf-8") as f:
                     json.dump(v, f)
         if i in wanted:
-            show(pos, points, picks)
+            show(pos, points, picks, plain, layouts)
             if i in chain:
                 print("   with a second step:")
                 for j, m in enumerate(pos["moves"]):
