@@ -71,6 +71,7 @@ pub fn time_batch(net: &[u8], count: usize, batches: &str, reps: usize, seed: u6
 #[cfg(target_arch = "wasm32")]
 mod bindings {
     use crate::review::{reviewed_json, spec, Decision, Reading, Reviewer};
+    use mahjong_app_api::solver::reading_at;
     use std::cell::RefCell;
     use wasm_bindgen::prelude::*;
 
@@ -133,13 +134,30 @@ mod bindings {
         with(|r| r.late_draws(&Reviewer::decision(position, seed)?, n))
     }
 
-    /// The reference's late reading as JSON, `{"from", "layouts"}`, or `null`.
+    /// The reference's hand-model readings switched on (the late one, and the
+    /// middle one of Task 60 if it has one) as JSON, `{"from", "layouts",
+    /// "late_from", "middle"}`: `from` the first discard either reads,
+    /// `layouts` and `late_from` the late one's, `middle` `{"from", "layouts"}`
+    /// or `null`; `null` without a late reading.
     #[wasm_bindgen]
     pub fn review_late(review: &str) -> Result<String, JsError> {
         let s = spec(review).map_err(|e| JsError::new(&e))?;
-        Ok(s.late.as_ref().map_or("null".into(), |l| {
-            format!("{{\"from\":{},\"layouts\":{}}}", l.from, l.layouts)
-        }))
+        let Ok(on) = Reviewer::late_on(s) else {
+            return Ok("null".into());
+        };
+        let late = on.late.as_ref().expect("a late reading");
+        let late = reading_at(&on, late.from).expect("the late reading, on");
+        let middle = on.middle.as_ref().map_or("null".into(), |m| {
+            format!("{{\"from\":{},\"layouts\":{}}}", m.from, m.layouts)
+        });
+        let from = on
+            .middle
+            .as_ref()
+            .map_or(late.from, |m| m.from.min(late.from));
+        Ok(format!(
+            "{{\"from\":{from},\"layouts\":{},\"late_from\":{},\"middle\":{middle}}}",
+            late.layouts, late.from
+        ))
     }
 
     /// The readings of the reference `review`: `["d4", "full"]` or `["full"]`.

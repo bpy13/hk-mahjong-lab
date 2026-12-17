@@ -1243,3 +1243,74 @@ they do: in 13 of the 38 some move's value changes by 5 points or more, in 6 by 
 the best move changes in 8. When all 204 are done this section will give: how much of the key's
 gaps was carry-forward, the final guard, and the scores of today's review and Task 59 on the
 plan key.
+
+## 14. Task 60: the middle reading built in the engine (17 December)
+
+Task 60 builds section 12's split in the app engine. The review setting gets a second range
+beside `late`: `middle` reads every legal move the same way (the network's 4-discard round on
+layouts drawn by model i) from the 24th discard up to the 48th, on 64 layouts and not cut at the
+first choice. While it is on, the late reading uses 64 layouts instead of 128 (`late_layouts`).
+Before the 24th discard the review answers as before, bit for bit; with the middle range off,
+the late decisions answer as Task 59's (a test pins both). `evreview hand=` now reads both
+ranges (`middle=0` gives Task 59's review); the WebAssembly reviewer and Task 53's timing
+harness read both.
+
+**The score** (queue jobs 2258-2260, `evreview-t60.exe` on the 152 key positions from the 24th
+discard, seeds 1, 2 and 3, Task 57's rows before; `runs/evgap/t60/`). The engine's rows give
+section 12's research figures exactly.
+
+| whole key | before the 24th | 24th to 47th | from the 48th | every move |
+|---|---:|---:|---:|---:|
+| Task 57: the result head | 0.918 | 0.795 | 0.569 | 0.754 |
+| Task 59 as built (mean of 3 runs) | 0.918 | 0.795 | 0.741 | 0.806 |
+| Task 60, run 1 / 2 / 3 | 0.918 | 0.837 / 0.804 / 0.861 | 0.773 / 0.695 / 0.718 | 0.835 / 0.796 / 0.830 |
+| Task 60, mean of 3 runs | 0.918 | **0.834** | 0.729 | **0.821** |
+
+The middle gate was the head's 0.795 plus 0.03, 0.825: passed at 0.834. Paired with Task 59 as
+built on the same seed, every move gains +0.018 [-0.012, +0.048], -0.00012 [-0.022, +0.021] and
++0.027 [-0.001, +0.056], a mean of +0.015. Run 2 is level, well inside its own range; the
+orchestrator read the gate as "no run worse beyond its range, mean above" (17 December,
+`docs/decisions.md`; the owner may change it).
+
+These scores are on the key of 16 December. The plan key (section 13) stops the key carrying
+forward the play-out player's later mistakes, so they may move when it is whole.
+
+**Phone time, the estimate.** In the new rows (two threads a job, a busy PC) a middle decision
+took 16.7 s median and a late one at 64 layouts 12.0 s. Task 59's late reading at 128 layouts
+cost 37.4 phone thread-seconds a decision on six threads (section 11). Half the layouts gives
+about 19 late, and the middle at 1.4 times that about 26. A hand's 7 late and about 8 middle
+decisions then cost about 340 phone thread-seconds, against about 310 for Task 59 as built (its
+middle decisions read by the head, about 6 each). That is about 5 s more a hand on six threads:
+about 123 s nine hands in ten against Task 59's measured 117.7 s, close to the 127 s limit. So the
+measured timing decides.
+
+**Phone time, measured (queue job 2261): from the 24th discard it does not fit.** Task 53's
+harness on the SIMD package, 60 hands of 23 decisions, both readings, phone = Node x 3. Its unit
+check read 3.08 ms a value read against 2.18 ms in job 2239, so the PC was somewhat loaded.
+
+| threads | hand, median (phone) | hand, nine in ten (phone) | late reading at 64, phone thread-s | middle reading, phone thread-s |
+|---:|---:|---:|---:|---:|
+| 4 | 61.8 s (185.5 s) | 71.7 s (215.2 s) | 26.1 | 56.3 |
+| 6 | 59.4 s (178.2 s) | 69.9 s (209.8 s) | 27.3 | 65.5 |
+
+A middle decision costs about 2.5 times a late one at the same 64 layouts, not the 1.4 times
+the PC rows suggested: the round runs longer with more tiles left. Even at the unloaded speed
+(scaled by 2.18 / 3.08) six threads take about 149 s nine hands in ten, over the 127 s limit.
+
+**A later start.** The plan's fallback starts the middle reading later. Each decision costs the
+same whatever the start, so the two timing runs combine: decisions before the start take job
+2239's cost (the head), the rest job 2261's. The method gives job 2239's measured 117.7 s with
+the middle off. On six threads, nine hands in ten:
+
+| middle from | as measured (loaded) | at the unloaded speed | middle share, mean of 3 runs | every move, mean | less Task 59, runs 1 / 2 / 3 |
+|---:|---:|---:|---:|---:|---|
+| 24th | 205 s | 149 s | 0.834 | 0.821 | +0.018 / -0.000 / +0.027 |
+| 32nd | 167 s | 123 s | 0.834 | 0.820 | +0.018 / -0.001 / +0.027 |
+| 40th | 147 s | 111 s | 0.804 | 0.806 | +0.001 / -0.001 / +0.002 |
+
+(Scores from the same rows: a decision before the start keeps the head's figures.) The 24th to
+31st discards carry almost none of the middle's gain; the 32nd to 39th carry nearly all of it.
+So the 32nd is the start to time: at the unloaded speed it fits (123 s), as loaded it does not.
+The 40th gains nothing clear on Task 59 and so is not worth its cost. Queue job 2286 times the
+32nd start (`pkg-simd-m32`, a package built with `middle.from` 32); `review.middle.on` stays
+false until it ends.
