@@ -1186,4 +1186,35 @@ about 19 late, and the middle at 1.4 times that about 26. A hand's 7 late and ab
 decisions then cost about 340 phone thread-seconds, against about 310 for Task 59 as built (its
 middle decisions read by the head, about 6 each). That is about 5 s more a hand on six threads:
 about 123 s nine hands in ten against Task 59's measured 117.7 s, close to the 127 s limit. So the
-measured timing decides. It waits for queue job 2261 (Task 53's harness, four and six threads); until then `review.middle.on` stays false.
+measured timing decides.
+
+**Phone time, measured (queue job 2261): from the 24th discard it does not fit.** Task 53's
+harness on the SIMD package, 60 hands of 23 decisions, both readings, phone = Node x 3. Its unit
+check read 3.08 ms a value read against 2.18 ms in job 2239, so the PC was somewhat loaded.
+
+| threads | hand, median (phone) | hand, nine in ten (phone) | late reading at 64, phone thread-s | middle reading, phone thread-s |
+|---:|---:|---:|---:|---:|
+| 4 | 61.8 s (185.5 s) | 71.7 s (215.2 s) | 26.1 | 56.3 |
+| 6 | 59.4 s (178.2 s) | 69.9 s (209.8 s) | 27.3 | 65.5 |
+
+A middle decision costs about 2.5 times a late one at the same 64 layouts, not the 1.4 times
+the PC rows suggested: the round runs longer with more tiles left. Even at the unloaded speed
+(scaled by 2.18 / 3.08) six threads take about 149 s nine hands in ten, over the 127 s limit.
+
+**A later start.** The plan's fallback starts the middle reading later. Each decision costs the
+same whatever the start, so the two timing runs combine: decisions before the start take job
+2239's cost (the head), the rest job 2261's. The method gives job 2239's measured 117.7 s with
+the middle off. On six threads, nine hands in ten:
+
+| middle from | as measured (loaded) | at the unloaded speed | middle share, mean of 3 runs | every move, mean | less Task 59, runs 1 / 2 / 3 |
+|---:|---:|---:|---:|---:|---|
+| 24th | 205 s | 149 s | 0.834 | 0.821 | +0.018 / -0.000 / +0.027 |
+| 32nd | 167 s | 123 s | 0.834 | 0.820 | +0.018 / -0.001 / +0.027 |
+| 40th | 147 s | 111 s | 0.804 | 0.806 | +0.001 / -0.001 / +0.002 |
+
+(Scores from the same rows: a decision before the start keeps the head's figures.) The 24th to
+31st discards carry almost none of the middle's gain; the 32nd to 39th carry nearly all of it.
+So the 32nd is the start to time: at the unloaded speed it fits (123 s), as loaded it does not.
+The 40th gains nothing clear on Task 59 and so is not worth its cost. Queue job 2286 times the
+32nd start (`pkg-simd-m32`, a package built with `middle.from` 32); `review.middle.on` stays
+false until it ends.
