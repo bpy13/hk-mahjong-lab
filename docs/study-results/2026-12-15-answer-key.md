@@ -20,30 +20,37 @@ already previously told you".
 
 - **18 December: how close the phone's figures are to the key, move by move** (section 15).
   The owner asked that the review's EV figures resemble the key's in level, not only rank the
-  moves alike. The reading a phone can afford (hand guesses by model i, a small copy of the
-  network playing every seat) misses the key's figure by a typical 4.4 points before the 24th
-  discard, 7.3 in the middle and 10.3 late. Early and in the middle it sat closer to the key of
-  16 December than to the plan key: its play-outs still made the next-discard mistake the plan
-  key removed. A planned-next-discard pass in `evgrid` brings those stages to 4.1 and 6.2. Its
-  setting was fixed on a tuning half of the positions and held on the other half (4.98 to 4.41
-  and 7.66 to 7.11). On the phone it levels Puzzle 1's 二筒 and 四筒 (39.7 and 39.9; before, 39.7
-  and 23.4) and Puzzle 3's 白, 南 and 七索. Late stays at 10.3 (11.7 on the held-out half): the
-  limit there is the hand guesses, and these positions are too few for a firm late verdict.
-  What is left is mostly a shift of all the moves of a position together. On the held-out half
-  a move's gap to the best move is within 5 points of the key's in 76 %, 74 % and 65 % of moves
-  (early, middle, late); the figure itself in 73 %, 61 % and 47 %.
+  moves alike. The reading a phone can afford was fixed on a tuning half of the positions and
+  read once on the other half: hand guesses by model i, a small copy of the network playing
+  every seat, and a planned-next-discard pass in `evgrid` before the 48th discard. On that
+  held-out half, in the benchmark's own mix of positions, it misses the final key's figure by a
+  typical 3.3 points before the 24th discard, 5.2 in the middle and 10.4 late; 79 %, 72 % and
+  46 % of its figures are within 5 points. Early and middle pass the pass mark, late fails it.
+  With every key position counted once the misses are 4.1, 7.0 and 11.7 and only the early
+  stage passes: the key holds every hard position and one in seven of the others. The pass
+  mark does not say which count it means. On the phone the pass levels Puzzle 1's 二筒 and 四筒
+  (39.7 and 39.9; before, 39.7 and 23.4) and Puzzle 3's 白, 南 and 七索. Late, the limit is the
+  hand guesses, and one position (53) holds a quarter to a half of the squared miss: these
+  positions are too few for a firm late verdict. What is left is mostly a shift of all the
+  moves of a position together: a move's gap to the best move is within 5 points of the key's
+  in 86 %, 89 % and 69 % of moves (early, middle, late).
 - **17 December: the key graded a move by the network's next discard too; the plan key puts
   that right** (section 13). In Puzzle 1 of the puzzle page (position 502) the key put 四筒 12.6
   points under 二筒, and 18.0 once five more sets of play-outs were added. With the seat's next
   discard put right the three good moves are level: 七萬 52.6, 二筒 50.6, 四筒 50.3 (二筒 less 四筒
   +0.4, standard error 1.8). In Puzzle 3, 白 led 南 by 35.5 and now leads it by 0.6 (2.4). The
-  plan key is being made for all 204 positions; until it is whole, every score below is on the
-  key of 16 December.
+  plan key is whole since 18 December. Carry-forward was 5.1 % of the key's gaps (90 % range
+  2.3 to 8.6 %), and concentrated: a move's value changes by 5 points or more in 17 of the 204
+  positions and by 20 or more in 6, and the best move changes in 19. On the plan key today's
+  review scores 0.707 for every move, Task 59's late reading 0.787 and Task 60's 0.795 (means
+  of three runs; 0.735, 0.806 and 0.820 on the key of 16 December). The order of the versions
+  is unchanged. One late position (53) carries 0.06 of those scores: without it they are 0.769,
+  0.849 and 0.853.
 - **A score also carries play-out noise** (section 13). On the key of 16 December it is 0.04 for
-  every move and 0.23 for the early stage alone (one standard deviation). The difference between
-  two reviews carries far less (0.005 to 0.008), so their order stands. The plan key pools the
-  key's own play-outs with the new ones, and the first choice of the sampled early and mid
-  positions gets four more sets.
+  every move and 0.23 for the early stage alone (one standard deviation). The plan key pools
+  the key's own play-outs with the new ones, and the first choice of the sampled early and mid
+  positions got four more sets: its noise is 0.016 for every move and 0.042 to 0.046 early.
+  The difference between two reviews carries far less (0.003 to 0.008), so their order stands.
 - **The new key reads no hidden tile.** For each decision it draws whole layouts in proportion
   to how likely they make the other seats' play (section 2). Where a seat's possible hands are
   few it lists them all; it samples only past 1,000,000 (3 of 85 late positions). A walk
@@ -51,16 +58,17 @@ already previously told you".
 - **It is a better truth than the old key** (section 4). The old key shared a quarter more with
   the real hands' result than a fair key can: the wrong part the owner named. Both its halves
   also started from the same real wall.
-- **The review versions on the whole key** (sections 5 and 12). Every move: today's review
+- **The review versions on the key of 16 December, all 204 positions** (sections 5 and 12;
+  the plan key's scores stand in the second point above). Every move: today's review
   0.735, Task 57's result head 0.754, Task 58's second pass 0.772. The head gains before the
   24th discard (+0.119 [+0.070, +0.165]) and nothing clear after it. The second pass adds
   nothing clear (+0.019 [-0.002, +0.041] on the head), so it stays off. Task 59's late reading
   lifts every move to 0.806 (mean of three runs), and each run beats both the head and today's
   review. The heavy lists alone had suggested 0.85.
 - **0.90 is out of reach within the phone's time** (section 12). The best a phone can afford
-  scores about 0.82 every move: Task 59's reading started at the 24th discard, on 64 layouts in
-  both stages, in less time than Task 59 (Task 60 builds it). More layouts barely help: the
-  readings level off near 0.86 in the middle and 0.75 late.
+  scores about 0.82 every move (0.80 on the plan key): Task 59's reading started at the 24th
+  discard, on 64 layouts in both stages, in less time than Task 59 (Task 60 builds it). More
+  layouts barely help: the readings level off near 0.86 in the middle and 0.75 late.
 - **What 0.90 would take** (sections 6 and 12): layouts as good as the key's. On the key's own
   layouts the same reading scores about 0.89 every move, and 0.91 with the late mix. Most of the
   gap is late: 0.87 to 0.92 there on the key's layouts, against 0.74 on the layouts a phone can
@@ -1043,7 +1051,7 @@ seat's next discard, then the network in every seat". A move takes the value of 
 
 - The plan used on half a's layouts is chosen on half b's, and the other way round. The luck
   that picks a plan never counts in its value.
-- A plan is chosen only when it beats the network's own next discard by 1.5 standard errors of
+- A plan is chosen only when it beats the network's own next discard by 2 standard errors of
   the paired difference on the choosing half. That figure is the guard; how it was set stands
   below. With no plan chosen, the move keeps the key's value.
 - While a planned tile waits, the seat passes a pung or a kong on that tile: a seat that means
@@ -1062,7 +1070,7 @@ this section quotes.
 
 **Puzzle 1 (position 502, after 8 discards).** The seat holds 七萬, 二筒 二筒, 四筒, 一索, 二索 二索 二索,
 八索, 九索 九索 and a pung of 五索. Expected points of the hand after each move, on 512 layouts: five
-sets of play-outs from the plan runs (2,560 a move) and the key's own:
+sets of play-outs from the plan runs (2,560 a move; 二索 seven sets) and the key's own:
 
 | move | old player, same play-outs | plan key | next discard by plan (half a / half b) |
 |---|---:|---:|---|
@@ -1071,14 +1079,16 @@ sets of play-outs from the plan runs (2,560 a move) and the key's own:
 | 四筒 | 32.7 | 50.3 | 二筒 / 二筒 |
 | 八索 | 13.2 | 23.6 | 二筒 / 二筒 |
 | 一索 | 12.4 | 22.0 | 二筒 / 二筒 |
-| 二索 | 9.1 | 16.3 | 二筒 / 二筒 |
+| 二索 | 10.2 | 11.7 | 二筒 / none |
 | 九索 | 10.9 | 10.9 | none |
 
 Both columns share their play-outs, so their difference is the method's alone. (The key's own
 file gives 二筒 47.9, 四筒 35.3 and 七萬 34.2: 二筒 less 四筒 +12.6, standard error 4.5.) On the shared
 play-outs 二筒 less 四筒 was +18.0 (1.7) and is +0.4 (1.8); 二筒 less 七萬 was +19.0 (1.9) and is -2.0
 (1.7). The three moves that keep the sou hand score alike, as the owner said: whichever goes
-first, 二筒 goes next.
+first, 二筒 goes next. 二索 is an open move (below): "二索, then 二筒" gains 5.7 points on all
+layouts together and passes the guard on one half only, so 二索 keeps part of the old player's
+value.
 
 **Puzzle 3 (position 859, after 32 discards; 512 layouts, five sets and the key's own).** The
 seat holds 四萬 四萬 四萬, 五萬, 六萬 六萬, 九萬 九萬, 七索, 南, 白 白 and a pung of 一萬:
@@ -1112,8 +1122,8 @@ sou hand (一索, 三索, 五索 五索 五索, 六索, 七索, 八索, 九索),
 | 六索 | 20.5 | 20.5 | none |
 | 八索 | 19.9 | 19.9 | none |
 | 五索 | 17.4 | 17.4 | none |
-| 七索 | 13.9 | 15.6 | 中 / none |
 | 三索 | 14.0 | 14.0 | none |
+| 七索 | 13.9 | 13.9 | none |
 
 發 led the three loose tiles by 9.5 to 11.6 points (standard errors 3.1 to 3.2; the key's own
 file alone: 12.7 to 17.2) and leads them by 3.7 to 9.3 (5.1 to 6.4). Every good line throws one
@@ -1126,28 +1136,35 @@ play-outs says the opposite (9.5 against 15.3). Together they give the pung 13.9
 So that gap was play-out noise, not the next discard's.
 
 **The six other puzzles** (positions 573, 418, 591, 158, 45 and 434) keep their values: no
-move's value moves by more than 3.5 points. Only 434's 二筒 moves by more than twice its standard
-error (-13.0 to -10.6, standard error 1.0). Puzzle 5 (591) had one open move (below): "一筒, then
-六筒". On three sets of play-outs it is not real: 一筒 reads 17.1 with the old player and 17.7 with
-the plan on one half. 六筒 stays the best move at 29.7, with 白 at 24.9 (六筒 less 白 +4.8, standard
-error 1.3).
+move's value moves by more than 1.8 points (position 45's 發: +1.8, standard error 1.3), and
+none by more than twice its standard error. Position 434's 二筒 keeps -13.0. Puzzle 5 (591) had
+one open move (below): "一筒, then 六筒". On three sets of play-outs it is not real, and 一筒 keeps
+17.1. 六筒 stays the best move at 29.7, with 白 at 24.9 (六筒 less 白 +4.8, standard error 1.3).
+Puzzles 6 and 7 (158 and 45) got four more sets of play-outs and stay too close to call: 八萬
+leads 東 by 0.6 points (95 % range -2.9 to +4.1), and 發 leads 中 by 0.5 (-3.4 to +4.4).
 
 **Late in a hand the next discard is the dangerous one (positions 53 and 602).** Position 53
-(after 63 discards, 256 layouts):
+(after 63 discards, 256 layouts; 發 on three sets of play-outs). The seat is ready with an
+all-pung hand: 一萬 一萬 一萬, 五索 五索, 西 西 西, 發 發 and a pung of 南. It has just drawn 七筒. Two
+other seats each show two pungs, three of the four in circles (二筒 and 九筒; 六筒 and 中), and each
+has thrown one circle tile in the whole hand:
 
 | move | old player, same play-outs | plan key | next discard by plan (half a / half b) |
 |---|---:|---:|---|
 | 一萬 | -81.0 | -25.1 | 發 / 發 |
 | 五索 | -60.5 | -30.3 | 一萬 / 發 |
-| 發 | -33.0 | -30.5 | 五索 / 發 |
+| 發 | -36.1 | -35.2 | 五索 / none |
 | 西 | -101.3 | -37.9 | 西 / 發 |
 | 七筒 | -124.0 | -124.0 | none |
 
-七筒 is the network's first choice. After 一萬, 五索 or 西 the old player's next discard cost 30 to
-64 points; a safe tile next costs nothing. 發 less 一萬 was +48.0 (5.6) and is -5.4 (4.8); 發 less
-西 was +68.4 (6.9) and is +7.4 (5.9). In position 602 (after 60 discards, 256 layouts) 九萬 goes
-from -36.4 to -26.2 and 三索 from -45.8 to -28.5, both by "七萬 next"; 七萬 stays at -29.5, 南 at
--70.6 and 西 at -59.1. 七萬 less 三索 was +16.1 (2.2) and is -1.1 (2.9).
+七筒 is the network's first choice: it keeps the hand ready. In the play-outs of the key of 16
+December it ends with the seat paying for a hand at the cap in 56 of one half's 128 layouts and
+80 of the other's. After 一萬, 五索 or 西 the old player's next discard cost 30 to 64 points; a
+safe tile next costs nothing. 發 less 一萬 was +44.9 (5.5) and is -10.1 (4.8); 發 less 西 was
++65.3 (6.7) and is +2.7 (5.5). 發 is an open move (below): "發, then 五索" gains 7.0 points on all
+layouts together and passes the guard on one half. In position 602 (after 60 discards, 256
+layouts) 九萬 goes from -36.4 to -26.2 and 三索 from -45.8 to -28.5, both by "七萬 next"; 七萬 stays
+at -29.7, 南 at -70.6 and 西 at -59.1. 七萬 less 三索 was +16.1 (2.2) and is -1.3 (2.7).
 
 **Not every gap is carry-forward (position 32, after 32 discards, 512 layouts).** 南 scores 98.7
 with the old player and 99.3 on the plan key. 二萬 goes from 25.3 to 63.2, 五萬 from 24.9 to 47.3,
@@ -1160,30 +1177,39 @@ plan's value, since the other half grades it. But a plan chosen by luck is a for
 a forced discard is on average worse than the network's own: such a pick pulls the move's value
 down. A strict guard misses real plans, which leaves the move's value down too. So the right
 guard is the one whose plans gain the most on the half that did not choose them
-(`evkey_plan_checks.py cmd=guard`). On the 58 positions done so far (448 moves):
+(`evkey_plan_checks.py cmd=guard`). On all 204 positions (1,660 moves; 3,113 best plans, one
+for a move and a half):
 
 | guard | plans chosen (a move, a half) | their gain on the other half | of that, gains | losses | under the best by |
 |---:|---:|---:|---:|---:|---:|
-| 0.5 | 584 | +1,013 | +1,753 | -739 | 147 (standard error 80) |
-| 1.0 | 414 | +1,051 | +1,517 | -466 | 109 (50) |
-| 1.5 | 255 | +1,160 | +1,354 | -194 | the best |
-| 2.0 | 146 | +1,074 | +1,169 | -95 | 86 (38) |
-| 2.5 | 90 | +981 | +1,026 | -45 | 179 (47) |
-| 3.0 | 55 | +872 | +887 | -14 | 288 (53) |
+| 0.5 | 1,980 | +674 | +3,255 | -2,580 | 430 (standard error 166) |
+| 1.0 | 1,271 | +883 | +2,396 | -1,514 | 221 (114) |
+| 1.5 | 627 | +1,019 | +1,704 | -685 | 84 (65) |
+| 2.0 | 280 | +1,104 | +1,355 | -252 | the best |
+| 2.5 | 135 | +1,029 | +1,110 | -82 | 75 (44) |
+| 3.0 | 64 | +907 | +913 | -6 | 197 (54) |
+| 4.0 | 34 | +701 | +702 | -1 | 403 (58) |
 
-The key takes the strictest guard within one standard error of the best: 1.5. (The standard
-error is taken per layout, since a position's moves share their walls.) By the evidence on the
-choosing half, a move's best plan gains this much on the other half: z from 1.0 to 1.5, -0.7
-points (standard error 0.4); from 1.5 to 2.0, +0.7 (0.5); from 2.0 to 2.5, +2.1 (1.0); above 4,
-+24.0. The whole key will fix the figure.
+The key takes the strictest guard within one standard error of the best: 2.0, which is the best
+itself. (The standard error is taken per layout, since a position's moves share their walls.)
+On the first 58 positions 1.5 had led 2.0 by 86 (standard error 38). 32 of those had been
+picked for likely carry-forward, where a plan on weak evidence is real more often. By the
+evidence on the choosing half, a move's best plan gains this much on the other half: z from 1.0
+to 1.5, -0.2 points (standard error 0.2); from 1.5 to 2.0, -0.3 (0.2); from 2.0 to 2.5, +0.6
+(0.5); from 2.5 to 3.0, +1.8 (1.1); from 3.0 to 4.0, +6.9 (2.0); above 4, +21.7 (6.3). Under a
+z of 2 a plan gains nothing on the half that did not choose it. The scores hardly depend on the
+choice: today's review scores 0.707 on the key made at guard 2.0 and 0.706 at 1.5, and Task
+59's first run 0.799 on both.
 
 The losses are real picks. A plan that is usually a little better and now and then much worse
 can pass the guard on a half that holds none of its bad cases. In position 765 "南, then 北"
 passes on one half and loses 7 points on the other.
 
 **The choice itself adds almost nothing to the share that moved.** With a random sign on every
-play-out's (plan less no plan), no plan has a real gain. The gaps then "move" by 0.26 % of their
-second moment at guard 1.5, by 1.1 % at 0.5 and by 0.06 % at 2 (`cmd=placebo`, 40 runs).
+play-out's (plan less no plan), no plan has a real gain. On all 204 positions the gaps then
+"move" by 0.19 % of their second moment at guard 2 (standard error 0.07), by 0.63 % at 1.5, by
+2.3 % at 0.5 and by 0.01 % at 2.5 (`cmd=placebo`, 40 runs). The share that really moved is
+5.1 % (below).
 
 **A plan named beforehand earns no lower guard.** In the first 29 positions one plan carried
 nearly all real gains: "throw at the next discard the tile that is the best discard now" (the
@@ -1207,11 +1233,16 @@ points on one half, +20.2 on the other). 四筒 then took half of its correction
 14.6 under 二筒. A plan missed on one half leaves the key between the old player and the truth.
 So a move is called open when a plan is real on all layouts together but is not chosen on both
 halves. Real means a z of 2 or more and 5 points or more. A position with an open move gets two
-more sets of play-outs, once, and all sets together decide by the same rule (`cmd=open`). So
-far: position 502 (three open moves, all real: settled above); 591, 675 and 765 (not real on
-three sets of play-outs); 825 and 830 (running). A plan picked on one half by luck does no such
-harm. It
-moves one half's values only, and the score multiplies the two halves' gaps, so that noise
+more sets of play-outs, once, and all sets together decide by the same rule (`cmd=open`).
+Settled on 17 December: position 502's three open moves (real; above) and 591, 675, 765 and 830
+(not real on three sets). On the whole key 45 more moves in 35 positions were open at a guard
+of 1.5 or of 2.0. With their extra sets 33 are not real: their gains fell from 5 to 11 points
+to 5.0 or less. 3 are applied (position 420's 三萬, 637's 五筒, 654's 一筒). 9
+stay open in 8 positions, with these gains on all layouts together: 53's 發 +7.0, 502's 二索
++5.7, 555's 三索 +5.3, 589's 一索 +6.3, 660's 白 +5.8, 725's 三筒 +5.6, 746's 三筒 +12.6, and 825's
+四萬 and 白 +5.3 and +5.1. They stay as they are: such a move keeps half of its correction or
+none. That is 9 of the key's 1,660 moves. A plan picked on one half by luck does no such harm.
+It moves one half's values only, and the score multiplies the two halves' gaps, so that noise
 cancels on average.
 
 **Fewer layouts lose part of a correction.** 144 of the 204 positions have 128 layouts a half,
@@ -1225,10 +1256,11 @@ eight times the key's own play-outs in positions 502 and 859. So for 172 positio
 are cut to the four best discards by the key of 16 December (`evkey_plan_key.py sets=`, read by
 `evkey cmd=plan plans_file=`): a tile that is a poor discard now is a poor one a turn later. A
 claim, or a position with four legal discards or fewer, keeps every tile kind held. Of the 32
-positions done with every plan, 27 have more than four legal discards. There 135 of the 193
-chosen plans lie inside the cut list. The gaps of those positions move by 0.322 of their second
-moment with every plan and by 0.325 with the cut list alone: the list keeps the whole
-correction. A move's value differs by 3 points or more in 2 of the 27 positions (`cmd=cut`).
+positions done with every plan, 27 have more than four legal discards. There, at guard 2.0, 80
+of the 106 chosen plans lie inside the cut list. The gaps of those positions move by 0.320 of
+their second moment with every plan and by 0.325 with the cut list alone: the list keeps the
+whole correction. A move's value differs by 3 points or more in 3 of the 27 positions
+(`cmd=cut`).
 
 **The scores' own play-out noise.** A score is measured on one set of play-outs, and every gap
 of a position is taken to the network's first choice. So that move's luck shifts all gaps of a
@@ -1258,9 +1290,9 @@ Two changes follow:
   moves=<first choice>`, seeds 11 to 14; about 13 thread-hours). The converter reads such a run
   as more rows of that move alone.
 
-A forecast by the same redraw, not yet a measurement: pooling alone brings the noise to 0.12
-early, 0.03 mid and 0.03 for every move; both changes to 0.08, 0.02 and 0.02. The final scores
-will state the measured noise.
+Measured on the final plan key by the same redraw: 0.042 to 0.046 early, 0.018 to 0.019 mid,
+0.026 late and 0.016 for every move, against 0.23, 0.05, 0.03 and 0.04 on the key of 16
+December. The difference between two reviews moves by 0.003 to 0.006 over every move.
 
 **A later player that takes the network's top choice changes nothing.** `evkey cmd=plan
 later=top` makes the seat's free later choices the network's top-scoring move, where the key
@@ -1291,9 +1323,9 @@ evkey cmd=plan net=<playing network> positions=<positions.jsonl> key=<key dir>;<
     [seed=1] [later=top] [moves=<move codes>]
 python experiments/evkey_plan_key.py sets=<cut list.json> key=<key dir>,<key dir> top=4
 python experiments/evkey_plan_key.py plan=<plan dir>[,<plan dir>] key=<key dir>,<key dir> \
-    out=<out> guard=1.5 parts=experiments/evkey_parts_bench.json show=502,859
+    out=<out> guard=2.0 parts=experiments/evkey_parts_bench.json show=502,859
 python experiments/evkey_plan_checks.py cmd=guard plan=<plan dir>[,<plan dir>]
-python experiments/evkey_plan_checks.py cmd=open plan=<plan dir>[,<plan dir>] guard=1.5
+python experiments/evkey_plan_checks.py cmd=open plan=<plan dir>[,<plan dir>] guard=2.0
 python experiments/evkey_plan_checks.py cmd=changes made=<out> parts=...
 python experiments/evkey_score.py key=<out>/plan,<key dir>,<key dir> parts=... rows=... \
     [noise=400]
@@ -1302,18 +1334,73 @@ python experiments/evkey_score.py key=<out>/plan,<key dir>,<key dir> parts=... r
 A run goes on where it stopped (finished positions and parts are skipped), and a part made with
 other plans stops the run instead of being read back. A second seed goes into another folder;
 the converter adds its rows to the first folder's. A run of some moves only (`moves=`, in a
-folder of its own) adds rows to those moves alone.
+folder of its own) adds rows to those moves alone. Left out, `guard=` is the key's 2.0
+(`evkey_plan_key.GUARD`).
 
-**Still running (17 December).** The plan key is made on the job queue in this order: the four
-positions where a kept pair made the gap (502, 859, 851, 142), the six other positions of the
-puzzle page and 22 more where the key preferred a move its own player would not choose, all with
-every plan; then the other 172 with the cut list, heaviest in the score first; last the four
-more sets for the first choice of the sampled early and mid positions. 58 positions are done.
-The first 32 were picked for likely carry-forward, so the whole key will show less of it than
-they do: in 17 of the 58 some move's value changes by 5 points or more, in 6 by 10 or more, and
-the best move changes in 12. When all 204 are done this section will give: how much of the key's
-gaps was carry-forward, the final guard, and the scores of today's review and Task 59 on the
-plan key, each with its play-out noise.
+**The whole plan key (18 December).** All 204 positions are converted at a guard of 2.0. The
+runs, on the job queue: the four positions where a kept pair made the gap (502, 859, 851, 142),
+the six other positions of the puzzle page and 22 more where the key preferred a move its own
+player would not choose, all with every plan; the other 172 with the cut list; four more sets
+for the first choice of the sampled early and mid positions; two more sets for every position
+with an open move.
+
+*How much of the key's gaps was carry-forward.* The old player's gaps on the same play-outs
+have a second moment of 574,519 (the benchmark's weights). The change to the plan key has
+29,502: 5.1 % of it (90 % range 2.3 to 8.6 %; at guard 1.5, 5.0 %). It is concentrated:
+
+| plan key against the old player, 204 positions | |
+|---|---:|
+| some move's value changes by 3 points or more | 23 positions |
+| by 5 or more | 17 |
+| by 10 or more | 7 |
+| by 20 or more | 6 |
+| the best move changes | 19 |
+| the network's first choice is the best move | 80 (old player: 76) |
+| moves with a plan on both halves | 52 of 1,660 |
+| mean change of a move's value | +0.45 points |
+
+In the benchmark's own mix a move changes by 5 points or more in 5.2 % of positions and by 10
+or more in 0.8 %. The largest changes: position 53 (西 +63.5), 32 (二萬 +37.9), 859 (南 +34.9),
+329 (三萬 +23.5), 851 (中 +23.0), 502 (七萬 +21.0) and 602 (三索 +17.3). So most of the key's gaps
+stood. Where a kept pair or a dangerous tile was in play, the next discard held 17 to 64 points
+of a move's value.
+
+*The scores on the plan key.* Ranges are 90 % ranges from redrawing positions; the noise is one
+standard deviation from redrawing the layouts.
+
+| share | early | mid | late | every move | every move, key of 16 December |
+|---|---|---|---|---|---:|
+| today's review (Task 55) | 0.798 [0.722, 0.875] | 0.793 [0.741, 0.841] | 0.531 [0.264, 0.799] | 0.707 [0.591, 0.803] | 0.735 |
+| result head (Task 57) | 0.914 [0.857, 0.973] | 0.824 [0.775, 0.870] | 0.472 [0.173, 0.759] | 0.726 [0.597, 0.832] | 0.754 |
+| late reading (Task 59), three runs | the head's | the head's | 0.691, 0.622, 0.654 | 0.799, 0.776, 0.787 (mean 0.787) | 0.806 |
+| middle reading too (Task 60), three runs | the head's | 0.830, 0.836, 0.870 | 0.693, 0.611, 0.643 | 0.802, 0.778, 0.804 (mean 0.795) | 0.820 |
+| play-out noise | 0.042 to 0.046 | 0.018 to 0.019 | 0.026 | 0.016 | 0.04 |
+
+The order of the versions is the same on both keys. Task 59's first run less today's review:
++0.092 [+0.056, +0.135] over every move. Each run of Tasks 59 and 60 beats the result head by
++0.050 to +0.078, every range above zero. Against the key of 16 December the early scores are
+level (the head: 0.914 against 0.918) and the middle ones higher (0.824 against 0.795). The
+late scores are lower: Task 59 scored 0.741 late on the key of 16 December (mean of three runs)
+and scores 0.656 here.
+
+*One position holds nearly all of the late fall.* It is position 53 (above). The plan key lifts
+three of its moves by 30 to 64 points, so the network's first choice, 七筒, now stands 86 to 99
+points under the other four moves. Today's review and the late reading still pick 七筒. The
+share weighs a position by its squared gaps: position 53 holds 16 % of the late gaps' second
+moment and 5 % of the whole key's (8 % and 3 % on the key of 16 December). Without it:
+
+| share without position 53 | late | every move | every move, key of 16 December |
+|---|---|---|---:|
+| today's review (Task 55) | 0.707 | 0.769 | 0.772 |
+| result head (Task 57) | 0.667 | 0.798 | 0.797 |
+| late reading (Task 59), three runs | 0.861, 0.828, 0.823 | 0.856, 0.846, 0.844 (mean 0.849) | 0.840 |
+| middle reading too (Task 60), three runs | 0.831, 0.810, 0.812 | 0.849, 0.846, 0.863 (mean 0.853) | 0.853 |
+
+So one position of the benchmark's 856 carries about 0.06 of the every-move score, and without
+it the two keys score the versions alike. The key's figure for 七筒 rests on its guessed hands:
+in about half of them a hand at the cap takes the seat's discard. One position cannot be
+checked against the real deal: that is a single draw, and no benchmark here may read it. So the
+scores are given both ways.
 
 ## 14. Task 60: the middle reading built in the engine (17 December)
 
@@ -1411,6 +1498,11 @@ close as well"), or the review could as well show the best move alone. This sect
 that, and adds a pass to the readings tool that removes the largest misses before the 48th
 discard.
 
+The tables down to "Phone time" stand as they were made: on the plan key of the morning of 18
+December (guard 1.5, before the last extra play-outs), with every key position counted once.
+"The final key and the benchmark's own mix" restates the main ones on the final key (guard 2.0)
+in both counts. The final key moves the typical misses here by 0.3 at most.
+
 **Measures.** Every figure is a move's EV: the expected points of the hand from that move on,
 not its gap to the best move. Take a phone reading X of a move and the key's two halves A and B
 (section 13's plan key, 204 positions). X shares no layout with either half, so the mean over
@@ -1428,7 +1520,8 @@ held-out half is read once.
 **Pass mark** (the research session's proposal, adopted by the orchestrator on 17 December; the
 owner may change it). On the held-out half: a typical miss of at most 8 over every stage and at
 most 10 in each stage, at least 70 % of moves within 5, no stage's offset over 2. A stage that
-fails shows no EV figures in the review.
+fails shows no EV figures in the review. The mark does not say how positions are counted: once
+each, or in the benchmark's own mix. Both counts are given below.
 
 **The reading a phone can afford ("design A").** The hand guesses are model i's (section 12),
 128 layouts a decision. A small copy of the network (`s64x3`, trained on the main network's
@@ -1634,6 +1727,71 @@ two correlate at 0.95, 0.95 and 0.81. They know less. So a rescaling cannot clos
 (a fitted one had coefficients near 1 on 17 December); only a sharper belief about the hidden
 hands can.
 
+**The final key and the benchmark's own mix (18 December, afternoon).** Two things changed
+after the tables above. The plan key became final (guard 2.0, section 13). And the count: the
+key holds every hard position of the benchmark (100) and a sample of the others (104 of 756).
+A table that counts every key position once is half hard positions; the benchmark has one in
+nine. In the benchmark's own mix a sampled position stands for the positions it was drawn from:
+on the held-out half 32, 16 and 7 of them by stage. The design is as fixed above; nothing was
+chosen from these figures.
+
+| design A with the pass, final key | positions, hard + sampled | typical miss (90 % range) | figure within 5 | gap to the best move within 5 | offset | every position once: typical miss, within 5 |
+|---|---|---|---|---|---:|---|
+| held-out, before the 24th | 16 + 10 | 3.30 (2.2-4.3) | 79.3 % (66.9-89.9) | 85.5 % | +0.63 | 4.10, 74.5 % |
+| held-out, 24th to 47th | 14 + 19 | 5.16 (4.1-6.3) | 71.7 % (60.4-80.8) | 89.2 % | -0.19 | 7.04, 60.3 % |
+| held-out, from the 48th | 23 + 19 | 10.44 (7.3-13.2) | 46.0 % (34.5-57.9) | 69.3 % | +0.21 | 11.71, 47.1 % |
+| held-out, every stage | 53 + 48 | 5.61 (4.6-6.6) | 71.5 % (63.8-78.1) | 84.4 % | +0.28 | 8.31, 60.4 % |
+| all 204, before the 24th | 30 + 23 | 3.37 (2.6-4.1) | 78.4 % (69.1-86.9) | 89.4 % | +1.00 | 3.96, 73.9 % |
+| all 204, 24th to 47th | 30 + 36 | 4.68 (4.0-5.3) | 74.1 % (67.3-80.3) | 88.6 % | +0.03 | 6.12, 64.9 % |
+| all 204, from the 48th | 40 + 45 | 9.03 (7.0-11.0) | 54.3 % (47.3-61.6) | 73.5 % | +0.43 | 10.25, 53.5 % |
+| all 204, every stage | 100 + 104 | 5.04 (4.4-5.7) | 73.3 % (68.0-78.2) | 86.8 % | +0.55 | 7.30, 63.9 % |
+
+*Against the pass mark, held-out half.* In the benchmark's own mix the two stages before the
+48th discard pass every clause: 3.30 and 5.16 against 10, 79.3 % and 71.7 % within 5 against
+70 %, offsets of +0.63 and -0.19 against 2. Every stage together passes too (5.61 against 8).
+Late fails: 10.44 against 10, and 46.0 % within 5. The middle's 71.7 % is not firm: its range
+runs from 60 to 81 %. With every key position counted once only the early stage passes: the
+middle has 60.3 % within 5, late 11.71 and 47.1 %, and every stage 8.31 against 8. Without the
+pass the mix gives 3.41, 5.32 and 10.44 (5.69 over all).
+
+*The review versions already built, same half, same mix* (their figures taken as in the table
+above; three numbers in a cell are the three stages):
+
+| held-out half, final key | typical miss | every stage | within 5 | offset | gap to the best move within 5 | every stage, each position once |
+|---|---|---:|---|---|---|---:|
+| review of 15 December (Task 55) | 5.11, 9.28, 17.40 | 9.47 | 73 %, 51 %, 29 % | +1.27, +2.55, +6.34 | 84 %, 70 %, 66 % | 15.16 |
+| with the result head (Task 57) | 4.02, 8.17, 12.58 | 7.47 | 78 %, 59 %, 44 % | -1.91, -1.35, +2.46 | 79 %, 86 %, 63 % | 12.25 |
+| with the late and middle readings (Task 60), 3 runs | 4.02, 6.70, 11.83 | 6.73 | 78 %, 62 %, 44 % | -1.91, -0.27, +1.60 | 79 %, 89 %, 78 % | 10.28 |
+| design A with the pass | 3.30, 5.16, 10.44 | 5.61 | 79 %, 72 %, 46 % | +0.63, -0.19, +0.21 | 86 %, 89 %, 69 % | 8.31 |
+
+In this mix the review as built also passes before the 24th discard: a typical miss of 4.02,
+78 % within 5 and an offset of -1.91, just inside the 2 allowed. Its middle fails the 70 %
+(62 %) and its late stage fails (11.83; 44 %). Design A is still closer in every stage, and the
+built late reading still spaces the late moves better (78 % of gaps to the best move within 5
+against 69 %). As a ranking, design A scores what the built review scores: section 13's share
+over every move is 0.771 and 0.797 on its two runs against Task 60's 0.795 (early 0.992 and
+0.961 against 0.914, middle 0.843 and 0.862 against 0.845, late 0.531 and 0.605 against 0.649).
+
+*Where the late miss sits* (held-out half). With every position once, position 53 holds 48 % of
+the late squared miss, 654 10 % and 597 8 %. Without the first, the first two and all three the
+typical miss is 8.50, 7.73 and 7.06. In the benchmark's own mix they hold 25 %, 22 % and 16 %;
+without position 53 the miss is 9.05, without the three 6.70 with 50.7 % within 5. Position 53
+is section 13's: the key values the first choice, 七筒, at -124, because in about half of its
+guessed layouts a hand at the cap takes the seat's discard. Design A reads +19 and -1 on its
+two runs, so model i's guessed hands seldom hold that hand. In position 654 the key puts every
+move between -10 and -17, and design A reads 17 points lower on average.
+
+*The two keys as judges.* Design A judged by the key of 16 December, same half, the benchmark's
+own mix: 2.81, 5.34 and 10.91 by stage and 5.67 over all (the final plan key: 3.30, 5.16, 10.44
+and 5.61). By that key 76.7 %, 67.1 % and 48.3 % of the figures are within 5, so the middle
+fails the 70 % there: the middle's verdict hangs on the key and is not firm either way. The two
+keys' values differ by a root mean square of 2.4, 4.2 and 4.5 points a move by stage.
+
+*Level and gaps on the final key* (held-out half, every position once): the typical miss splits
+into a level part and a gaps part of 3.52 and 2.09 before the 24th discard, 5.98 and 3.72 in
+the middle, and 8.99 and 7.50 late. Four figures in five are within 5.5, 8.0 and 11.3 points;
+four gaps to the best move in five within 5.0, 5.4 and 7.5.
+
 **Phone time.** Work counts times unit costs (0.76 ms a small-network call, 3.7 ms a value
 read, both batched; not measured in the app): the plain readings cost 23.5, 26.2 and 14.2 phone
 thread-seconds a decision in the three stages, the pass 4.0 and 3.0 more before the 48th
@@ -1646,8 +1804,9 @@ estimate and not at the top one.
 
 - The late verdict cannot be firm with these positions. Drawing the 42 held-out late positions
   again moves the typical miss between 7.3 and 16.2; drawing the layouts again, only between
-  10.8 and 12.5. One position (53) holds a third of the late squared miss. More play-outs would
-  not settle it; about four times the positions would halve the range.
+  10.8 and 12.5. One position (53) holds 48 % of the held-out late squared miss with every
+  position once and 25 % in the benchmark's own mix. More play-outs would not settle it; about
+  four times the positions would halve the range.
 - The late miss is the hand guesses (sections 6 and 12). Readiness and the danger of the
   player's own tiles explain about a tenth of it; the key's sharp beliefs come from pricing
   claims and passes of all three hands jointly over the whole hand.
@@ -1658,6 +1817,10 @@ estimate and not at the top one.
 - The 70 % within 5 fails on the level of a position (above). The key's own noise leaves room
   in the middle and little late: a half of the key lies within 5 of the key's middle in 92.5 %
   of the held-out middle moves and in 79.6 % of the late ones.
+- All 204 key positions have now been read for closeness, the held-out half more than once
+  (two keys, two counts). 85 benchmark positions that no closeness work has touched (15 early,
+  30 middle, 40 late) are being keyed for one reading of the fixed design. Its result will be
+  added here; the design is not changed from it.
 
 **How to run it.**
 

@@ -68,6 +68,17 @@ def test_a_guard_for_each_plan() -> None:
     assert epk.choose(h, float("inf")).tolist() == [-1]
 
 
+def test_the_default_guard_is_the_one_the_whole_key_set() -> None:
+    # The whole key set the guard at 2 standard errors (the study note, section 13). The
+    # converter and its checks take it when `guard=` is left out.
+    assert epk.GUARD == 2.0
+    # An edge of 1.73 standard errors (+6, 0, +6, 0: mean 3, standard error 1.73) passed the
+    # first guard of 1.5 and does not pass the key's.
+    h = half([[10]] * 4, [[[16]], [[10]], [[16]], [[10]]])
+    assert epk.choose(h, 1.5).tolist() == [0]
+    assert epk.choose(h, epk.GUARD).tolist() == [-1]
+
+
 def test_the_best_of_several_plans_is_taken() -> None:
     h = half([[10]] * 2, [[[12, 15, 9]], [[12, 15, 9]]])
     assert epk.choose(h, 0.5).tolist() == [1]

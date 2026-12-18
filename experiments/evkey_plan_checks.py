@@ -24,7 +24,7 @@ half by its z on the half that names it, and the sums for the natural plan alone
 alike, and for "the natural plan at guard 0, any other at 3". (On positions the idea was not
 found on, the natural plan at a low guard loses points, so the key treats every plan alike.)
 
-    ... cmd=open plan=<dir>[,<dir>] [guard=1.5] [z=2] [gain=5]
+    ... cmd=open plan=<dir>[,<dir>] [guard=2.0] [z=2] [gain=5]
 
 The moves whose best plan is real on all layouts together (its z and gain at least those) but
 is not chosen on both halves at the guard. They get more play-outs, once (`evkey cmd=plan
@@ -38,7 +38,7 @@ Does choosing plans make the two halves' luck move together? Every play's (plan 
 gets a random sign, one for all its plans, so no plan has a real gain; what the gaps then "move"
 is what the choice itself adds to `evkey_plan_key.py`'s share (positions counted once each).
 
-    ... cmd=cut plan=<dir>[,<dir>] key=<dir>[,<dir>] [top=4] [guard=1.5]
+    ... cmd=cut plan=<dir>[,<dir>] key=<dir>[,<dir>] [top=4] [guard=2.0]
 
 For positions played with every plan: how many of the chosen plans lie in the cut list
 (`evkey_plan_key.py sets=`), and the largest change of a move's value had only the cut list
@@ -641,7 +641,7 @@ def main(argv: Sequence[str]) -> int:
     only, skip = ints(args.get("ids")), ints(args.get("skip"))
     plans = {i: p for i, p in plans.items() if (not only or i in only) and i not in skip}
     positions = [pos for _, pos in sorted(plans.items()) if pos["plans"]]
-    guard = float(args.get("guard", 1.5))
+    guard = float(args.get("guard", pk.GUARD))
     if cmd == "guard":
         show_guard(positions)
     elif cmd == "natural":

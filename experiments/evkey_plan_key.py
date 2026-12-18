@@ -30,7 +30,7 @@ the public facts, so their noise drops out of both sums. Positions are weighted 
 `evkey_score.py` when `parts=` is given.
 
     python experiments/evkey_plan_key.py plan=<dir>[,<dir>] key=<dir>[,<dir>] out=<dir> \
-        [guard=1.5] [parts=experiments/evkey_parts_bench.json] [show=502,859] [boot=2000]
+        [guard=2.0] [parts=experiments/evkey_parts_bench.json] [show=502,859] [boot=2000]
 
 Several `plan=` folders (other seeds) add their rows; only plans that every folder of a position
 played are candidates. A folder may hold a run of only some of a position's moves (`evkey cmd=plan
@@ -64,6 +64,10 @@ from typing import Any
 import numpy as np
 
 STAGES = ("early", "mid", "late")
+# The plan key's guard: by how many standard errors of the paired difference a plan must beat the
+# network's own next discard on the choosing half. Set on the whole key (the study note
+# docs/study-results/2026-12-15-answer-key.md, section 13); `evkey_plan_checks.py` reads it too.
+GUARD = 2.0
 
 
 def load_plan(dirs: Sequence[str]) -> dict[int, dict[str, Any]]:
@@ -504,7 +508,7 @@ def main(argv: Sequence[str]) -> int:
     if not {"plan", "key"} <= set(args) or not {"out", "chains"} & set(args):
         print(__doc__)
         return 2
-    guard = float(args.get("guard", 1.5))
+    guard = float(args.get("guard", GUARD))
     plans = load_plan(args["plan"].split(","))
     old = load_old(args["key"].split(","))
     chain = load_chain(args["chain"].split(",")) if "chain" in args else {}
