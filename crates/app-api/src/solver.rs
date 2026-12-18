@@ -1617,6 +1617,9 @@ mod tests {
         let mut spec = ReviewSpec {
             d4_layouts: 2,
             full_layouts: 4,
+            // Task 59 alone: the shipped middle reading (Task 60) would read
+            // from the 32nd discard and set the late reading's layouts.
+            middle: None,
             ..review_spec("review").clone()
         };
         spec.late = Some(LateReading {
