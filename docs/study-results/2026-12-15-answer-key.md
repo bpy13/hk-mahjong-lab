@@ -18,6 +18,17 @@ already previously told you".
 
 ## The answer in short
 
+- **18 December: how close the phone's figures are to the key, move by move** (section 15).
+  The owner asked that the review's EV figures resemble the key's in level, not only rank the
+  moves alike. The reading a phone can afford (hand guesses by model i, a small copy of the
+  network playing every seat) misses the key's figure by a typical 4.4 points before the 24th
+  discard, 7.3 in the middle and 10.3 late. Early and in the middle it sat closer to the key of
+  16 December than to the plan key: its play-outs still made the next-discard mistake the plan
+  key removed. A planned-next-discard pass in `evgrid` brings those stages to 4.1 and 6.2. Its
+  setting was fixed on a tuning half of the positions and held on the other half (4.98 to 4.41
+  and 7.66 to 7.11). On the phone it levels Puzzle 1's 二筒 and 四筒 (39.7 and 39.9; before, 39.7
+  and 23.4) and Puzzle 3's 白, 南 and 七索. Late stays at 10.3 (11.7 on the held-out half): the
+  limit there is the hand guesses, and these positions are too few for a firm late verdict.
 - **17 December: the key graded a move by the network's next discard too; the plan key puts
   that right** (section 13). In Puzzle 1 of the puzzle page (position 502) the key put 四筒 12.6
   points under 二筒, and 18.0 once five more sets of play-outs were added. With the seat's next
@@ -1371,3 +1382,200 @@ So the 32nd is the start to time: at the unloaded speed it fits (123 s), as load
 The 40th gains nothing clear on Task 59 and so is not worth its cost. Queue job 2286 times the
 32nd start (`pkg-simd-m32`, a package built with `middle.from` 32); `review.middle.on` stays
 false until it ends.
+
+## 15. How close the phone's figures are to the key, move by move (18 December)
+
+The share of sections 5 to 14 asks whether a review ranks and spaces the moves as the key does.
+The owner, 17 December: the figures themselves must resemble the key's ("the EV needs to be
+close as well"), or the review could as well show the best move alone. This section measures
+that, and adds a pass to the readings tool that removes the largest misses before the 48th
+discard.
+
+**Measures.** Every figure is a move's EV: the expected points of the hand from that move on,
+not its gap to the best move. Take a phone reading X of a move and the key's two halves A and B
+(section 13's plan key, 204 positions). X shares no layout with either half, so the mean over
+moves of (X - A)(X - B) is X's squared miss against the key's true value: the key's own noise
+drops out. Its root is the **typical miss**. Beside it stand the share of moves within 5 points
+of the key's middle, and the mean offset (phone less key). Ranges are 90 % ranges from drawing
+the positions again.
+
+**A split made first.** `experiments/evclose_split.json` (17 December, before anything was
+fitted for closeness; `python/tests/test_evclose_split.py` pins it) halves the benchmark's
+positions by stage: a tuning half (27 early, 33 middle, 43 late) and a held-out half (26, 33
+and 42 with a key file). Anything chosen for closeness is chosen on the tuning half. The
+held-out half is read once.
+
+**Pass mark** (the research session's proposal, adopted by the orchestrator on 17 December; the
+owner may change it). On the held-out half: a typical miss of at most 8 over every stage and at
+most 10 in each stage, at least 70 % of moves within 5, no stage's offset over 2. A stage that
+fails shows no EV figures in the review.
+
+**The reading a phone can afford ("design A").** The hand guesses are model i's (section 12),
+128 layouts a decision. A small copy of the network (`s64x3`, trained on the main network's
+play) plays every seat of the play-outs: 0.76 ms a batched call on a phone against the main
+network's 3.7. Paired with the main network it reads as close (within 0.2 at 4 and 12 discards;
+to the end -0.98 (0.39) in the middle, +0.78 (0.37) early, +0.49 (0.30) late). Before the 24th
+discard a play-out runs 12 discards and then reads the main network's value head; from the 24th
+to the 47th it runs 24 discards and reads the value head; from the 48th it runs to the end.
+`evgrid ... net_belief=1 play_net=<small net>` makes these readings.
+
+| design A, typical miss (90 % range) | positions | all 204 | within 5 | offset | held-out half |
+|---|---:|---|---:|---:|---:|
+| before the 24th | 53 | 4.43 (3.57-5.26) | 71.8 % | +0.19 | 4.98 |
+| 24th to 47th | 66 | 7.28 (5.80-8.84) | 63.5 % | -0.87 | 7.66 |
+| from the 48th | 85 | 10.29 (7.44-13.24) | 53.8 % | +1.07 | 11.66 |
+| every stage | 204 | 7.75 (6.34-9.21) | 62.9 % | +0.14 | 8.61 |
+
+For scale: the main network's 4-discard round on 64 layouts (the reading of sections 11, 12 and
+14) misses by 5.1, 8.6 and 12.7 in the three stages, 9.4 over all. The review as built in
+section 14 (run 2) misses by 10.0 over all (10.6 on the held-out half), and before the 24th
+discard, where it shows the result head's figure, it sits 3.9 points low.
+
+**What did not help** (tuning half; nothing here was read on the held-out half).
+
+- Another depth or more layouts for the same phone time. In the middle, 24 discards on 128
+  layouts misses by 6.91 (5.05 without its largest position), 12 discards on 256 by 6.50
+  (5.05), 8 discards on 256 by 6.37 (5.03). Shallow readings are limited by the value head's
+  offset, deep ones by play-out noise (about 4.0 and 3.1 of the 5.05). Only twice the time at
+  24 discards helps (4.55). Late on 256 layouts: 9.93 on all 204.
+- Weighing the hand guesses by how likely they make each seat's last discards under the
+  network's policy, one to four discards back (the inputs that mark a drawn-and-thrown tile
+  blanked). The clue is real: a seat's last discard is one the policy gives under 2 % in 0.2 to
+  1.2 % of the key's guessed hands and 0.4 to 2 % of real hands, but in 12 to 18 % of model i's
+  draws. Yet as weights it brings no gain. Late, to the end, 256 layouts: plain 8.31, weighed
+  8.76, the same weights shuffled over a position's draws 8.87 (the best of five settings; the
+  one-discard weights give 10.07 against 8.80 shuffled). Middle: 6.56, 7.54, 7.37. On 260
+  fresh self-play hands the weighed guesses are no better than the shuffled ones at who is
+  ready (squared miss 0.0432 plain, 0.0459 weighed, 0.0455 shuffled at 24 to 47 discards;
+  0.1543, 0.1559, 0.1568 from the 60th) or at what a seat waits for. A hand model can tell a
+  real hand from a drawn one by a clue that does not move the points.
+
+**The phone was closer to the old key.** The same readings against the key of 16 December and
+against the plan key, same positions:
+
+| design A, typical miss | key of 16 December | plan key |
+|---|---:|---:|
+| before the 24th | 3.71 | 4.43 |
+| 24th to 47th | 5.85 | 7.28 |
+| from the 48th | 11.16 | 10.29 |
+
+The plan key puts the play-out player's next discard right (section 13). The phone's play-outs
+did not, so its figures still carried the mistake the owner objected to in the key. The moves
+the plan key gave a plan hold 51 % of the squared miss before the 24th discard, 55 % in the
+middle and 27 % late. In the middle those 151 moves miss the plan key by 10.30 and the same key
+without its plans by 6.21; the other 399 moves miss by 5.74.
+
+**The planned-next-discard pass** (`evgrid ... plans_file=<plans.json> plan_layouts=N`,
+`net_plans_all_by`). The first N layouts play every move again, once a plan tile, as "this move
+now, that tile at my next discard": the rule of `playout::play_move_plan`, with the players and
+the uniform numbers of the layout's plain play-out, so the two differ by the plan alone. The
+test `a_planned_discard_follows_play_move_plan` pins that a planned play-out ends where
+`play_move_plan` ends and that a pair with no plan is the plain play-out bit for bit. The
+phone's plan tiles are its own best discards by its plain reading; no key figure enters. A
+move's figure is its plain reading plus the gain of its best plan (planned less plain on the
+same layouts), added only when the gain beats a guard of so many standard errors
+(`experiments/evclose_plan_pass.py`, `python/tests/test_evclose_plan_pass.py`).
+
+First check on three tuning positions, 64 layouts: the new build gives the stored plain readings
+to the last digit. Position 32, the gain of "南 next" for four moves: the key +37.9, +24.5,
++22.5, +14.5; the phone read at 12 discards +31.3 (6.5), +21.8 (8.4), +20.4 (5.3), +13.4 (5.4);
+read to the end +17.9 (11.6), +15.9 (13.2), -9.6 (13.5), +14.8 (12.6). A shallow reading of the
+gain agrees with the key and is the least noisy: the value head smooths what the play-out to the
+end leaves to luck.
+
+**Choosing the setting on the tuning half** (queue job 2404: 93 positions, the 10 claim
+decisions left out, 64 layouts, 2 plan tiles, gains read at 8, 12 and 24 discards). 144 settings
+a stage: the depth the gain is read at, 1 or 2 plan tiles, 16, 32 or 64 layouts, a guard of 1.5
+to 3 standard errors, the plan chosen and valued on the same layouts or on opposite halves.
+
+| tuning half | plain | the affordable settings | without the stage's largest position |
+|---|---:|---|---|
+| before the 24th, 27 | 3.78 | 3.76 to 3.80 | 3.52 -> 3.50 to 3.54 |
+| 24th to 47th, 33 | 6.91 | 5.07 to 5.20 | 5.05 -> 5.04 to 5.09 |
+| from the 48th, 43 | 8.61 | 8.59 to 8.62 | 6.86 -> 6.82 to 6.86 |
+
+On this half the whole gain is one position (32). Everywhere else the pass neither helps nor
+harms at a guard of 2 or more; at 1.5 it lets through false gains (in the middle 33 plans, 14
+closer and 19 farther), and a gain read at 24 discards harms. A gain read at 8 discards is as
+good as at 12 and cheaper; a second plan tile adds cost and nothing else. The settings cannot be
+told apart here, so the choice was made on grounds: the most layouts the phone's time allows
+(32), one tile, 8 discards, a guard of 2.5, same layouts; before the 48th discard only, since
+late shows no gain. It was written down before the held-out half was read. A rule set before
+the sweep also asked that the gain show in 90 % of redraws of the positions; with one position
+carrying it, no setting met that (80 %), and the pass went to the held-out half as a candidate
+on the ground that position 32's correction is real (3 to 5 standard errors).
+
+**The held-out half, read once** (queue job 2405: 90 positions).
+
+| typical miss | plain | with the pass | change, 90 % range | plans (closer / farther) | within 5 | phone thread-s added |
+|---|---:|---:|---|---|---|---:|
+| held-out, before the 24th, 26 | 4.98 | **4.41** | -1.46 to -0.02 | 14 (12 / 2) | 71.9 -> 72.5 % | 4.2 |
+| held-out, 24th to 47th, 33 | 7.66 | **7.11** | -1.56 to 0.00 | 7 (4 / 3) | 60.2 -> 60.5 % | 2.8 |
+| held-out, both | 6.43 | **5.89** | -1.16 to -0.03 | 21 (16 / 5) | | |
+| all 204, before the 24th, 53 | 4.43 | **4.11** | -0.82 to 0.00 | 27 (18 / 9) | 71.8 -> 72.2 % | 4.0 |
+| all 204, 24th to 47th, 66 | 7.28 | **6.17** | -2.45 to 0.00 | 14 (10 / 4) | 63.5 -> 63.6 % | 3.0 |
+| all 204, every stage (late plain) | 7.75 | **7.36** | | | | |
+
+The gain holds, and here it is not one position: without each stage's largest, 5.84 becomes
+5.46. Six positions come closer and one goes farther. Neighbouring settings, read as a check and
+not as choices, agree: a guard of 2, 2.5, 3 gives 4.43, 4.41, 4.54 early and 7.08, 7.11, 7.15 in
+the middle; a gain read at 12 discards 4.38 to 4.51 and 7.19 to 7.39. Late, the pass finds no
+plan at all on the held-out half.
+
+**The owner's two puzzles on the phone** (both in the held-out half; EV of each move).
+
+| | key | phone, plain | phone, with the pass |
+|---|---|---|---|
+| Puzzle 1 (position 502): 二筒, 四筒 | 50.6, 50.3 | 39.7, 23.4 | 39.7, 39.9 |
+| Puzzle 3 (position 859): 白, 南, 七索 | 75.8, 75.2, 73.2 | 77.6, 40.2, 47.8 | 77.6, 74.3, 72.7 |
+
+In Puzzle 1 the phone's gain of "二筒 next" matches the key's move by move (七萬 +16.2 against
++20.9, 四筒 +17.7 against +17.6, 一索 +8.8 against +9.6). What stays there is the level: about 10
+points low on every move, with either network and at every depth, so it comes from the hand
+guesses. Position 851, another pair-keeping position of section 13, is not repaired: the key
+finds about +20 for "發 next" on three moves and the phone finds none (+2.2 (3.1), -3.8 (1.7),
+-1.2 (2.2)). The cause is not known.
+
+**Against the pass mark, held-out half, with the pass.** Before the 24th discard every clause
+passes (4.41; 72.5 % within 5; offset +0.21). The middle passes the typical miss and the offset
+(7.11; -0.83) and fails the 70 % within 5 (60.5 %). Late fails (11.66; 47.4 %). Every stage:
+8.35 against 8.
+
+**Phone time.** Work counts times unit costs (0.76 ms a small-network call, 3.7 ms a value
+read, both batched; not measured in the app): the plain readings cost 23.5, 26.2 and 14.2 phone
+thread-seconds a decision in the three stages, the pass 4.0 and 3.0 more before the 48th
+discard. A hand of about 8, 8.5 and 6.5 such decisions costs about 561; drawing the hand guesses
+adds about 46 (23 to 69: an estimate from the model's size, not a count). That is about 606
+(583 to 630) of the 618 thread-seconds a hand has spare (section 6): it fits at the middle
+estimate and not at the top one.
+
+**Limits.**
+
+- The late verdict cannot be firm with these positions. Drawing the 42 held-out late positions
+  again moves the typical miss between 7.3 and 16.2; drawing the layouts again, only between
+  10.8 and 12.5. One position (53) holds a third of the late squared miss. More play-outs would
+  not settle it; about four times the positions would halve the range.
+- The late miss is the hand guesses (sections 6 and 12). Readiness and the danger of the
+  player's own tiles explain about a tenth of it; the key's sharp beliefs come from pricing
+  claims and passes of all three hands jointly over the whole hand.
+- On the tuning half the pass's gain is one position; the held-out half shows it spread. Both
+  halves have now been read, so a further change to the pass needs new positions to judge it.
+- A claim decision gets no pass (the phone has no discard to plan from there; the key planned
+  with every tile held).
+- The 70 % within 5 is bounded by play-out noise in the middle (about 3.1 points at 128
+  layouts beside an offset of about 4.0) and by the key's own noise late (4.7).
+
+**How to run it.**
+
+    evgrid net=<main net> belief=<belief net> positions=<positions.jsonl> out=<plan grid dir>
+        depths=8,12,24 layouts=64 net_layouts=64 net_full=0 net_belief=1 walks=none
+        layouts_dir=<model i's layouts> read_layouts=64 play_net=<small net> play_own=0
+        plans_file=<plans.json> plan_layouts=64
+    python experiments/evclose_plan_pass.py plan=<plan grid dir> key=<plan key dir>/plan
+        early=<stored grids> middle=<stored grids> part=held_out
+        gains=d8 tops=1 nps=32 guards=2.5 modes=same
+
+`plans.json` maps a position's id to its plan tiles (tile kinds 0 to 33), here the two best
+discards of the stored plain reading's first 128 layouts. The runs of this section are in
+`runs/evgap/key/` (`grid-hgi-all-rest-s64`, `grid-hgi-all-late-s64`, `grid-hgi-plan-tuning`,
+`grid-hgi-plan-heldout`; not in git).

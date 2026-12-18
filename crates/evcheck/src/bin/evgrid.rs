@@ -11,6 +11,7 @@
 //!        [walks=post:0:3000:100:64] [seed=1] [from=0] [to=N] [step=1] [offset=0]
 //!        [only=all|window|other] [hands=0] [threads=T]
 //!        [labels=0] [labels_net=0] [pack=1000] [batch=1]
+//!        [play_net=<net.mjnn>] [play_own=0] [plans_file=<plans.json> plan_layouts=N]
 //! ```
 //!
 //! For every position `i` with `from <= i < to` and `(i - from) % step == offset`,
@@ -78,6 +79,26 @@
 //!   the deepest reading unless `net_full=1` (then `net.full` is the benchmark's
 //!   own play-out). `net_belief=0` leaves the network's play-outs out of the
 //!   belief source (a walk still gets them).
+//!   With `play_net=<net.mjnn>` another network (a smaller, cheaper copy)
+//!   plays every seat of these play-outs, with the same uniform numbers; the
+//!   value head read at the depths is still `net`'s. With `play_own=1` the
+//!   observer's own later moves stay `net`'s and only the other seats are the
+//!   play network's. The record then states `play_net` (the file) and
+//!   `play_own`, and the cost counts the observer's own choices apart
+//!   (`own_choices`, a part of `choices`).
+//!   With `plans_file=` (position id to tile kinds, as `evkey cmd=plan` reads
+//!   it) and `plan_layouts=N` the first `N` layouts play every move again once
+//!   a tile kind named, as "this move now, that tile at my next discard"
+//!   (`playout::play_move_plan`, with the players and the uniform numbers of
+//!   the plain play-out of the layout, so the two differ by the plan alone):
+//!   the answer key's correction of the play-out player's next discard, at a
+//!   size a phone can pay. The source then holds `plan`: `tiles`, `layouts`,
+//!   one `[layout][move][plan]` table a depth (and `full`), `thrown` (whether
+//!   the tile was thrown) and its own `cost`, whose `planned` counts the
+//!   choices the plans made without a network call (a part of `choices`). A
+//!   move whose own tile is the plan's is played only with a second copy in
+//!   hand (else null). A depth the observer's next discard lies beyond reads
+//!   the same state with or without a plan.
 //!
 //! Every record also holds `model_logp`: the network's log-probability of each
 //! move valued, among every legal move (as the benchmark writes it).
@@ -133,7 +154,7 @@ use mahjong_evcheck::positions::Position;
 use mahjong_evcheck::seq::{seq_sample, SeqSpec};
 use mahjong_evcheck::{keyed, mix, record_walk, Model, Record, RecordTarget, Target, Walk};
 use mahjong_games::{Game, Policy};
-use mahjong_hk::{Action, RuleSet, State};
+use mahjong_hk::{Action, Event, RuleSet, State};
 use mahjong_search::net::top_actions;
 use mahjong_search::world::{default_tilt, sample_world_from, BELIEF_DRAWS};
 use mahjong_search::{BeliefModel, LeafValue, Mlp, Rollout, WorldSampler};
@@ -195,6 +216,34 @@ fn fail(msg: &str) -> ! {
 
 fn load_net(path: &str) -> Arc<Mlp> {
     Arc::new(Mlp::load(path).unwrap_or_else(|e| fail(&format!("network {path}: {e}"))))
+}
+
+/// `plans_file=`: a JSON object, position id to the tile kinds its plans may
+/// name (`{"502": [6, 10, 12]}`; as `evkey cmd=plan` reads it).
+fn plan_sets(path: &str) -> HashMap<usize, Vec<u16>> {
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| fail(&format!("{path}: {e}")));
+    let v: Value = serde_json::from_str(&text).unwrap_or_else(|e| fail(&format!("{path}: {e}")));
+    let Some(map) = v.as_object() else {
+        fail(&format!("{path}: not a JSON object"));
+    };
+    map.iter()
+        .map(|(id, kinds)| {
+            let id: usize = id
+                .parse()
+                .unwrap_or_else(|_| fail(&format!("{path}: bad position id {id}")));
+            let kinds = kinds
+                .as_array()
+                .unwrap_or_else(|| fail(&format!("{path}: position {id} needs a list")))
+                .iter()
+                .map(|k| {
+                    k.as_u64()
+                        .and_then(|k| u16::try_from(k).ok())
+                        .unwrap_or_else(|| fail(&format!("{path}: bad tile kind {k}")))
+                })
+                .collect();
+            (id, kinds)
+        })
+        .collect()
 }
 
 fn load_positions(path: &str) -> Vec<Position> {
@@ -383,6 +432,37 @@ fn to_observer(state: &State, observer: usize, model: &Model, seed: u64) -> (Sta
 
 // ----- one play-out, read at every depth -------------------------------------------------
 
+/// Who plays the seats of the network's play-outs: `all` every seat, but the
+/// observer's own moves `own` when one is given (`play_net=`, `play_own=`).
+#[derive(Clone, Copy)]
+struct Players<'a> {
+    all: &'a Model,
+    own: Option<&'a Model>,
+}
+
+impl<'a> Players<'a> {
+    /// One model in every seat.
+    fn one(model: &'a Model) -> Players<'a> {
+        Players {
+            all: model,
+            own: None,
+        }
+    }
+
+    /// Whether seat `p`'s moves are the observer's own model's.
+    fn is_own(&self, p: usize, observer: usize) -> bool {
+        self.own.is_some() && p == observer
+    }
+
+    /// The model that plays seat `p`.
+    fn of(&self, p: usize, observer: usize) -> &'a Model {
+        match self.own {
+            Some(own) if p == observer => own,
+            _ => self.all,
+        }
+    }
+}
+
 /// What a family of play-outs cost.
 #[derive(Clone, Debug, Default)]
 struct Cost {
@@ -390,6 +470,12 @@ struct Cost {
     playouts: u64,
     /// Choices made in all (bot moves for `fast`, network calls for `net`).
     choices: u64,
+    /// Of `choices`, the observer's own made by another model than the other
+    /// seats' (`play_own=1`).
+    own_choices: u64,
+    /// Of `choices`, the observer's own that a plan made (`plans_file=`): no
+    /// network call was paid for them.
+    planned: u64,
     /// Per depth: the choices made before its reading (or before the hand's end).
     choices_to: Vec<u64>,
     /// Value-head readings made.
@@ -413,6 +499,7 @@ impl Cost {
     fn json(&self) -> Value {
         json!({
             "playouts": self.playouts, "choices": self.choices, "choices_to": self.choices_to,
+            "own_choices": self.own_choices, "planned": self.planned,
             "reads": self.reads, "ended": self.ended,
             "play_s": self.play_s, "read_s": self.read_s,
         })
@@ -506,6 +593,11 @@ struct Run<'a> {
     live: bool,
     /// The fast bots' generator (unused by the network's play-outs).
     rng: Option<ChaCha8Rng>,
+    /// A discard the observer means to make at its next discard and has not
+    /// made yet ([`net_plans_all_by`]).
+    plan: Option<Action>,
+    /// The planned discard was made.
+    thrown: bool,
 }
 
 /// Makes every reading the live runs are due for in their states, those of
@@ -594,6 +686,8 @@ fn fast_marks_all(
                 choices: 0,
                 live: true,
                 rng: Some(rng),
+                plan: None,
+                thrown: false,
             }
         })
         .collect();
@@ -630,6 +724,7 @@ fn fast_marks_all(
 /// network calls (moves and readings) go through together: the same
 /// readings, bit for bit (each play-out's uniform numbers are keyed by its own
 /// choices, so the order across play-outs changes nothing).
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn net_marks_all(
     state: &State,
@@ -643,11 +738,87 @@ fn net_marks_all(
     full: bool,
     cost: &mut Cost,
 ) -> Vec<(Vec<f64>, Option<f64>)> {
+    net_marks_all_by(
+        state,
+        seat_choices,
+        observer,
+        moves,
+        Players::one(model),
+        leaf,
+        seed,
+        depths,
+        full,
+        cost,
+    )
+}
+
+/// [`net_marks_all`] with the seats played by `players`: the value head read
+/// is still `leaf`'s. Each model's moves go through its network together.
+#[allow(clippy::too_many_arguments)]
+fn net_marks_all_by(
+    state: &State,
+    seat_choices: [u64; 4],
+    observer: usize,
+    moves: &[Action],
+    players: Players<'_>,
+    leaf: &LeafValue,
+    seed: u64,
+    depths: &[usize],
+    full: bool,
+    cost: &mut Cost,
+) -> Vec<(Vec<f64>, Option<f64>)> {
+    let pairs: Vec<(Action, Option<Action>)> = moves.iter().map(|&mv| (mv, None)).collect();
+    net_plans_all_by(
+        state,
+        seat_choices,
+        observer,
+        &pairs,
+        players,
+        leaf,
+        seed,
+        depths,
+        full,
+        cost,
+    )
+    .into_iter()
+    .map(|(marks, end, _)| (marks, end))
+    .collect()
+}
+
+/// A planned play-out: its readings, its end (with `full`) and whether its
+/// planned tile was thrown.
+type PlanRun = (Vec<f64>, Option<f64>, bool);
+
+/// [`net_marks_all_by`] with the observer's next discard fixed ahead in the
+/// play-outs that name one: `pairs` are a first move and a plan, "this move
+/// now, that tile at my next discard" (`playout::play_move_plan` with a plan
+/// of one step, on the same uniform numbers). The planned tile is thrown at
+/// the observer's first later choice where it is legal and no win is; while
+/// it waits the observer passes a pung or kong of that very tile. Every
+/// other move is the players'. A play-out with no plan is the plain one, bit
+/// for bit, and a planned one runs alike until the plan acts.
+///
+/// Each play-out: its readings, its end with `full`, and whether its planned
+/// tile was thrown. A move the plan makes counts in `choices` (the states
+/// stay told apart) and in `cost.planned` (no network call was paid).
+#[allow(clippy::too_many_arguments)]
+fn net_plans_all_by(
+    state: &State,
+    seat_choices: [u64; 4],
+    observer: usize,
+    pairs: &[(Action, Option<Action>)],
+    players: Players<'_>,
+    leaf: &LeafValue,
+    seed: u64,
+    depths: &[usize],
+    full: bool,
+    cost: &mut Cost,
+) -> Vec<PlanRun> {
     assert_eq!(state.current_player(), Some(observer), "the observer acts");
     let t0 = Instant::now();
-    let mut runs: Vec<Run> = moves
+    let mut runs: Vec<Run> = pairs
         .iter()
-        .map(|&mv| {
+        .map(|&(mv, plan)| {
             let mut s = state.clone();
             s.apply(mv);
             Run {
@@ -658,6 +829,8 @@ fn net_marks_all(
                 choices: 0,
                 live: true,
                 rng: None,
+                plan,
+                thrown: false,
             }
         })
         .collect();
@@ -672,7 +845,7 @@ fn net_marks_all(
         read_s += read_due(&mut runs, leaf, cost);
         // The moves: a single legal one at once, the others through the
         // network together.
-        let mut asks: Vec<(usize, Vec<Action>, f64)> = Vec::new();
+        let mut asks: Vec<(usize, Vec<Action>, f64, bool)> = Vec::new();
         for (i, r) in runs.iter_mut().enumerate() {
             if !r.live {
                 continue;
@@ -693,14 +866,60 @@ fn net_marks_all(
             let u = unit(keyed(seed, p as u64, r.seat_choices[p], 31));
             r.seat_choices[p] += 1;
             r.choices += 1;
-            asks.push((i, legal, u));
+            // The plan's move, if this choice is its own.
+            if let (true, Some(t)) = (p == observer, r.plan) {
+                let win = legal
+                    .iter()
+                    .any(|a| matches!(a, Action::Win | Action::SelfDrawnWin));
+                let claims_it = matches!(
+                    r.s.events().last(),
+                    Some(Event::Discard { tile, .. }) if Action::Discard(*tile) == t
+                ) && legal.contains(&Action::Pass)
+                    && legal
+                        .iter()
+                        .any(|a| matches!(a, Action::Pung | Action::ClaimKong));
+                let made = if win {
+                    None
+                } else if legal.contains(&t) {
+                    r.plan = None;
+                    r.thrown = true;
+                    r.discards += 1;
+                    Some(t)
+                } else if claims_it {
+                    Some(Action::Pass)
+                } else {
+                    None
+                };
+                if let Some(a) = made {
+                    cost.planned += 1;
+                    r.s.apply(a);
+                    continue;
+                }
+            }
+            let own = players.is_own(p, observer);
+            cost.own_choices += u64::from(own);
+            asks.push((i, legal, u, own));
         }
-        let items: Vec<(&State, &[Action], f64)> = asks
-            .iter()
-            .map(|(i, legal, u)| (&runs[*i].s, legal.as_slice(), *u))
-            .collect();
-        let chosen = model.choose_at_batch(&items);
-        for ((i, _, _), a) in asks.iter().zip(chosen) {
+        let mut chosen: Vec<Option<Action>> = vec![None; asks.len()];
+        for mine in [false, true] {
+            let idx: Vec<usize> = (0..asks.len()).filter(|&k| asks[k].3 == mine).collect();
+            if idx.is_empty() {
+                continue;
+            }
+            let model = match players.own {
+                Some(own) if mine => own,
+                _ => players.all,
+            };
+            let items: Vec<(&State, &[Action], f64)> = idx
+                .iter()
+                .map(|&k| (&runs[asks[k].0].s, asks[k].1.as_slice(), asks[k].2))
+                .collect();
+            for (&k, a) in idx.iter().zip(model.choose_at_batch(&items)) {
+                chosen[k] = Some(a);
+            }
+        }
+        for ((i, _, _, _), a) in asks.iter().zip(chosen) {
+            let a = a.expect("every ask answered");
             let r = &mut runs[*i];
             if matches!(a, Action::Discard(_)) {
                 r.discards += 1;
@@ -708,10 +927,14 @@ fn net_marks_all(
             r.s.apply(a);
         }
     }
+    let thrown: Vec<bool> = runs.iter().map(|r| r.thrown).collect();
     let out = finish_all(runs, observer, full, cost);
     cost.read_s += read_s;
     cost.play_s += t0.elapsed().as_secs_f64() - read_s;
-    out
+    out.into_iter()
+        .zip(thrown)
+        .map(|((marks, end), thrown)| (marks, end, thrown))
+        .collect()
 }
 
 /// The fast bots' play-out after `mv`: its reading at each of `depths`
@@ -760,10 +983,39 @@ fn fast_marks(
 #[allow(clippy::too_many_arguments)]
 fn net_marks(
     state: &State,
-    mut seat_choices: [u64; 4],
+    seat_choices: [u64; 4],
     observer: usize,
     mv: Action,
     model: &Model,
+    leaf: &LeafValue,
+    seed: u64,
+    depths: &[usize],
+    full: bool,
+    cost: &mut Cost,
+) -> (Vec<f64>, Option<f64>) {
+    net_marks_by(
+        state,
+        seat_choices,
+        observer,
+        mv,
+        Players::one(model),
+        leaf,
+        seed,
+        depths,
+        full,
+        cost,
+    )
+}
+
+/// [`net_marks`] with the seats played by `players`: the value head read is
+/// still `leaf`'s.
+#[allow(clippy::too_many_arguments)]
+fn net_marks_by(
+    state: &State,
+    mut seat_choices: [u64; 4],
+    observer: usize,
+    mv: Action,
+    players: Players<'_>,
     leaf: &LeafValue,
     seed: u64,
     depths: &[usize],
@@ -789,7 +1041,8 @@ fn net_marks(
             let u = unit(keyed(seed, p as u64, seat_choices[p], 31));
             seat_choices[p] += 1;
             choices += 1;
-            model.choose_at(&s, &legal, u)
+            cost.own_choices += u64::from(players.is_own(p, observer));
+            players.of(p, observer).choose_at(&s, &legal, u)
         };
         if matches!(a, Action::Discard(_)) {
             discards += 1;
@@ -987,6 +1240,30 @@ struct Cfg {
     tilt: f64,
     /// The belief source's worlds come from this folder's files instead.
     layouts_dir: Option<String>,
+    /// Another network that plays the seats of the network's play-outs
+    /// (`play_net=`: its file and its model).
+    play: Option<(String, Model)>,
+    /// With a play network: the observer's own later moves stay the main
+    /// network's (`play_own=1`).
+    play_own: bool,
+    /// The tile kinds a position's plans may name (`plans_file=`): each move
+    /// is played again with each as the observer's next discard.
+    plan_sets: HashMap<usize, Vec<u16>>,
+    /// The planned play-outs are made in the first `plan_layouts` layouts.
+    plan_layouts: usize,
+}
+
+impl Cfg {
+    /// Who plays the network's play-outs when `model` is the main network.
+    fn players<'a>(&'a self, model: &'a Model) -> Players<'a> {
+        match &self.play {
+            Some((_, play)) => Players {
+                all: play,
+                own: self.play_own.then_some(model),
+            },
+            None => Players::one(model),
+        }
+    }
 }
 
 fn round3(x: f64) -> f64 {
@@ -1049,6 +1326,22 @@ fn value_source(
     let mut net = Vec::new();
     let mut ahead = 0usize;
     let (mut fast_s, mut net_s) = (0.0f64, 0.0f64);
+    // The planned play-outs (`plans_file=`): `[layout]` of ((move, plan), play-out).
+    type Planned = ((usize, usize), PlanRun);
+    let plan_tiles: Vec<Action> = cfg
+        .plan_sets
+        .get(&(id as usize))
+        .map(|kinds| {
+            kinds
+                .iter()
+                .filter_map(|&k| Action::from_code(k))
+                .filter(|a| matches!(a, Action::Discard(_)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut plan_cost = Cost::new(cfg.depths.len());
+    let mut planned: Vec<Vec<Planned>> = Vec::new();
+    let mut plan_s = 0.0f64;
     for (l, world) in layouts.iter().enumerate() {
         let net_seed = keyed(cfg.seed, id, source, 2000 + l as u64);
         let (start, choices) = to_observer(world, obs, model, net_seed);
@@ -1090,13 +1383,14 @@ fn value_source(
         fast_s += t.elapsed().as_secs_f64();
         if l < cfg.net_layouts && (source != 0 || cfg.net_belief) {
             let t = Instant::now();
+            let players = cfg.players(model);
             if cfg.batch {
-                net.push(net_marks_all(
+                net.push(net_marks_all_by(
                     &start,
                     choices,
                     obs,
                     moves,
-                    model,
+                    players,
                     leaf,
                     net_seed,
                     &cfg.depths,
@@ -1108,12 +1402,12 @@ fn value_source(
                     moves
                         .iter()
                         .map(|&a| {
-                            net_marks(
+                            net_marks_by(
                                 &start,
                                 choices,
                                 obs,
                                 a,
-                                model,
+                                players,
                                 leaf,
                                 net_seed,
                                 &cfg.depths,
@@ -1125,7 +1419,67 @@ fn value_source(
                 );
             }
             net_s += t.elapsed().as_secs_f64();
+            if cfg.batch && l < cfg.plan_layouts && !plan_tiles.is_empty() {
+                let t = Instant::now();
+                // A move whose own tile is the plan's needs a second copy of it.
+                let held = start.hand(obs);
+                let pairs: Vec<(usize, usize)> = (0..moves.len())
+                    .flat_map(|m| (0..plan_tiles.len()).map(move |k| (m, k)))
+                    .filter(|&(m, k)| {
+                        moves[m] != plan_tiles[k] || held.0[usize::from(plan_tiles[k].code())] >= 2
+                    })
+                    .collect();
+                let asks: Vec<(Action, Option<Action>)> = pairs
+                    .iter()
+                    .map(|&(m, k)| (moves[m], Some(plan_tiles[k])))
+                    .collect();
+                let rows = net_plans_all_by(
+                    &start,
+                    choices,
+                    obs,
+                    &asks,
+                    cfg.players(model),
+                    leaf,
+                    net_seed,
+                    &cfg.depths,
+                    cfg.net_full,
+                    &mut plan_cost,
+                );
+                planned.push(pairs.into_iter().zip(rows).collect());
+                plan_s += t.elapsed().as_secs_f64();
+            }
         }
+    }
+    if !planned.is_empty() {
+        // `[layout][move][plan]`, null where the pair was not played.
+        let cells = |pick: &dyn Fn(&PlanRun) -> Value| -> Value {
+            json!(planned
+                .iter()
+                .map(|row| {
+                    let mut grid = vec![vec![Value::Null; plan_tiles.len()]; moves.len()];
+                    for ((m, k), r) in row {
+                        grid[*m][*k] = pick(r);
+                    }
+                    grid
+                })
+                .collect::<Vec<_>>())
+        };
+        let mut plan = serde_json::Map::new();
+        plan.insert("tiles".into(), json!(codes(&plan_tiles)));
+        plan.insert("layouts".into(), json!(planned.len()));
+        for (k, d) in cfg.depths.iter().enumerate() {
+            plan.insert(format!("d{d}"), cells(&|r| json!(round3(r.0[k]))));
+        }
+        if cfg.net_full {
+            plan.insert(
+                "full".into(),
+                cells(&|r| json!(round3(r.1.expect("a play-out to the end")))),
+            );
+        }
+        plan.insert("thrown".into(), cells(&|r| json!(r.2)));
+        plan.insert("cost".into(), plan_cost.json());
+        plan.insert("seconds".into(), json!(plan_s));
+        obj.insert("plan".into(), Value::Object(plan));
     }
     obj.insert(
         "fast".into(),
@@ -1498,7 +1852,7 @@ fn grid_position(p: &Position, model: &Model, belief: &Arc<BeliefModel>, cfg: &C
         })
         .collect();
 
-    json!({
+    let mut record = json!({
         "id": p.id, "hand": p.hand, "seat": p.seat, "discards": p.discards, "call": p.call,
         "tool": TOOL,
         "open": rec.items.last().is_some_and(|it| it.open),
@@ -1516,7 +1870,15 @@ fn grid_position(p: &Position, model: &Model, belief: &Arc<BeliefModel>, cfg: &C
         "steady": { "mean": s_mean, "se": s_se },
         "steady_check": check,
         "seconds": seconds,
-    })
+    });
+    if let Some((file, _)) = &cfg.play {
+        record["play_net"] = json!(file);
+        record["play_own"] = json!(cfg.play_own);
+    }
+    if cfg.plan_layouts > 0 {
+        record["plan_layouts"] = json!(cfg.plan_layouts);
+    }
+    record
 }
 
 // ----- labels: every move read on the real hands ----------------------------------------
@@ -1730,7 +2092,27 @@ fn main() {
         draws: args.num("draws", BELIEF_DRAWS).max(1),
         tilt: args.num("tilt", default_tilt(true)),
         layouts_dir: args.0.get("layouts_dir").cloned(),
+        play: args
+            .0
+            .get("play_net")
+            .map(|p| (p.clone(), Model::new(load_net(p)))),
+        play_own: args.num("play_own", 0u8) != 0,
+        plan_sets: args
+            .0
+            .get("plans_file")
+            .map(|p| plan_sets(p))
+            .unwrap_or_default(),
+        plan_layouts: args.num("plan_layouts", 0usize),
     };
+    if cfg.play_own && cfg.play.is_none() {
+        fail("play_own=1 needs play_net=");
+    }
+    if (cfg.plan_layouts > 0) != !cfg.plan_sets.is_empty() {
+        fail("plans_file= and plan_layouts= go together");
+    }
+    if cfg.plan_layouts > 0 && !cfg.batch {
+        fail("plans_file= needs batch=1");
+    }
     if cfg.read_layouts < CHECK {
         fail(&format!(
             "bad read_layouts={}: {CHECK} or more (the steady check reads the first {CHECK})",
@@ -1816,7 +2198,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mahjong_evcheck::playout::play_move;
+    use mahjong_evcheck::playout::{play_move, play_move_plan};
     use mahjong_evcheck::positions::draw_position;
     use mahjong_games::play_out;
     use mahjong_hk::NUM_ACTION_CODES;
@@ -1825,6 +2207,11 @@ mod tests {
     /// A small MJNN v2 network with `policy` and a 4-wide `value` output (copy of
     /// `tiny_model` of `src/bin/evsplit.rs`).
     fn tiny_model() -> Model {
+        tiny_model_from(12345)
+    }
+
+    /// The tiny network with its weights drawn from `start`.
+    fn tiny_model_from(start: u64) -> Model {
         let mut b = b"MJNN".to_vec();
         b.extend(2u32.to_le_bytes());
         let slices = |b: &mut Vec<u8>, s: &[(&str, usize, usize)]| {
@@ -1846,7 +2233,7 @@ mod tests {
         );
         let layers = [(16usize, STATE_LEN), (NUM_ACTION_CODES + 4, 16)];
         b.extend((layers.len() as u32).to_le_bytes());
-        let mut x = 12345u64;
+        let mut x = start;
         for (out, inp) in layers {
             b.extend((out as u32).to_le_bytes());
             b.extend((inp as u32).to_le_bytes());
@@ -2293,6 +2680,165 @@ mod tests {
     }
 
     #[test]
+    fn a_play_network_plays_the_seats_and_the_value_head_still_reads() {
+        // `play_net=`: another model plays the seats of the network's
+        // play-outs; with `play_own=1` the observer's own moves stay the main
+        // model's. The readings come from the main model's value head.
+        let model = tiny_model();
+        let other = tiny_model_from(777);
+        let leaf = LeafValue::new(Arc::clone(model.net()), 4).unwrap();
+        let depths = [2usize, 4, 8];
+        let bits = |r: &[(Vec<f64>, Option<f64>)]| -> Vec<(Vec<u64>, Option<u64>)> {
+            r.iter()
+                .map(|(m, e)| (m.iter().map(|x| x.to_bits()).collect(), e.map(f64::to_bits)))
+                .collect()
+        };
+        let counts = |c: &Cost| (c.playouts, c.choices, c.own_choices, c.choices_to.clone());
+        let (mut differs_all, mut differs_own, mut own_moves) = (false, false, 0u64);
+        for rec in records(&model, 4) {
+            let obs = rec.observer;
+            for seed in [3u64, 99] {
+                let run = |players: Players<'_>, full: bool| {
+                    let (mut c1, mut c2) = (Cost::new(3), Cost::new(3));
+                    let one: Vec<(Vec<f64>, Option<f64>)> = rec
+                        .legal
+                        .iter()
+                        .map(|&a| {
+                            net_marks_by(
+                                &rec.state, [0; 4], obs, a, players, &leaf, seed, &depths, full,
+                                &mut c1,
+                            )
+                        })
+                        .collect();
+                    let all = net_marks_all_by(
+                        &rec.state, [0; 4], obs, &rec.legal, players, &leaf, seed, &depths, full,
+                        &mut c2,
+                    );
+                    // In step or one by one: the same readings and counts.
+                    assert_eq!(bits(&one), bits(&all));
+                    assert_eq!(counts(&c1), counts(&c2));
+                    (one, c1)
+                };
+                for full in [false, true] {
+                    // One model, however it is named: the plain play-outs.
+                    let (plain, c_plain) = run(Players::one(&model), full);
+                    let (same, c_same) = run(
+                        Players {
+                            all: &model,
+                            own: Some(&model),
+                        },
+                        full,
+                    );
+                    assert_eq!(bits(&plain), bits(&same));
+                    assert_eq!(c_plain.own_choices, 0);
+                    assert_eq!(c_plain.choices, c_same.choices);
+                    assert!(c_same.own_choices <= c_same.choices);
+                    own_moves += c_same.own_choices;
+                    // The other model in every seat: its own play-out.
+                    let (by_other, _) = run(Players::one(&other), full);
+                    if full {
+                        for (k, &mv) in rec.legal.iter().enumerate() {
+                            let end = play_move(&rec.state, obs, mv, &other, seed).unwrap() as f64;
+                            assert_eq!(by_other[k].1, Some(end));
+                        }
+                    }
+                    // The other model in the other seats, the main one in the
+                    // observer's: neither of the two plain play-outs.
+                    let (mixed, _) = run(
+                        Players {
+                            all: &other,
+                            own: Some(&model),
+                        },
+                        full,
+                    );
+                    differs_all |= bits(&by_other) != bits(&plain);
+                    differs_own |= bits(&mixed) != bits(&by_other) && bits(&mixed) != bits(&plain);
+                }
+            }
+        }
+        assert!(own_moves > 0, "the observer made choices of its own");
+        assert!(differs_all, "the other model plays other hands");
+        assert!(
+            differs_own,
+            "the observer's own model changes the play-outs"
+        );
+    }
+
+    #[test]
+    fn a_planned_discard_follows_play_move_plan() {
+        // `plans_file=`: a play-out with a plan is `play_move_plan`'s and one
+        // with no plan the plain play-out, both in one family played in step.
+        let model = tiny_model();
+        let leaf = LeafValue::new(Arc::clone(model.net()), 4).unwrap();
+        let depths = [2usize, 4, 8];
+        let (mut thrown_n, mut moved, mut planned) = (0u64, false, 0u64);
+        for rec in records(&model, 4) {
+            let obs = rec.observer;
+            let held = rec.state.hand(obs);
+            let tiles: Vec<Action> = rec
+                .legal
+                .iter()
+                .copied()
+                .filter(|a| matches!(a, Action::Discard(_)))
+                .collect();
+            for seed in [3u64, 99] {
+                let mut pairs: Vec<(Action, Option<Action>)> = Vec::new();
+                for &mv in rec.legal.iter().take(3) {
+                    pairs.push((mv, None));
+                    for &t in &tiles {
+                        // (a move's own tile again needs a second copy in hand)
+                        if mv != t || held.0[usize::from(t.code())] >= 2 {
+                            pairs.push((mv, Some(t)));
+                        }
+                    }
+                }
+                let mut cost = Cost::new(3);
+                let all = net_plans_all_by(
+                    &rec.state,
+                    [0; 4],
+                    obs,
+                    &pairs,
+                    Players::one(&model),
+                    &leaf,
+                    seed,
+                    &depths,
+                    true,
+                    &mut cost,
+                );
+                planned += cost.planned;
+                assert!(cost.planned <= cost.choices);
+                let mut plain: Option<f64> = None;
+                for (&(mv, plan), (marks, end, thrown)) in pairs.iter().zip(&all) {
+                    match plan {
+                        None => {
+                            let mut c = Cost::new(3);
+                            let one = net_marks(
+                                &rec.state, [0; 4], obs, mv, &model, &leaf, seed, &depths, true,
+                                &mut c,
+                            );
+                            assert_eq!((marks.clone(), *end), one);
+                            assert!(!thrown);
+                            plain = *end;
+                        }
+                        Some(t) => {
+                            let (points, done) =
+                                play_move_plan(&rec.state, obs, mv, &[Some(t)], &model, seed)
+                                    .unwrap();
+                            assert_eq!(*end, Some(f64::from(points)));
+                            assert_eq!(*thrown, done == 1);
+                            thrown_n += u64::from(*thrown);
+                            moved |= plain != *end;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(thrown_n > 0, "a planned tile was thrown");
+        assert!(planned >= thrown_n, "the plans' moves are counted");
+        assert!(moved, "a plan changes a play-out");
+    }
+
+    #[test]
     fn the_labels_are_readings_on_the_real_hands() {
         let model = tiny_model();
         let rec = records(&model, 1).remove(0);
@@ -2311,6 +2857,10 @@ mod tests {
             draws: BELIEF_DRAWS,
             tilt: default_tilt(true),
             layouts_dir: None,
+            play: None,
+            play_own: false,
+            plan_sets: HashMap::new(),
+            plan_layouts: 0,
         };
         let (id, n, net_n) = (3u64, 6usize, 2usize);
         let sums = label_sums(&rec, id, &model, &cfg, n, net_n).expect("no legal win");
