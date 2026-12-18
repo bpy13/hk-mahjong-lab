@@ -29,6 +29,9 @@ already previously told you".
   and 7.66 to 7.11). On the phone it levels Puzzle 1's 二筒 and 四筒 (39.7 and 39.9; before, 39.7
   and 23.4) and Puzzle 3's 白, 南 and 七索. Late stays at 10.3 (11.7 on the held-out half): the
   limit there is the hand guesses, and these positions are too few for a firm late verdict.
+  What is left is mostly a shift of all the moves of a position together. On the held-out half
+  a move's gap to the best move is within 5 points of the key's in 76 %, 74 % and 65 % of moves
+  (early, middle, late); the figure itself in 73 %, 61 % and 47 %.
 - **17 December: the key graded a move by the network's next discard too; the plan key puts
   that right** (section 13). In Puzzle 1 of the puzzle page (position 502) the key put 四筒 12.6
   points under 二筒, and 18.0 once five more sets of play-outs were added. With the seat's next
@@ -1449,6 +1452,22 @@ discard, where it shows the result head's figure, it sits 3.9 points low.
   ready (squared miss 0.0432 plain, 0.0459 weighed, 0.0455 shuffled at 24 to 47 discards;
   0.1543, 0.1559, 0.1568 from the 60th) or at what a seat waits for. A hand model can tell a
   real hand from a drawn one by a clue that does not move the points.
+- Drawing many hands and keeping those the policy prices as likely (the same clue as a
+  resampling step, so that no layouts are lost). It needs about 1,024 draws a decision: 7 phone
+  thread-seconds of pricing and 7 to 21 for the extra draws, against 14 for the whole late
+  reading. With position 648 in, its gain on the tuning half is nil.
+- A second network that reweighs the drawn hands. It was trained to tell real self-play hands
+  from model i's draws given the same public facts (2 epochs, 2.3 hours on the graphics card).
+  On fresh self-play hands the miss about who is ready falls 3 % past the 60th discard and not
+  at all before. Late, to the end, 256 layouts: plain 8.31, weighed 8.09, the same weights
+  shuffled 8.47; all of the gain is position 648 (without it 6.54, 6.56, 6.69). Middle: 6.56,
+  6.61, 6.62. So model i is near what the public facts it reads allow.
+- Averaging the value read at several depths of the same play-outs. Before the 24th discard:
+  3.76 to 3.96 against 3.78. In the middle a read at 8 discards added to the one at 24 comes
+  about 0.4 closer (6.91 to 6.42; within 5 from 66.5 % to 70.6 %) for about 4 more phone
+  thread-seconds a decision, which a hand's budget does not have. Late it is worse.
+- Shrinking a position's gaps between moves toward their mean: no shrinking is best at every
+  stage.
 
 **The phone was closer to the old key.** The same readings against the key of 16 December and
 against the plan key, same positions:
@@ -1541,6 +1560,63 @@ passes (4.41; 72.5 % within 5; offset +0.21). The middle passes the typical miss
 (7.11; -0.83) and fails the 70 % within 5 (60.5 %). Late fails (11.66; 47.4 %). Every stage:
 8.35 against 8.
 
+**The review versions already built, on the same mark** (held-out half; the stored rows of
+sections 5, 11 and 14). A built version stores each move's gap to its first choice and two
+readings of the EV itself: the engine's reading after 4 discards and its quick play-outs to the
+end. The table takes the closer of the two as the version's figure. The last column scores the
+stored gaps. Three numbers in a cell are the three stages.
+
+| held-out half | figure taken | typical miss | every stage | within 5 | offset | gap to the best move within 5 |
+|---|---|---|---:|---|---|---|
+| review of 15 December (Task 55) | quick play-outs | 10.8, 14.6, 19.0 | 15.2 | 48 %, 43 %, 29 % | +1.5, +2.2, +7.5 | 66 %, 65 %, 65 % |
+| with the result head (Task 57) | 4 discards | 7.0, 13.8, 14.6 | 12.3 | 57 %, 52 %, 40 % | -3.9, -3.1, +2.5 | 70 %, 68 %, 65 % |
+| with the late reading (Task 59), 3 runs | Task 57's level, its own gaps | 7.3, 14.3, 17.2 | 13.6 | 56 %, 46 %, 35 % | -4.1, -3.4, +2.5 | 70 %, 68 %, 74 % |
+| with the middle reading too (Task 60), 3 runs | 4 discards | 7.0, 10.2, 12.8 | 10.3 | 57 %, 51 %, 39 % | -3.9, -0.9, +1.8 | 70 %, 72 %, 73 % |
+| design A with the pass | | 4.4, 7.1, 11.7 | 8.35 | 73 %, 61 %, 47 % | +0.2, -0.8, +1.2 | 76 %, 74 %, 65 % |
+
+No built version passes the mark in any stage. Before the 24th discard their typical miss is
+inside it, but the figures sit 3.9 low and 57 % are within 5. Design A is closer than every
+built version in every stage. One thing the built late reading does as well or better: late,
+its gaps to the best move are within 5 in 74 % and 73 % of moves against design A's 65 % (over
+all 85 late positions 74 % against 70 %; the ranges overlap), at 37 and 19 phone thread-seconds
+a late decision (sections 11 and 14) against design A's 14. Its level is further off.
+
+**What is left is the level of a position, not the gaps between its moves** (the design as
+fixed above; nothing was chosen from these figures). A move's miss splits into its position's
+level (the mean miss over the position's moves) and the move's gap to that mean; the squares
+add. Ranges: the positions drawn again.
+
+| within 5 points of the key | typical miss | level part | gaps part | a figure | a position's level | a move's gap to the best move |
+|---|---:|---:|---:|---:|---:|---:|
+| held-out, before the 24th, 26 | 4.41 | 3.79 | 2.26 | 72.5 % | 69 % (54-85) | 75.9 % (69.3-82.0) |
+| held-out, 24th to 47th, 33 | 7.11 | 6.04 | 3.75 | 60.5 % | 62 % (50-74) | 74.4 % (65.8-82.7) |
+| held-out, from the 48th, 42 | 11.66 | 8.82 | 7.63 | 47.4 % | 50 % (39-61) | 65.2 % (58.7-71.3) |
+| all 204, before the 24th, 53 | 4.11 | 3.66 | 1.88 | 72.2 % | 71 % | 82.8 % (78.7-86.4) |
+| all 204, 24th to 47th, 66 | 6.17 | 5.21 | 3.32 | 63.6 % | 67 % | 77.4 % (72.4-82.0) |
+| all 204, from the 48th, 85 | 10.29 | 7.89 | 6.60 | 53.8 % | 57 % | 69.7 % (65.4-74.0) |
+
+A move's gap to the best move says how much the move costs (each side's own best move). It is
+within 5 points of the key's in about three quarters of the moves before the 48th discard and
+two thirds after, where the figure itself is within 5 in 73 %, 61 % and 47 %. Four gaps in
+five are within 5.4, 6.4 and 7.4 points; four figures in five within 5.9, 8.2 and 11.1. The
+clause "70 % within 5" fails in the middle because all the moves of a position shift together;
+late the gaps miss it too. The phone's own play-out noise in the level is small beside the
+shift (1.1, 2.4 and 2.5 points at 128 layouts, tuning half).
+
+Where the shift comes from (tuning half, stored readings). At 12 discards the shift is nearly the
+same when the reading runs on the key's own hand guesses instead of model i's: the two shifts
+correlate at +0.96, +0.92 and +0.90 by stage and differ by 1.4, 2.8 and 3.9 points, against
+shifts of 4 to 9. The value read sees only the public facts, so a layout's hidden hands count
+only through 12 discards of play. Where the phone plays to the end on model i's guesses the
+shift stays: position 740 reads 13 under the key at 12 discards on the key's own guesses and
+12 under it to the end on model i's. The value head and the hand model both carry self-play's
+average belief about the hidden hands. The key's belief is sharper, because it prices every
+seen decision of every seat. The phone's figures are not biased against the key: on the
+held-out half the key's figure regressed on the phone's has slope 1.03, 1.10 and 0.93, and the
+two correlate at 0.95, 0.95 and 0.81. They know less. So a rescaling cannot close the shift
+(a fitted one had coefficients near 1 on 17 December); only a sharper belief about the hidden
+hands can.
+
 **Phone time.** Work counts times unit costs (0.76 ms a small-network call, 3.7 ms a value
 read, both batched; not measured in the app): the plain readings cost 23.5, 26.2 and 14.2 phone
 thread-seconds a decision in the three stages, the pass 4.0 and 3.0 more before the 48th
@@ -1562,8 +1638,9 @@ estimate and not at the top one.
   halves have now been read, so a further change to the pass needs new positions to judge it.
 - A claim decision gets no pass (the phone has no discard to plan from there; the key planned
   with every tile held).
-- The 70 % within 5 is bounded by play-out noise in the middle (about 3.1 points at 128
-  layouts beside an offset of about 4.0) and by the key's own noise late (4.7).
+- The 70 % within 5 fails on the level of a position (above). The key's own noise leaves room
+  in the middle and little late: a half of the key lies within 5 of the key's middle in 92.5 %
+  of the held-out middle moves and in 79.6 % of the late ones.
 
 **How to run it.**
 
