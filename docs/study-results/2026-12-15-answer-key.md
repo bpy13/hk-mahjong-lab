@@ -43,6 +43,15 @@ already previously told you".
   against the phone's 72 to 79 %. A range stated around each figure, its numbers fitted on the
   tuning half, holds the key's figure in 93 %, 87 % and 89 % of held-out moves where it says 9
   in 10. It is about 7 points either way before the 48th discard and 14 after it.
+- **18 December, evening: positions never used before agree with these** (section 15). 85
+  benchmark positions that no closeness work had touched were keyed and read once, with the
+  design and the range's numbers as fixed; what would count as agreement was written down
+  first. Eight of nine comparisons with the old positions fall inside the new ones' ranges.
+  The phone's figure misses the key's by a typical 4.5 points before the 24th discard and 4.9
+  in the middle; 72 % and 68 % of its figures are within 5. Late, 58 % are within 5, and the
+  typical miss cannot be measured: on these positions the key's two halves disagree by more
+  than the phone misses. The stated range holds the key's figure in 84 %, 82 % and 92 % of
+  moves where it says 9 in 10.
 - **17 December: the key graded a move by the network's next discard too; the plan key puts
   that right** (section 13). In Puzzle 1 of the puzzle page (position 502) the key put 四筒 12.6
   points under 二筒, and 18.0 once five more sets of play-outs were added. With the seat's next
@@ -1897,8 +1906,8 @@ A figure before the 48th discard would read like "+12, give or take 7", and one 
 ones'. It is wider where the reading is less sure: in the middle its median half-width is 13.7
 on the hard positions and 6.6 on the sampled ones. With every position counted once and the
 numbers fitted for that count (4.0 and 1.61, 3.0 and 1.48, 0.0 and 2.37) the held-out half
-gives 90.5 %, 83.5 % and 88.9 %. Against the key of 16 December, which will judge the
-never-used positions (Limits), the numbers above give 87.8 %, 83.9 % and 87.8 %.
+gives 90.5 %, 83.5 % and 88.9 %. Against the key of 16 December, whose like judges the
+never-used positions (below), the numbers above give 87.8 %, 83.9 % and 87.8 %.
 
 Two cautions. Three forms of the rule were tried: a fixed width, a multiple of SE, and both
 together (the form above, which contains the other two). All were fitted on the tuning half,
@@ -1906,6 +1915,70 @@ and all were read on the held-out half (83 to 92 % for the first two), so that h
 read once. And the range is about the key's middle, whose own noise late is 4 to 5 points.
 Whether the review shows late figures with such a range, or no late figures (the fallback of
 the pass mark above), is the owner's call.
+
+**The never-used positions (18 December, evening).** Both halves of the 204 key positions had
+been read, the held-out half more than once. So 85 benchmark positions that no closeness work
+had touched were drawn with a fixed seed from the ordinary positions without a key file: 15
+before the 24th discard, 30 in the middle and 40 late; 32 of them are claim decisions. They
+were keyed as on 16 December, with each stage's earlier settings, and have no plan key.
+One late position cannot be keyed: with 5 tiles left in the wall no three hands fit together
+(as in a trial on 15 December). The fixed design and the range's numbers were read on the
+other 84 once, and nothing was changed from the result. Three things were written down
+before any of their key figures was read:
+
+- The old positions count as typical if the old sampled positions' figure, by the same key,
+  lies inside the new positions' 90 % range (positions drawn again), for the typical miss, the
+  figures within 5 and the range's cover at 90, in each stage. One of the nine outside is
+  chance; three, or one far outside, is not.
+- The range holds if it covers 80 % or more in every stage where it says 9 in 10.
+- The pass mark is read on every position never used for tuning: the held-out half and these
+  together, in the benchmark's own mix.
+
+| never-used, keyed as on 16 December | positions (moves) | typical miss (90 % range) | within 5 (range) | gap to best within 5 | offset | no bias: within 5 | range's cover at 90 (range) |
+|---|---|---|---|---|---:|---|---|
+| before the 24th | 15 (145) | 4.53 (2.2-6.3) | 72.1 % (59.1-82.6) | 82.4 % | +0.73 | 86.8 % | 83.8 % (72.1-93.2) |
+| 24th to 47th | 30 (213) | 4.88 (3.6-6.0) | 68.3 % (57.1-78.5) | 84.0 % | +1.32 | 87.8 % | 81.5 % (74.5-88.6) |
+| from the 48th | 39 (193) | -4.19 (-11.1 to 7.0) | 57.8 % (47.8-66.3) | 70.7 % | +1.65 | 69.3 % | 92.0 % (87.0-95.9) |
+| every stage, as the 756 ordinary positions | 84 | 4.19 (1.9-5.6) | 69.2 % (61.2-76.0) | 81.7 % | +1.05 | 85.3 % | |
+| old sampled positions, same key (23, 36, 45) | 104 | 2.78, 4.52, 7.07 | 74.6, 70.3, 56.4 % | 74.6, 80.8, 78.8 % | +1.15, +0.21, -0.01 | 86.6, 86.4, 72.7 % | 86-88, 83-84, 88-89 % |
+
+Eight of the nine comparisons fall inside. The ninth is the late typical miss: the old
+positions' 7.07 lies a hair above the new range, on the side where the new positions look
+better. So the old positions were typical, and the range holds (83.8 %, 81.5 % and 92.0 %).
+"No bias" is a reading with no bias and the phone's own sampling error, as above; the old
+positions' cover is that of their two halves.
+
+The late typical miss is negative. That means it cannot be measured here, not that the phone
+is exact. The measure is the squared distance to the key's middle less the key's own noise.
+The phone sits 8.3 points from the key's middle, as on the old sampled positions, but the
+key's own noise is 9.3 against 4.4. One position holds that noise. Position 212 is a claim
+decision with 79 discards made and ten tiles left in the wall: one half of the key reads its
+three moves at +113 to +129, the other at -3 to -4, and the phone at +67 to +91. Without it
+the typical miss is 5.80 and the key's noise 5.40. The draw also took 8 of the 9 positions
+with 70 or more discards among the 85 without a key; the key's 45 sampled late positions hold
+one. There few sets of three hands fit the tiles left, and the key's sampler is at its
+weakest. On the 32 positions with fewer than 70 discards the typical miss is 5.64, with
+58.7 % of figures within 5 and a cover of 91.9 %. Weighted back to the stage's share of very
+late positions (10 of its 130 ordinary ones) the figures are 3.48, 58.3 % and 91.9 %. The
+share within 5 hardly depends on the treatment (57.8 to 58.7 %).
+
+Every position never used for tuning, in the benchmark's own mix, by the key of 16 December
+or its like (the held-out half's hard and sampled positions, and the never-used ones):
+
+| | positions: hard + sampled + never-used | typical miss (90 % range) | within 5 (range) | gap to best within 5 | offset |
+|---|---|---|---|---|---:|
+| before the 24th | 16 + 10 + 15 | 3.87 (2.6-5.0) | 73.7 % (65.7-80.9) | 74.7 % | +0.70 |
+| 24th to 47th | 14 + 19 + 30 | 5.43 (4.5-6.3) | 66.6 % (59.4-73.6) | 81.5 % | +0.49 |
+| from the 48th | 23 + 19 + 39 | 9.35 (1.6-14.3) | 52.1 % (45.5-58.7) | 67.6 % | +1.67 |
+| every stage | 185 | 5.50 (4.0-6.9) | 68.1 % (63.2-72.7) | 76.1 % | +0.76 |
+
+Against the pass mark: the typical miss is under 8 overall and under 10 in every stage (late
+by the middle estimate only), and no offset is over 2. The share within 5 is 68 % overall,
+just under the 70 % line, which lies inside its range. By stage it is 74 %, 67 % and 52 %.
+This key judges the share a little harder than the plan key does: it is noisier and has no
+plan correction. On the held-out half alone the share is 69.0 % by this key and 71.5 % by the
+plan key. A plan key for the never-used positions was not made: it was to be made only if
+they disagreed with the old ones before the 48th discard.
 
 **Phone time.** Work counts times unit costs (0.76 ms a small-network call, 3.7 ms a value
 read, both batched; not measured in the app): the plain readings cost 23.5, 26.2 and 14.2 phone
@@ -1921,7 +1994,9 @@ estimate and not at the top one.
   again moves the typical miss between 7.3 and 16.2; drawing the layouts again, only between
   10.8 and 12.5. One position (53) holds 48 % of the held-out late squared miss with every
   position once and 25 % in the benchmark's own mix. More play-outs would not settle it; about
-  four times the positions would halve the range.
+  four times the positions would halve the range. The 39 never-used late positions do not
+  settle it either: on them the key's own noise is larger than the phone's distance to the
+  key's middle.
 - The late miss is the hand guesses (sections 6 and 12). Readiness and the danger of the
   player's own tiles explain about a tenth of it; the key's sharp beliefs come from pricing
   claims and passes of all three hands jointly over the whole hand.
@@ -1937,10 +2012,15 @@ estimate and not at the top one.
   could be 82 to 96 % with other positions, and three forms of the rule were read on the
   held-out half. The range is about the key's middle, the key's own noise included.
 - All 204 key positions have now been read for closeness, the held-out half more than once
-  (two keys, two counts, three forms of the range). 85 benchmark positions that no closeness
-  work has touched (15 early, 30 middle, 40 late) are being keyed for one reading of the fixed
-  design and of the stated range with the numbers above. Its result will be added here;
-  neither is changed from it.
+  (two keys, two counts, three forms of the range), and 84 never-used positions once. A
+  changed design or a changed range needs new positions again.
+- The never-used positions are few, all of the sampled kind, and judged by a key without
+  the plan correction. A stage's share within 5 moves about ten points either way with other
+  positions. The draw is heavy in very late positions and in claim decisions (22 of its 40
+  late positions; the stage's ordinary positions have 41 in 130).
+- Near the end of the wall the key itself fails: its two halves are about 120 points apart
+  at position 212 (ten tiles left), and at position 513 (five left) it finds no three hands
+  that fit. A typical miss over such positions says little; the share within 5 is steadier.
 
 **How to run it.**
 
@@ -1954,11 +2034,15 @@ estimate and not at the top one.
     python experiments/evclose_margin.py key=<plan key dir>/plan
         plan=<plan grid dir>,<plan grid dir> early=<stored grids> middle=<stored grids>
         late=<stored late grids> [mix=once] [kind=hard|sampled]
+    python experiments/evclose_margin.py key=<never-used key dir> plan=<plan grid dir>
+        early=<stored grids> middle=<stored grids> late=<stored late grids>
+        ids=<picked ids.json> [mix=once]
 
 `plans.json` maps a position's id to its plan tiles (tile kinds 0 to 33), here the two best
 discards of the stored plain reading's first 128 layouts. The runs of this section are in
 `runs/evgap/key/` (`grid-hgi-all-rest-s64`, `grid-hgi-all-late-s64`, `grid-hgi-plan-tuning`,
-`grid-hgi-plan-heldout`; not in git).
+`grid-hgi-plan-heldout`; for the never-used positions `m0-more`, `more-ids.json`,
+`grid-hgi-more-rest-s64`, `grid-hgi-more-late-s64` and `grid-hgi-plan-more`; not in git).
 
 `evclose_margin.py` prints the key against itself, design A against the key and the stated
 range. Without `numbers=` it fits the range's numbers on the tuning half; `ids=<file>` reads
