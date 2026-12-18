@@ -1386,6 +1386,23 @@ The 40th gains nothing clear on Task 59 and so is not worth its cost. Queue job 
 32nd start (`pkg-simd-m32`, a package built with `middle.from` 32); `review.middle.on` stays
 false until it ends.
 
+**The 32nd start, timed (18 December).** Job 2286 ran Task 53's harness on the same 60
+positions with the middle reading from the 32nd discard (64 layouts in both stages). A hand of
+23 decisions, phone time = PC time x 3:
+
+| phone threads | hand, median (phone) | hand, nine in ten (phone) | late reading, phone thread-s a decision | middle reading, phone thread-s a decision |
+|---:|---:|---:|---:|---:|
+| 4 | 42.2 s (126.5 s) | 51.3 s (153.9 s) | 23.0 | 48.8 |
+| 6 | 30.9 s (92.8 s) | 37.4 s (112.1 s) | 24.9 | 52.2 |
+
+On six phone threads nine hands in ten take 112.1 s, under the 127 s limit (Task 59 alone:
+117.7 s). The PC was lighter than in job 2261 but not idle (a value read 2.82 ms, against 2.18
+unloaded and 3.08 in job 2261), so the measured figure is not flattered by an idle PC. Four
+threads do not fit (153.9 s), as for Task 59 (150.5 s). `review.middle` now ships on from the
+32nd discard: every move 0.820 on the answer key (mean of three runs), middle share as from the
+24th, against Task 59's 0.806. It reads only when the app has loaded the hand model, as the
+late reading does.
+
 ## 15. How close the phone's figures are to the key, move by move (18 December)
 
 The share of sections 5 to 14 asks whether a review ranks and spaces the moves as the key does.

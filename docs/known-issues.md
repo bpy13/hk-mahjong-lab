@@ -41,6 +41,11 @@ Limits and traps found so far, newest first within each section.
 
 ## Tests
 
+- **The pre-push check's debug `cargo test` takes about 40 minutes on a loaded PC** (2026-12-18, Task 60:
+  2,404 s, then pytest 742 s). The registry gives hk-mahjong-lab `ciLocal.stepTimeoutMinutes` 60; at the default
+  30 the step was stopped. A push that fails in seconds on "dlltool.exe not found" found the env's own GNU cargo:
+  `ci-local.ps1` puts rustup's cargo first since framework commit 357e3c1.
+
 - **On a loaded PC a debug `cargo test` of the app engine can pass 30 minutes in the build**
   (2026-12-17, Task 60: two crates' debug build and the hand-model tests did not finish in 30
   minutes beside five queue jobs). Run the targeted tests with `--release` when the release
