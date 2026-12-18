@@ -34,6 +34,15 @@ already previously told you".
   positions are too few for a firm late verdict. What is left is mostly a shift of all the
   moves of a position together: a move's gap to the best move is within 5 points of the key's
   in 86 %, 89 % and 69 % of moves (early, middle, late).
+- **18 December, later: late, the pass mark's 70 % sits at the limit of this key, and a range
+  stated around each figure holds** (section 15). Late the key's two halves disagree twice as
+  much as their layouts suggest, because the layouts of one run are alike. An exact figure
+  would be within 5 points of the key's middle in 79 to 85 % of late moves (held-out half, all
+  204 positions), and a reading with no bias and the phone's own sampling error in 67 to 74 %.
+  The phone has 46 to 54 %. Before the 48th discard the same count leaves room: 89 to 97 %
+  against the phone's 72 to 79 %. A range stated around each figure, its numbers fitted on the
+  tuning half, holds the key's figure in 93 %, 87 % and 89 % of held-out moves where it says 9
+  in 10. It is about 7 points either way before the 48th discard and 14 after it.
 - **17 December: the key graded a move by the network's next discard too; the plan key puts
   that right** (section 13). In Puzzle 1 of the puzzle page (position 502) the key put 四筒 12.6
   points under 二筒, and 18.0 once five more sets of play-outs were added. With the seat's next
@@ -1294,6 +1303,9 @@ Measured on the final plan key by the same redraw: 0.042 to 0.046 early, 0.018 t
 0.026 late and 0.016 for every move, against 0.23, 0.05, 0.03 and 0.04 on the key of 16
 December. The difference between two reviews moves by 0.003 to 0.006 over every move.
 
+The redraw takes the layouts of a half as unlike. Late they are alike, so the late noise is
+about 1.4 times the figure above (section 15, "The key against itself").
+
 **A later player that takes the network's top choice changes nothing.** `evkey cmd=plan
 later=top` makes the seat's free later choices the network's top-scoring move, where the key
 draws from its scores. On 14 positions (the eight puzzles and 851, 142, 53, 602, 279, 420) a
@@ -1498,10 +1510,11 @@ close as well"), or the review could as well show the best move alone. This sect
 that, and adds a pass to the readings tool that removes the largest misses before the 48th
 discard.
 
-The tables down to "Phone time" stand as they were made: on the plan key of the morning of 18
-December (guard 1.5, before the last extra play-outs), with every key position counted once.
-"The final key and the benchmark's own mix" restates the main ones on the final key (guard 2.0)
-in both counts. The final key moves the typical misses here by 0.3 at most.
+The tables down to "The final key and the benchmark's own mix" stand as they were made: on the
+plan key of the morning of 18 December (guard 1.5, before the last extra play-outs), with every
+key position counted once. That part restates the main ones on the final key (guard 2.0) in
+both counts, and the parts after it are on the final key too. The final key moves the typical
+misses here by 0.3 at most.
 
 **Measures.** Every figure is a move's EV: the expected points of the hand from that move on,
 not its gap to the best move. Take a phone reading X of a move and the key's two halves A and B
@@ -1743,8 +1756,8 @@ chosen from these figures.
 | held-out, every stage | 53 + 48 | 5.61 (4.6-6.6) | 71.5 % (63.8-78.1) | 84.4 % | +0.28 | 8.31, 60.4 % |
 | all 204, before the 24th | 30 + 23 | 3.37 (2.6-4.1) | 78.4 % (69.1-86.9) | 89.4 % | +1.00 | 3.96, 73.9 % |
 | all 204, 24th to 47th | 30 + 36 | 4.68 (4.0-5.3) | 74.1 % (67.3-80.3) | 88.6 % | +0.03 | 6.12, 64.9 % |
-| all 204, from the 48th | 40 + 45 | 9.03 (7.0-11.0) | 54.3 % (47.3-61.6) | 73.5 % | +0.43 | 10.25, 53.5 % |
-| all 204, every stage | 100 + 104 | 5.04 (4.4-5.7) | 73.3 % (68.0-78.2) | 86.8 % | +0.55 | 7.30, 63.9 % |
+| all 204, from the 48th | 40 + 45 | 9.03 (7.0-11.0) | 54.4 % (47.3-61.6) | 73.5 % | +0.43 | 10.25, 53.5 % |
+| all 204, every stage | 100 + 104 | 5.04 (4.4-5.7) | 73.3 % (68.0-78.2) | 86.8 % | +0.55 | 7.30, 64.0 % |
 
 *Against the pass mark, held-out half.* In the benchmark's own mix the two stages before the
 48th discard pass every clause: 3.30 and 5.16 against 10, 79.3 % and 71.7 % within 5 against
@@ -1792,6 +1805,108 @@ into a level part and a gaps part of 3.52 and 2.09 before the 24th discard, 5.98
 the middle, and 8.99 and 7.50 late. Four figures in five are within 5.5, 8.0 and 11.3 points;
 four gaps to the best move in five within 5.0, 5.4 and 7.5.
 
+*Hard and sampled positions apart* (held-out half, final key). The hard positions are the
+benchmark's heavy lists, which the key holds in full. Inside one kind the two counts agree.
+
+| held-out half | positions | typical miss | figure within 5 | gap to the best move within 5 | offset |
+|---|---:|---:|---:|---:|---:|
+| hard, before the 24th | 16 | 4.61 | 70.8 % | 76.2 % | -0.05 |
+| hard, 24th to 47th | 14 | 9.75 | 37.9 % | 59.2 % | -2.21 |
+| hard, from the 48th | 23 | 13.44 | 48.7 % | 58.9 % | +2.56 |
+| sampled, before the 24th | 10 | 3.16 | 80.0 % | 86.4 % | +0.69 |
+| sampled, 24th to 47th | 19 | 4.56 | 74.5 % | 91.7 % | -0.02 |
+| sampled, from the 48th | 19 | 9.42 | 45.3 % | 72.3 % | -0.45 |
+
+On the sampled positions the two stages before the 48th discard pass every clause. Late they
+have 45 % within 5, about what the hard ones have. The hard middle positions are where the
+phone is far off: 38 % within 5 and a typical miss of 9.75. The review as built (Task 60, three
+runs) on the same positions: hard 8.42, 14.84 and 14.17 with 43.5 %, 26.2 % and 32.7 % within 5
+and offsets of -5.37, -2.23 and +1.80; sampled 3.37, 5.47 and 11.08 with 80.9 %, 65.4 % and
+46.7 %.
+
+**The key against itself (18 December).** The count "within 5 points of the key's middle"
+carries the key's own noise as well as the phone's miss. A key file's two halves are separate
+runs of the sampler (section 2), so the halves' disagreement shows that noise whole. Take a
+and b, the halves' figures of a move. The key's own noise is the root of the mean of
+(a - b) squared over 4. An exact figure would miss the key's middle by (a - b) / 2. A reading
+with no bias and the phone's own sampling error would miss it by that plus the error. One more
+run of the key's own method, the size of a half, would miss the middle by about 0.87 times
+(a - b), and the true figure by a typical root of the mean of (a - b) squared over 2.
+`experiments/evclose_margin.py` prints all four (`python/tests/test_evclose_margin.py`).
+
+| figures within 5 of the key's middle, the benchmark's own mix | the key's own noise | an exact figure | no bias, the phone's sampling error | the key's own method again | design A |
+|---|---:|---:|---:|---:|---:|
+| all 204, before the 24th | 2.23 | 97.8 % | 96.5 % | 80.8 % | 78.4 % |
+| all 204, 24th to 47th | 2.28 | 95.9 % | 89.3 % | 83.2 % | 74.1 % |
+| all 204, from the 48th | 4.25 | 84.7 % | 73.5 % | 72.1 % | 54.4 % |
+| held-out, before the 24th | 2.23 | 97.9 % | 96.6 % | 81.4 % | 79.3 % |
+| held-out, 24th to 47th | 2.39 | 95.6 % | 88.6 % | 81.4 % | 71.7 % |
+| held-out, from the 48th | 4.97 | 78.7 % | 66.5 % | 67.0 % | 46.0 % |
+
+- **Late, the clause "70 % within 5" sits at the limit of this key at 128 layouts.** A reading
+  with no bias and the phone's own sampling error would reach 67 % on the held-out half and
+  74 % on all 204; an exact figure 79 % and 85 %. Design A has 46 % and 54 %: about 20 points
+  under what its layouts allow. With every position once those figures are 65 % and 71 %, 79 %
+  and 84 %, and 47 % and 54 %. On the held-out hard positions the key's own noise is 6.15 late
+  and 3.65 in the middle (sampled: 4.59 and 2.25).
+- **Before the 48th discard the count leaves room.** A reading with no bias would reach 97 %
+  before the 24th discard and 89 % in the middle; design A has 78 to 79 % and 72 to 74 %. Its
+  miss there is the shift of a position's level (above), not noise.
+- **For size.** One more run of the key's own method misses the true figure by a typical 3.16,
+  3.22 and 6.02 points in the three stages (all 204), design A by 3.37, 4.68 and 9.03. Nine
+  misses in ten from the key's middle are within 6.4, 6.6 and 12.1 points for the key's own
+  method and 6.7, 7.8 and 13.5 for design A. Early the phone is about as close to the key as
+  the key's own method run again; late its usual miss is half as large again and its large
+  misses are about the same.
+- **Why the key is noisy late: the layouts of one run are alike** (section 3, check 5). The
+  variance of a half's figure, read from the halves, is 4.6 times what its 128 layouts would
+  give if they were unlike; before the 48th discard 1.2 and 1.4 times. The plan correction is
+  not the cause: the key without it has the same late noise (4.75 against 4.68, every position
+  once). More runs a position would lower it; none is queued.
+- **The scores' play-out noise is understated late.** `evkey_score.py noise=` redraws the
+  layouts inside each half (section 13), as if they were unlike. For a move's gap to the
+  network's first choice, which the scores use, the variance read from the halves is 2.0 times
+  the redraw's late (1.3 and 1.1 times before the 48th discard). So the late score's noise is
+  about 1.4 times section 13's 0.026: an estimate from that ratio, not a rerun. The redraw
+  does not bias the scores themselves.
+
+**A range stated around each figure (18 December).** A figure can carry its own range. A phone
+figure X is the mean of its 128 layouts' readings, and SE is the standard error of that mean.
+The sampling error alone is far too narrow: the key's middle lies within 1.645 SE of X in 24 %,
+45 % and 51 % of held-out moves, where a normal error would give 90 %. Most of the miss is the
+hand guesses', which all the layouts share. So the stated range is
+
+    X plus or minus 1.645 x sqrt((c x SE)^2 + tau^2)
+
+with one pair (tau, c) a stage. The pair is fitted on the tuning half only, in the benchmark's
+own mix: for each tau the c whose range holds the key's middle in 90 % of the tuning moves, and
+of those pairs the one with the lowest interval score (the range's width plus 20 times what the
+key's figure lies outside it). That gives tau 4.0 and c 1.38 before the 24th discard, 2.0 and
+1.99 in the middle, 1.0 and 2.34 late. The held-out half then shows how often the range holds:
+
+| stated range, held-out half | the key's middle inside where it says 50 % | 80 % | 90 % (positions drawn again) | 95 % | half-width at 90 %: quartile, median, quartile |
+|---|---:|---:|---:|---:|---|
+| before the 24th | 54.2 % | 81.9 % | 92.6 % (85.9-97.6) | 95.2 % | 6.7, 6.7, 6.9 |
+| 24th to 47th | 42.6 % | 74.6 % | 86.9 % (81.1-92.3) | 92.9 % | 5.8, 6.8, 8.6 |
+| from the 48th | 50.2 % | 81.6 % | 89.1 % (81.9-95.7) | 91.1 % | 11.0, 13.9, 16.8 |
+
+The range holds the key's middle about as often as it says, a little less in the middle stage.
+A figure before the 48th discard would read like "+12, give or take 7", and one after it like
+"-12, give or take 14". With the same numbers the 90 % range holds the key's middle in 86.0 %,
+84.5 % and 88.2 % of the hard positions' moves and in 93.2 %, 87.1 % and 89.4 % of the sampled
+ones'. It is wider where the reading is less sure: in the middle its median half-width is 13.7
+on the hard positions and 6.6 on the sampled ones. With every position counted once and the
+numbers fitted for that count (4.0 and 1.61, 3.0 and 1.48, 0.0 and 2.37) the held-out half
+gives 90.5 %, 83.5 % and 88.9 %. Against the key of 16 December, which will judge the
+never-used positions (Limits), the numbers above give 87.8 %, 83.9 % and 87.8 %.
+
+Two cautions. Three forms of the rule were tried: a fixed width, a multiple of SE, and both
+together (the form above, which contains the other two). All were fitted on the tuning half,
+and all were read on the held-out half (83 to 92 % for the first two), so that half was not
+read once. And the range is about the key's middle, whose own noise late is 4 to 5 points.
+Whether the review shows late figures with such a range, or no late figures (the fallback of
+the pass mark above), is the owner's call.
+
 **Phone time.** Work counts times unit costs (0.76 ms a small-network call, 3.7 ms a value
 read, both batched; not measured in the app): the plain readings cost 23.5, 26.2 and 14.2 phone
 thread-seconds a decision in the three stages, the pass 4.0 and 3.0 more before the 48th
@@ -1815,12 +1930,17 @@ estimate and not at the top one.
 - A claim decision gets no pass (the phone has no discard to plan from there; the key planned
   with every tile held).
 - The 70 % within 5 fails on the level of a position (above). The key's own noise leaves room
-  in the middle and little late: a half of the key lies within 5 of the key's middle in 92.5 %
-  of the held-out middle moves and in 79.6 % of the late ones.
+  before the 48th discard and none late ("The key against itself"): a reading with no bias and
+  the phone's sampling error would be within 5 of the key's middle in 89 % of the held-out
+  middle moves and in 67 % of the late ones. A quieter late key needs more runs a position.
+- The stated range's numbers come from 103 positions and were checked on 101. Late its 89.1 %
+  could be 82 to 96 % with other positions, and three forms of the rule were read on the
+  held-out half. The range is about the key's middle, the key's own noise included.
 - All 204 key positions have now been read for closeness, the held-out half more than once
-  (two keys, two counts). 85 benchmark positions that no closeness work has touched (15 early,
-  30 middle, 40 late) are being keyed for one reading of the fixed design. Its result will be
-  added here; the design is not changed from it.
+  (two keys, two counts, three forms of the range). 85 benchmark positions that no closeness
+  work has touched (15 early, 30 middle, 40 late) are being keyed for one reading of the fixed
+  design and of the stated range with the numbers above. Its result will be added here;
+  neither is changed from it.
 
 **How to run it.**
 
@@ -1831,8 +1951,15 @@ estimate and not at the top one.
     python experiments/evclose_plan_pass.py plan=<plan grid dir> key=<plan key dir>/plan
         early=<stored grids> middle=<stored grids> part=held_out
         gains=d8 tops=1 nps=32 guards=2.5 modes=same
+    python experiments/evclose_margin.py key=<plan key dir>/plan
+        plan=<plan grid dir>,<plan grid dir> early=<stored grids> middle=<stored grids>
+        late=<stored late grids> [mix=once] [kind=hard|sampled]
 
 `plans.json` maps a position's id to its plan tiles (tile kinds 0 to 33), here the two best
 discards of the stored plain reading's first 128 layouts. The runs of this section are in
 `runs/evgap/key/` (`grid-hgi-all-rest-s64`, `grid-hgi-all-late-s64`, `grid-hgi-plan-tuning`,
 `grid-hgi-plan-heldout`; not in git).
+
+`evclose_margin.py` prints the key against itself, design A against the key and the stated
+range. Without `numbers=` it fits the range's numbers on the tuning half; `ids=<file>` reads
+positions outside the split with the numbers as given.
