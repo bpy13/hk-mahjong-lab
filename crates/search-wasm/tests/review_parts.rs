@@ -228,6 +228,8 @@ fn late_parts_merged_equal_the_engines() {
     let hand = Arc::new(HandModel::from_bytes(&hand_bytes).unwrap());
     let mut spec = review_spec("review").clone();
     let middle = spec.middle.as_mut().unwrap();
+    // The shipped middle reading starts at the 32nd discard; the test reads from the 24th.
+    middle.from = 24;
     middle.layouts = 2;
     middle.late_layouts = Some(3);
     let lines =

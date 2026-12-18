@@ -1729,9 +1729,12 @@ mod tests {
             .middle
             .clone()
             .expect("a middle reading");
+        // Shipped on from the 32nd discard: from the 24th, a hand of 23
+        // decisions missed the phone's 127 s (job 2261); from the 32nd it fits
+        // (job 2286). The rest of the test reads from the 24th.
         assert_eq!(
-            (shipped.from, shipped.layouts, shipped.late_layouts),
-            (24, 64, Some(64))
+            (shipped.on, shipped.from, shipped.layouts, shipped.late_layouts),
+            (true, 32, 64, Some(64))
         );
         assert!(!shipped.cap_first_choice);
         // Task 59 as built: the late reading alone, here on 3 layouts.
@@ -1747,6 +1750,7 @@ mod tests {
         let mut spec = task59.clone();
         spec.middle = Some(LateReading {
             on: true,
+            from: 24,
             layouts: 2,
             late_layouts: Some(1),
             ..shipped
