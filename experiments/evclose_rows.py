@@ -20,11 +20,16 @@ a folder. With h_1 .. h_H the halves' figures of a move, M their mean and X the 
     gain           points a decision over the network's first choice when the figure's top move
                    is played, scored on M; beside it every half but one deciding and the last
                    one scoring, and the middle's own best move (which reads high)
+    level, gaps    the typical miss taken apart: the miss of a position's level (the mean of its
+                   moves' figures) and of its moves' gaps to that level; their squares add up
+                   to the typical miss's
 
     python experiments/evclose_rows.py rows=<name>=<file>[:<field>][,<name>=<file>...]
         key=<key dir>[,<dir>] [new_key=<key dir>[,<dir>] ids=<picked ids.json>]
         [design=<name> plan=<dir>[,<dir>] early=<grid dir> middle=<grid dir> late=<grid dir>
          [new_plan=<dir>[,<dir>] new_early=<dir> new_middle=<dir> new_late=<dir>]]
+        [mixes=<name>=<a>+<b>[@<share>|@<early>/<middle>/<late>][,<name>=...]]
+        [splits=<name>=<a>+<b>[:policy][@<level>~<gap>|@<l>~<g>/<l>~<g>/<l>~<g>][,...]]
         [base=<name>] [split=experiments/evclose_split.json]
         [parts=experiments/evkey_parts_bench.json] [mix=own|once] [wins=keep|drop]
         [min_halves=2|early:2,middle:2,late:4] [boot=2000] [out=<file>]
@@ -40,6 +45,15 @@ its stored grids as one more version. `base=` adds each other version less that 
 same redraws of the positions. wins=drop leaves out the positions where a win is legal, and
 min_halves the positions with fewer halves than that (one number, or one a stage).
 
+`mixes=` adds a version whose figure is a share of version `<a>`'s and the rest of `<b>`'s.
+`splits=` does so with two shares: one for a position's level (the mean of its moves' figures;
+with `:policy` the mean weighed by the network's chances of the moves, which is the figure of
+the network's own play) and one for each move's gap to that level. With no share given, a
+stage's shares are the ones
+of 0, 0.05, .. 1 with the smallest typical miss on that stage's tuning positions (counted as
+`mix=` says; a stage with none takes the shares of every tuning position together). So the
+tuning rows fit a mix and only the other sets judge it.
+
 Reads no real hidden tile: of a key file only `legal`, `model_logp`, `discards`, `win_legal`
 and `halves[].points`; of a grid what `evclose_margin.py` reads.
 """
@@ -48,6 +62,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import math
 import sys
 from pathlib import Path
 from typing import Any
@@ -58,8 +73,24 @@ STAGES = ("early", "middle", "late")
 PART_NAMES = {"early": "early", "middle": "mid", "late": "late"}  # as the parts file names them
 WITHIN = 5.0
 #: A position's sums over its moves, then its per-decision figures (`one` counts the position).
-COLS = ("n", "sq", "in5", "gap5", "off", "exact", "s2", "midvar", "line", "sxy", "sxx")
+COLS = (
+    "n",
+    "sq",
+    "in5",
+    "gap5",
+    "off",
+    "exact",
+    "s2",
+    "midvar",
+    "line",
+    "sxy",
+    "sxx",
+    "lev",
+    "gap",
+)
 ONES = ("one", "pick", "loo", "up")
+#: The shares tried for a mix: the first version's part of the mixed figure.
+SHARES = tuple(round(0.05 * k, 2) for k in range(21))
 SETS = (
     ("never tuned", ("held_out", "new")),
     ("held-out", ("held_out",)),
@@ -68,6 +99,8 @@ SETS = (
     ("every", ("tuning", "held_out", "new")),
 )
 Rec = dict[str, Any]
+#: A version's figures: per position, one array over its legal moves a block.
+Figures = dict[int, list[np.ndarray]]
 
 
 def _sibling(name: str) -> Any:
@@ -118,6 +151,7 @@ def read_keys(dirs: list[str], ids: list[int]) -> dict[int, Rec]:
                     "id": i,
                     "legal": moves,
                     "m0": int(np.argmax(key["model_logp"])),
+                    "p": chances(key["model_logp"]),
                     "discards": int(key.get("discards", 0)),
                     "win": bool(key.get("win_legal")),
                     "claim": eh.PASS in moves,
@@ -131,6 +165,12 @@ def read_keys(dirs: list[str], ids: list[int]) -> dict[int, Rec]:
             rec["halves"] = np.concatenate(files)
             out[i] = rec
     return out
+
+
+def chances(logp: list[float]) -> np.ndarray:
+    """The network's chances of a position's legal moves from their log chances."""
+    v = np.exp(np.asarray(logp, dtype=float) - np.max(logp))
+    return np.asarray(v / v.sum())
 
 
 def line_weights(halves: int) -> np.ndarray:
@@ -148,10 +188,15 @@ def position_sums(key: Rec, xs: list[np.ndarray]) -> np.ndarray:
     o = dict.fromkeys((*COLS, *ONES), 0.0)
     o.update(n=float(hs.shape[1]), s2=float(s2.sum()), midvar=float((s2 / len(hs)).sum()), one=1.0)
     o["exact"] = float((np.abs(eh.contrasts(hs)) <= WITHIN).mean(0).sum())
+    h_level = hs.mean(1)  # a half's level, and its moves' gaps to it
+    h_gaps = hs - h_level[:, None]
     for x in xs:
         d = x - mid
         xc, mc = x - x.mean(), mid - mid.mean()
         o["sq"] += float(eh.pair_miss(x, hs).sum()) / len(xs)
+        level_sq = (x.mean() - h_level.mean()) ** 2 - h_level.var(ddof=1) / len(hs)
+        o["lev"] += float(len(x) * level_sq) / len(xs)
+        o["gap"] += float(eh.pair_miss(xc, h_gaps).sum()) / len(xs)
         o["in5"] += float((np.abs(d) <= WITHIN).sum()) / len(xs)
         o["gap5"] += float((np.abs((x - x.max()) - (mid - mid.max())) <= WITHIN).sum()) / len(xs)
         o["off"] += float(d.sum()) / len(xs)
@@ -171,6 +216,8 @@ def figures(t: np.ndarray) -> dict[str, np.ndarray]:
     with np.errstate(divide="ignore", invalid="ignore"):
         return {
             "miss": np.sign(c["sq"]) * np.sqrt(np.abs(c["sq"]) / n),
+            "level": np.sign(c["lev"]) * np.sqrt(np.abs(c["lev"]) / n),
+            "gaps": np.sign(c["gap"]) * np.sqrt(np.abs(c["gap"]) / n),
             "in5": 100 * c["in5"] / n,
             "gap5": 100 * c["gap5"] / n,
             "off": c["off"] / n,
@@ -201,18 +248,61 @@ def set_figures(sums: np.ndarray, w: np.ndarray, idx: np.ndarray) -> tuple[Rec, 
     return here, drawn
 
 
+def mixed(
+    a: list[np.ndarray],
+    b: list[np.ndarray],
+    share: float,
+    gap: float | None = None,
+    weigh: np.ndarray | None = None,
+) -> list[np.ndarray]:
+    """A mix's figures, block by block (a version with fewer blocks repeats them): `share` of
+    version `a`'s level (the mean of a position's figures, weighed by `weigh` when given) and
+    the rest of version `b`'s, and `gap` of `a`'s gaps to its level and the rest of `b`'s. With
+    no `gap` it is `share`: the figures themselves are mixed."""
+    gap = share if gap is None else gap
+    out = []
+    for j in range(max(len(a), len(b))):
+        xa, xb = a[j % len(a)], b[j % len(b)]
+        la, lb = (xa.mean(), xb.mean()) if weigh is None else (weigh @ xa, weigh @ xb)
+        out.append(share * la + (1.0 - share) * lb + gap * (xa - la) + (1.0 - gap) * (xb - lb))
+    return out
+
+
+def fitted_share(
+    keys: list[Rec],
+    a: list[list[np.ndarray]],
+    b: list[list[np.ndarray]],
+    w: np.ndarray,
+    split: bool = False,
+    policy: bool = False,
+) -> tuple[float, float]:
+    """The shares of `a` (level, gap) in a mix with `b` with the smallest typical miss on these
+    positions, each counted `w`: the first such values of `SHARES`. Without `split` the two
+    are one share; with `policy` a level is weighed by the network's chances of the moves."""
+    best, at = math.inf, (SHARES[0], SHARES[0])
+    for share in SHARES:
+        for gap in SHARES if split else (share,):
+            sq = 0.0
+            for key, xa, xb, wi in zip(keys, a, b, w, strict=True):
+                xs = mixed(xa, xb, share, gap, key["p"] if policy else None)
+                sq += wi * sum(float(eh.pair_miss(x, key["halves"]).sum()) for x in xs) / len(xs)
+            if sq < best - 1e-9:
+                best, at = sq, (share, gap)
+    return at
+
+
 def span(v: np.ndarray, form: str = "{:.1f}") -> str:
     if len(v) == 0:
         return ""
     return f"({form.format(np.percentile(v, 5))} to {form.format(np.percentile(v, 95))})"
 
 
-def design_figures(args: dict[str, str], pre: str, ids: dict[str, list[int]]) -> Rec:
+def design_figures(args: dict[str, str], pre: str, ids: dict[str, list[int]]) -> Figures:
     """The phone's fixed design from its stored grids: per position the figures of each block."""
     em = _sibling("evclose_margin")
     keys = args["key" if not pre else "new_key"].split(",")
     base, blocks = int(args.get("base_layouts", 128)), int(args.get("blocks", 2))
-    out: Rec = {}
+    out: Figures = {}
     for st in STAGES:
         if pre + st not in args or not ids.get(st):
             continue
@@ -264,7 +354,7 @@ def main() -> None:
     if "new_key" in args:
         keys.update(read_keys(args["new_key"].split(","), new_ids))
 
-    versions: dict[str, Rec] = {}
+    versions: dict[str, Figures] = {}
     for item in args.get("rows", "").split(","):
         if item:
             name, spec = item.split("=", 1)
@@ -281,9 +371,6 @@ def main() -> None:
         versions[args["design"]] = {i: v for i, v in got.items() if i in keys}
     if not versions:
         raise SystemExit("name at least one version: rows=<name>=<file> or design=<name>")
-    base = args.get("base")
-    if base is not None and base not in versions:
-        raise SystemExit(f"base={base} is not one of the versions: {list(versions)}")
 
     few = sorted(i for i, k in keys.items() if len(k["halves"]) < least[where[i][0]])
     wins = sorted(i for i, k in keys.items() if k["win"])
@@ -294,6 +381,85 @@ def main() -> None:
         and not (drop_wins and keys[i]["win"])
         and all(i in v for v in versions.values())
     ]
+
+    def counted(ids: list[int], st: str) -> np.ndarray:
+        """What each of a stage's positions counts."""
+        hard = set(bench[PART_NAMES[st]].get("take_all", []))
+        n_rest = len(bench[PART_NAMES[st]].get("ids", [])) - len(hard)
+        kinds = [where[i][2] for i in ids]
+        return eh.mix_weights(kinds, len(hard), n_rest) if own else np.ones(len(ids))
+
+    mix_notes: list[str] = []
+    asked = [(kind, item) for kind in ("mixes", "splits") for item in args.get(kind, "").split(",")]
+    for kind, item in asked:
+        if not item:
+            continue
+        split_mix = kind == "splits"
+        name, spec = item.split("=", 1)
+        pair, _, given = spec.partition("@")
+        pair, _, level_by = pair.partition(":")
+        a, _, b = pair.partition("+")
+        if name in versions or a not in versions or b not in versions:
+            raise SystemExit(
+                f"{kind}={item}: a new name, then two of the versions {list(versions)}"
+            )
+        if level_by not in ("", "policy") or (level_by and not split_mix):
+            raise SystemExit(f"{kind}={item}: only a split mix takes `:policy` after its pair")
+        by_policy = level_by == "policy"
+        share: dict[str, tuple[float, float]] = {}
+        if given:
+            said_shares = [
+                (float(x.partition("~")[0]), float(x.rpartition("~")[2])) for x in given.split("/")
+            ]
+            if len(said_shares) not in (1, len(STAGES)) or ("~" in given) != split_mix:
+                raise SystemExit(
+                    f"{kind}={item}: one {'<level>~<gap>' if split_mix else 'share'}, or one a"
+                    f" stage ({'/'.join(STAGES)})"
+                )
+            said_shares *= len(STAGES) // len(said_shares)
+            share = dict(zip(STAGES, said_shares, strict=True))
+            how = "as given"
+        else:
+            tuning = {
+                st: [i for i in kept if where[i][0] == st and where[i][1] == "tuning"]
+                for st in STAGES
+            }
+            every = [i for st in STAGES for i in tuning[st]]
+            if not every:
+                raise SystemExit(f"{kind}={item}: no tuning position to fit on; give the share")
+            w_every = np.concatenate([counted(tuning[st], st) for st in STAGES])
+            for st in STAGES:
+                on, w_on = (tuning[st], counted(tuning[st], st)) if tuning[st] else (every, w_every)
+                share[st] = fitted_share(
+                    [keys[i] for i in on],
+                    [versions[a][i] for i in on],
+                    [versions[b][i] for i in on],
+                    w_on,
+                    split_mix,
+                    by_policy,
+                )
+            how = "fitted a stage on the tuning positions"
+        versions[name] = {
+            i: mixed(
+                versions[a][i],
+                versions[b][i],
+                *share[where[i][0]],
+                keys[i]["p"] if by_policy else None,
+            )
+            for i in kept
+        }
+        said = ", ".join(
+            f"{st} {share[st][0]:.2f} of the level and {share[st][1]:.2f} of the gaps"
+            if split_mix
+            else f"{st} {share[st][0]:.2f}"
+            for st in STAGES
+        )
+        if by_policy:
+            how += "; a level is weighed by the network's chances of the moves"
+        mix_notes.append(f"mix {name}: the share of {a} is {said} (the rest {b}), {how}")
+    base = args.get("base")
+    if base is not None and base not in versions:
+        raise SystemExit(f"base={base} is not one of the versions: {list(versions)}")
     sums = {n: {i: position_sums(keys[i], v[i]) for i in kept} for n, v in versions.items()}
 
     mix = "the benchmark's own mix" if own else "every position once"
@@ -302,13 +468,15 @@ def main() -> None:
         f" figure for every legal move in every version; too few halves ({least}): {few};"
         f" a win is legal on {len(wins)} keyed positions"
         + (" (left out)" if drop_wins else " (kept)"),
+        *mix_notes,
     ]
     head = (
         "set          stage   hard+sampled+never-used, halves a position | typical miss (90 %"
         " range) | figures within 5 (range) | gap to the best move within 5 | offset (range) |"
         " an exact figure within 5 | the key's own noise: a half, the middle | within 5 at a"
         " noiseless key | slope | gain over the first choice: the figure's top move (range),"
-        " every half but one decides, the middle's best move (reads high)"
+        " every half but one decides, the middle's best move (reads high) | the typical miss"
+        " apart: a position's level, its moves' gaps to it"
     )
     less = (
         "set          stage   | typical miss | figures within 5 | gap to the best move within 5"
@@ -328,14 +496,9 @@ def main() -> None:
                 mine = [i for i in kept if where[i][0] == st and where[i][1] in parts]
                 if not mine:
                     continue
-                kinds = [where[i][2] for i in mine]
-                hard = set(bench[PART_NAMES[st]].get("take_all", []))
-                n_rest = len(bench[PART_NAMES[st]].get("ids", [])) - len(hard)
-                w_parts.append(
-                    eh.mix_weights(kinds, len(hard), n_rest) if own else np.ones(len(mine))
-                )
+                w_parts.append(counted(mine, st))
                 ids += mine
-                groups += [f"{st}/{k}" for k in kinds]
+                groups += [f"{st}/{where[i][2]}" for i in mine]
             if not ids or (scope == "all" and len({g.split("/")[0] for g in groups}) < 2):
                 continue
             w = np.concatenate(w_parts)
@@ -352,9 +515,10 @@ def main() -> None:
                     f" {s['exact']:5.1f} % | {s['half_noise']:5.2f}, {s['mid_noise']:5.2f} |"
                     f" {s['line']:5.1f} % {span(d['line'])} | {s['slope']:4.2f} |"
                     f" {s['pick']:+5.2f} {span(d['pick'], '{:+.2f}')}, {s['loo']:+5.2f},"
-                    f" {s['up']:+5.2f}"
+                    f" {s['up']:+5.2f} | {s['level']:5.2f}, {s['gaps']:5.2f}"
                 )
             for n in diffs:
+                assert base is not None
                 (s, d), (s0, d0) = made[n], made[base]
                 diffs[n].append(
                     f"{label:<12} {scope:<7} |"

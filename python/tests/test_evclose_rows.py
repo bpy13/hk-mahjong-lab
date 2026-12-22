@@ -48,6 +48,9 @@ def test_a_positions_sums_against_two_halves() -> None:
     assert s["line"] == 1.0  # one move within 5 of either half and of their middle
     assert abs(s["sxy"] / s["sxx"] - 27.0 / 15.0) < 1e-9
     assert (s["one"], s["pick"], s["loo"], s["up"]) == (1.0, 0.0, 0.0, 0.0)
+    # Taken apart: the figure's level is 6 under the key's (12.5 for 18.5) and each gap to the
+    # level 6 short (7.5 for 13.5); the halves' own spread comes off both, 1 a move.
+    assert s["lev"] == 70.0 and s["gap"] == 70.0 and s["lev"] + s["gap"] == s["sq"]
     # Two blocks of a version count half each.
     two = er.position_sums(key, [np.array([20.0, 5.0]), np.array([32.0, 5.0])])
     assert two[er.COLS.index("in5")] == 1.5 and two[er.COLS.index("off")] == -6.0
@@ -67,6 +70,11 @@ def test_the_key_noise_drops_out_of_the_typical_miss() -> None:
     assert abs(float(got["miss"]) - 3.0) < 0.35 and abs(float(got["off"]) - 3.0) < 0.35
     assert abs(float(got["half_noise"]) - 6.0) < 0.3 and abs(float(got["mid_noise"]) - 3.0) < 0.2
     assert abs(float(got["slope"]) - 1.0) < 0.02
+    # A figure 3 over on every move misses the level by 3 and no gap.
+    assert abs(float(got["level"]) - 3.0) < 0.35 and abs(float(got["gaps"])) < 1.0
+    total = np.array(rows).sum(0)
+    lev, gap, sq = (total[er.COLS.index(k)] for k in ("lev", "gap", "sq"))
+    assert abs(lev + gap - sq) < 1e-6 * abs(sq)
 
 
 def test_positions_are_redrawn_inside_their_own_group() -> None:
@@ -234,3 +242,151 @@ def test_the_phones_design_joins_from_its_grids(
     # Both blocks read 20 and 5: 12 under the key's middle on move one.
     assert f"| {math.sqrt(140.0 / 2):5.2f} (" in phone["held-out     late"]
     assert "|  50.0 % (" in phone["held-out     late"]
+
+
+def test_a_mix_blends_block_by_block_and_fits_its_share() -> None:
+    a, b = [np.array([6.0, 0.0])], [np.array([-2.0, 0.0]), np.array([-2.0, 4.0])]
+    got = er.mixed(a, b, 0.25)
+    assert len(got) == 2  # the version with one block repeats it
+    np.testing.assert_allclose(got[0], [0.0, 0.0])
+    np.testing.assert_allclose(got[1], [0.0, 3.0])
+    # The key reads 0 on both moves: `a` is 6 over on the first and `b` 2 under, so a quarter
+    # of `a` is exact.
+    flat = {"halves": np.zeros((2, 2))}
+    assert er.fitted_share([flat], [a], [b[:1]], np.ones(1)) == (0.25, 0.25)
+    # A position where `a` is exact, counted far more, pulls the share to all of `a`.
+    other = {"halves": np.full((2, 2), [6.0, 0.0])}
+    weights = np.array([1.0, 1e6])
+    assert er.fitted_share([flat, other], [a, a], [b[:1], b[:1]], weights) == (1.0, 1.0)
+    assert er.SHARES[0] == 0.0 and er.SHARES[-1] == 1.0 and len(er.SHARES) == 21
+
+
+def test_a_split_mix_takes_the_level_and_the_gaps_apart() -> None:
+    # The key reads 10 and 0: level 5, gaps of 5. `level` has the level and no gaps; `gaps`
+    # has the gaps around a level 4 too high.
+    key10 = {"halves": np.full((2, 2), [10.0, 0.0])}
+    level, gaps = [np.array([5.0, 5.0])], [np.array([14.0, 4.0])]
+    np.testing.assert_allclose(er.mixed(level, gaps, 1.0, 0.0)[0], [10.0, 0.0])
+    np.testing.assert_allclose(er.mixed(level, gaps, 0.0, 1.0)[0], [9.0, 9.0])
+    np.testing.assert_allclose(er.mixed(level, gaps, 0.3, 0.3)[0], er.mixed(level, gaps, 0.3)[0])
+    assert er.fitted_share([key10], [level], [gaps], np.ones(1), split=True) == (1.0, 0.0)
+    # One share for both cannot be exact: the least miss is at 64 / 164.
+    assert er.fitted_share([key10], [level], [gaps], np.ones(1)) == (0.4, 0.4)
+    # Weighed by the network's chances of the moves (0.9 and 0.1) the key's level is 9 and its
+    # gaps are 1 and -9. `own` has that level and no gaps, `wide` those gaps 3 too high.
+    key10["p"] = np.array([0.9, 0.1])
+    own, wide = [np.array([9.0, 9.0])], [np.array([13.0, 3.0])]
+    np.testing.assert_allclose(er.mixed(own, wide, 1.0, 0.0, key10["p"])[0], [10.0, 0.0], atol=1e-9)
+    np.testing.assert_allclose(er.mixed(own, wide, 1.0, 0.0)[0], [14.0, 4.0])
+    fit = er.fitted_share([key10], [own], [wide], np.ones(1), split=True, policy=True)
+    assert fit == (1.0, 0.0)
+    assert er.fitted_share([key10], [own], [wide], np.ones(1), split=True) != fit
+    np.testing.assert_allclose(er.chances([-1.0, -3.0]), [1 / (1 + math.exp(-2)), 0.11920292])
+
+
+def test_a_mix_is_fitted_on_the_tuning_positions_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Late position 1 is tuning and 2 held-out; middle position 5 is held-out. Every key reads
+    # 10 and 0, without noise.
+    for i in (1, 2, 5):
+        write(tmp_path / "k" / f"pos-{i:05d}.json", key([10.0, 0.0], [10.0, 0.0], [3, 7]))
+    write(
+        tmp_path / "split.json",
+        {
+            "tuning": {"early": [], "middle": [], "late": [1]},
+            "held_out": {"early": [], "middle": [5], "late": [2]},
+        },
+    )
+    stages = {"early": {}, "mid": {"ids": [5]}, "late": {"ids": [1, 2]}}
+    write(tmp_path / "parts.json", {"stages": stages})
+    # `high` is 6 over on the first move of the tuning position, 2 over on position 2 and 3
+    # over on position 5; `low` is 2 under everywhere. So the tuning position asks for a
+    # quarter of `high`, while position 2 alone would ask for half. `lvl` reads 5 on every move.
+    figure_lines(
+        tmp_path / "high.jsonl", {1: {3: 16.0, 7: 0.0}, 2: {3: 12.0, 7: 0.0}, 5: {3: 13.0, 7: 0.0}}
+    )
+    figure_lines(tmp_path / "low.jsonl", {i: {3: 8.0, 7: 0.0} for i in (1, 2, 5)})
+    figure_lines(tmp_path / "lvl.jsonl", {i: {3: 5.0, 7: 5.0} for i in (1, 2, 5)})
+    argv = [
+        "evclose_rows.py",
+        f"rows=high={tmp_path / 'high.jsonl'},low={tmp_path / 'low.jsonl'},"
+        f"lvl={tmp_path / 'lvl.jsonl'}",
+        f"key={tmp_path / 'k'}",
+        f"split={tmp_path / 'split.json'}",
+        f"parts={tmp_path / 'parts.json'}",
+        "boot=20",
+        "mixes=both=high+low,half=high+low@0.5,ends=high+low@1/1/0",
+        "splits=sp=lvl+low,spg=lvl+low@0~1/0~1/0.5~0.5,spp=lvl+low:policy",
+        "base=both",
+    ]
+    monkeypatch.setattr(sys, "argv", argv)
+    er.main()
+    blocks = capsys.readouterr().out.split("\n\n")
+    head = blocks[0].splitlines()
+    # A stage without a tuning position takes the share of every tuning position together.
+    assert head[1] == (
+        "mix both: the share of high is early 0.25, middle 0.25, late 0.25 (the rest low),"
+        " fitted a stage on the tuning positions"
+    )
+    assert head[2].startswith("mix half: the share of high is early 0.50, middle 0.50, late 0.50")
+    assert head[3].endswith("early 1.00, middle 1.00, late 0.00 (the rest low), as given")
+    # `lvl` has the key's level and `low` four fifths of its gaps: all of the one's level and
+    # all of the other's gaps is the best a split mix can do.
+    assert head[4].startswith("mix sp: the share of lvl is early 1.00 of the level and 0.00 of")
+    assert head[4].endswith("(the rest low), fitted a stage on the tuning positions")
+    assert "late 0.50 of the level and 0.50 of the gaps (the rest low), as given" in head[5]
+    # Weighed by the network's chances (0.88 on the first move) `lvl` has nothing to add.
+    assert head[6].startswith("mix spp: the share of lvl is early 0.00 of the level and 0.00 of")
+    assert head[6].endswith("; a level is weighed by the network's chances of the moves")
+    names = [b.splitlines()[0] for b in blocks[1:]]
+    assert names[:9] == ["high", "low", "lvl", "both", "half", "ends", "sp", "spg", "spp"]
+    assert names[9].startswith("high less both") and len(names) == 17
+
+    def rows(name: str) -> dict[str, str]:
+        return {ln[:20].strip(): ln for ln in blocks[1 + names.index(name)].splitlines()[2:]}
+
+    # The tuning position's own figure is exact at a quarter; position 2 then reads 9 for 10.
+    assert "|  0.00 (" in rows("both")["tuning       late"]
+    assert f"| {math.sqrt(1 / 2):5.2f} (" in rows("both")["never tuned  late"]
+    assert "|  0.00 (" in rows("half")["never tuned  late"]
+    # Given a stage: all of `high` in the middle (3 over), all of `low` late (2 under).
+    assert f"| {math.sqrt(9 / 2):5.2f} (" in rows("ends")["never tuned  middle"]
+    assert f"| {math.sqrt(4 / 2):5.2f} (" in rows("ends")["never tuned  late"]
+    # The split mix reads 9 and 1; no mix of the figures themselves beats `low` alone there.
+    assert "|  1.00 (" in rows("sp")["never tuned  late"]
+    assert f"| {math.sqrt(4 / 2):5.2f} (" in rows("low")["never tuned  late"]
+    # Given: late the plain half mix (6.5 and 2.5); in the middle `low`'s level and no gaps.
+    assert f"| {math.sqrt(18.5 / 2):5.2f} (" in rows("spg")["never tuned  late"]
+    assert f"| {math.sqrt(52 / 2):5.2f} (" in rows("spg")["never tuned  middle"]
+    assert f"| {math.sqrt(4 / 2):5.2f} (" in rows("spp")["never tuned  late"]
+    # The miss taken apart: `lvl` has the level and no gap, `low` is 1 off on both, and the
+    # split mix keeps the one's level and the other's gaps.
+    assert rows("lvl")["never tuned  late"].endswith("|  0.00,  5.00")
+    assert rows("low")["never tuned  late"].endswith("|  1.00,  1.00")
+    assert rows("sp")["never tuned  late"].endswith("|  0.00,  1.00")
+
+    bad_ones = (
+        "mixes=both=high+none",
+        "mixes=high=high+low",
+        "mixes=both=high+low@1/2",
+        "mixes=both=high+low@0.5~0.5",
+        "mixes=both=high+low:policy",
+        "splits=sp=lvl+low@0.5",
+        "splits=sp=lvl+low:even",
+    )
+    for bad in bad_ones:
+        monkeypatch.setattr(sys, "argv", [*argv[:6], bad])
+        with pytest.raises(SystemExit, match=bad.split("=")[0] + "="):
+            er.main()
+    # With no tuning position at all the share must be given.
+    write(
+        tmp_path / "split.json",
+        {
+            "tuning": {"early": [], "middle": [], "late": []},
+            "held_out": {"early": [], "middle": [5], "late": [1, 2]},
+        },
+    )
+    monkeypatch.setattr(sys, "argv", [*argv[:6], "mixes=both=high+low"])
+    with pytest.raises(SystemExit, match="give the share"):
+        er.main()
