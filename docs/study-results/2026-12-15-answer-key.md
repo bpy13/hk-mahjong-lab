@@ -18,6 +18,19 @@ already previously told you".
 
 ## The answer in short
 
+- **23 December: late, on a quieter key, the phone's figures still fail the pass mark's 70 %
+  within 5** (section 17). The late positions were keyed again with two more seeds: four to
+  six halves a position instead of two. On the 80 late positions never used for tuning, in the
+  benchmark's own mix, the phone's figure misses the key's by a typical 9.3 points (6.0 to
+  12.9). 62 % of its figures are within 5 (56 to 68 %), and 63 to 65 % against a key with no
+  noise. On two halves the share read 52 %: ten points of it were the key's own noise. One run
+  of the key's own sampler reaches 63 % on the same count, and on the positions that are not
+  hard the phone is as close as such a run (6.3 points against 7.5). One hard position (53)
+  holds 47 % of the squared miss, and its four halves agree. Under the fallback adopted with
+  the mark, the review shows no EV figures from the 48th discard. The owner ruled on 22
+  December that an EV never shows a margin, so the stated range of section 15 is a measure
+  and no display. A decider with the key's beliefs would gain at least about 1.2 points a
+  late decision over the network's first choice; the phone's EV takes none of it.
 - **22 December: the highest EV is not a better decider than the network's first choice**
   (section 16). The owner asked whether the EV could make the decisions itself. On the 204
   key positions (plan key) the move with the phone's highest EV is the key's best move in
@@ -1928,6 +1941,8 @@ and all were read on the held-out half (83 to 92 % for the first two), so that h
 read once. And the range is about the key's middle, whose own noise late is 4 to 5 points.
 Whether the review shows late figures with such a range, or no late figures (the fallback of
 the pass mark above), is the owner's call.
+The owner ruled on 22 December: an EV never shows a margin (`docs/decisions.md`). The range
+stays a measure of the figures and is no display. Section 17 reads the late stage again.
 
 **The never-used positions (18 December, evening).** Both halves of the 204 key positions had
 been read, the held-out half more than once. So 85 benchmark positions that no closeness work
@@ -2212,3 +2227,167 @@ The grids and keys are section 15's. The reviews' rows: `t55-review.jsonl` (fiel
 `t57-review.jsonl` (`d4`), `t60/t60-s1.jsonl` to `t60-s3.jsonl` (`d4`), and `review.jsonl`
 of 13 December for the review's own best move before Task 55 (`best`). Without `z=` the
 margin is fitted on the tuning half; with `ids=` nothing is fitted.
+
+## 17. The late stage read again with a quieter key (23 December)
+
+Section 15 left the late verdict open: on the never-used late positions the key's two halves
+disagreed by more than the phone missed. So the late positions were keyed again with other
+seeds (`evkey ... seed=2`, then `seed=3`). A seed feeds every random stream of a run, so each
+run gives two more halves that share nothing with the first two. Nothing about the phone's
+reading was changed or chosen here: design A, its stored figures and the pass mark are section
+15's, and the measures were written down before the runs ended (queue jobs 2420 to 2423, 65
+thread-hours).
+
+**The halves.** The 45 old sampled late positions and 38 never-used ones now have six halves
+each, the 40 hard ones four. Two never-used positions near the end of the wall stay out.
+Position 513 never found three hands that fit. Position 212 found them with the first seed only:
+its two halves are the ones that stood 120 points apart in section 15.
+
+**A file's two halves are as unlike as two seeds.** The squared difference of a move's figure
+between halves of different files is 0.90 times that between the two halves of one file (90 %
+range 0.81 to 1.05; never-used 0.80, old sampled 0.86, hard 1.04). So the two halves of a key
+file share no error, and the two-half measures of sections 13 to 16 were not biased by one.
+
+**Measures with several halves.** Take a move's H halves, their mean M and their variance s².
+The typical miss is the root of the mean of (X - M)² - s² / H. That equals the mean over pairs
+of halves of (X - A)(X - B), which is section 15's measure when H is 2: the key's own noise
+drops out. "Within 5" counts the figures within 5 points of M. "No bias" is a reading with no
+bias and the phone's own sampling error; M's own error is drawn as a balanced contrast of the
+halves (half of them added, half taken away, over H), which has the variance of M's error.
+Ranges draw the positions again within their kind (hard, sampled, never-used).
+`experiments/evclose_halves.py` prints all of it (`python/tests/test_evclose_halves.py`).
+
+**Design A late, on every position never used for tuning.** These are the held-out half's 23
+hard and 19 sampled positions and the 38 never-used ones. They count in the benchmark's own
+mix, which the owner named as the count on 23 December (the mix of positions seen in play).
+
+| halves used | the key's own noise: a half, the middle | typical miss (90 % range) | figures within 5 (range) | no bias: within 5 | gap to the best move within 5 | offset (range) |
+|---|---|---|---|---:|---:|---|
+| the first seed's two (section 15's measure) | 8.11, 5.73 | 10.45 (6.2-14.9) | 52.4 % (46.1-58.8) | 65.3 % | 67.8 % | +1.54 (-0.12 to +3.34) |
+| two seeds' four | 8.66, 4.33 | 9.14 (5.6-12.7) | 60.3 % (53.7-66.1) | 71.5 % | 70.6 % | +1.51 (+0.08 to +2.96) |
+| every half (four on the hard positions, six on the others) | 8.55, 3.71 | 9.33 (6.0-12.9) | 61.8 % (55.6-67.5) | 73.0 % | 70.6 % | +1.73 (+0.33 to +3.20) |
+
+With position 212 in, the first row is section 15's to the digit (9.35, 52.1 %, 67.6 %, +1.67).
+The typical miss does not move, since it never carried the key's noise; its range was 1.6 to
+14.3. The share within 5 rises by ten points as the key's middle gets quieter: about a fifth of
+the figures that looked more than 5 points off were off by the key's noise.
+
+By kind of position, with every half:
+
+| late, every half | positions: hard + sampled + never-used | typical miss (90 % range) | figures within 5 (range) | no bias: within 5 | gap to the best move within 5 | offset |
+|---|---|---|---|---:|---:|---:|
+| never used for tuning | 23 + 19 + 38 | 9.33 (6.0-12.9) | 61.8 % (55.6-67.5) | 73.0 % | 70.6 % | +1.73 |
+| every keyed late position | 40 + 45 + 38 | 8.63 (6.4-11.0) | 62.1 % (56.5-67.1) | 76.5 % | 74.5 % | +1.44 |
+| the hard positions | 40 | 13.01 (7.6-18.5) | 50.9 % (43.0-58.5) | 68.2 % | 62.7 % | +2.72 |
+| the others | 45 + 38 | 6.30 (5.1-7.6) | 66.1 % (59.5-72.6) | 79.6 % | 78.8 % | +0.97 |
+| the old sampled positions | 45 | 6.73 (5.1-8.1) | 63.8 % (54.4-73.1) | 81.0 % | 81.9 % | +0.42 |
+| the never-used positions | 38 | 5.58 (3.3-7.3) | 69.7 % (60.7-77.4) | 77.3 % | 73.9 % | +1.81 |
+| discards, every position | 36 + 36 + 18 | 8.34 (6.2-10.4) | 63.0 % (57.5-69.0) | 77.3 % | 74.3 % | +1.19 |
+| claims, every position | 4 + 9 + 20 | 6.13 (4.6-7.6) | 58.0 % (49.4-65.9) | 70.5 % | 82.1 % | +1.93 |
+| never used for tuning, each position once | 80 | 9.80 (6.1-14.0) | 61.1 % (54.9-66.8) | 72.4 % | 69.7 % | +1.87 |
+
+**Against a key with no noise at all.** Take the middle of k of a position's halves, for every
+subset of k, and count the phone's figures within 5 of it. On the never-tuned positions the
+share is 50.5 %, 55.5 %, 57.5 % and 59.3 % for k = 1 to 4. On the positions that are not hard
+it is 56.0, 60.2, 62.2, 63.6, 64.5 and 66.1 % for k = 1 to 6. Against 1 / k the shares lie near
+a line. Carried to zero, the line gives 62.6 % for the never-tuned positions (56.3 to 68.6) and
+a curve 65.3 % (58.2 to 71.9); 3 % and 13 % of the redraws reach 70 %. The positions that are
+not hard come to 66.7 % and 69.4 %, the hard ones to 51.8 % and 53.0 %. The phone's own sampling
+error alone would leave 83 to 85 % within 5. So the late miss is neither the key's noise nor
+the phone's play-out noise. It is the hand guesses, as in sections 6, 12 and 15.
+
+**One run of the key's own method, like for like.** Judge one half of the key, and the phone's
+figure, each against the middle of the position's other halves:
+
+| late | within 5 of the other halves' middle: a key half | the phone | typical miss from the true figure: a key half | a key file (two halves) | the phone |
+|---|---:|---:|---:|---:|---:|
+| never used for tuning | 62.5 % | 59.5 % | 8.55 | 6.04 | 9.33 |
+| every keyed late position | 65.4 % | 60.2 % | 7.61 | 5.38 | 8.63 |
+| the positions that are not hard | 67.8 % | 64.5 % | 7.51 | 5.31 | 6.30 |
+| the hard positions | 58.7 % | 48.4 % | 7.85 | 5.55 | 13.01 |
+
+A half is one run of the key's sampler on 128 layouts, at many times a phone's budget (section
+6). On the positions that are not hard the phone's figure is as close to the true figure as one
+such run: 6.3 against 7.5, and 64.5 % against 67.8 % within 5. On the hard positions it is far
+off: 13.0 against 7.9. One run of the key's own method does not reach 70 % within 5 either.
+Late its layouts are alike (a half's variance is about four times what unlike layouts would
+give), so the clause asks of the phone what one run of the key's sampler does not deliver.
+
+**Where the miss sits.** Position 53 (hard, held-out, 63 discards) holds 47 % of the
+never-tuned squared miss and 31 % of every late position's. Its four halves agree: a half's
+noise there is 20.8 points, and the phone stands 69.8 from their middle. So the key's low value
+for that seat's moves (section 13) is not noise. Without position 53 the never-tuned figures
+are 6.81, 62.3 % and +1.22; without the five largest positions 5.45, 66.8 % and +0.83. The
+share within 5 hardly depends on them. The key itself is noisiest at positions 46 and 51 and
+near the end of the wall: those two hold 15 % and 9 % of the squared noise of all 123 positions,
+and 8 of the 123 have 70 or more discards.
+
+**Against the pass mark** (late; positions never used for tuning; the benchmark's own mix). The
+typical miss is 9.33 against 10 and the offset +1.73 against 2. Both are inside at the middle
+estimate and outside at the top of their ranges (12.9 and +3.20). The share within 5 is 61.8 %
+against 70 %, and 63 to 65 % against a key with no noise. Late fails that clause, and the
+key's noise is not the reason. Under the fallback adopted with the mark, the review shows no
+EV figures from the 48th discard. The owner ruled on 22 December that an EV never shows a
+margin (`docs/decisions.md`), so section 15's stated range is a measure of the figures and no
+display. Against the quieter middle it holds 92 % of the late figures where it says 9 in 10.
+
+Every stage together, same positions and mix, late on every half: a typical miss of 5.50 (4.5
+to 6.6) against 8, 69.5 % of figures within 5 (64.5 to 74.1) and an offset of +0.77. Before
+the 24th discard and in the middle the rows are section 15's (3.87 and 73.7 %; 5.43 and
+66.6 % by this key, which has no plan correction).
+
+**The plan key, and a second one.** On the 85 old late positions the two keys judge design A
+alike: 9.03 and 54.4 % by the plan key, 9.37 and 54.7 % by the first key's first seed, 8.71
+and 60.6 % by all its halves. A plan key on the new seeds would cost about 85 thread-hours
+and would not change this verdict. It was not queued.
+
+**Who should decide, late** (section 16's question on these halves: the first key, every
+keyed late position, the benchmark's own mix; gain over the network's first choice in points a
+decision):
+
+| decider | every position (90 % range) | discards | claims |
+|---|---|---|---|
+| the phone's EV, scored on the middle of every half | +0.29 (-0.13 to +0.74) | +0.07 (-0.34 to +0.49) | +0.67 (-0.43 to +1.96) |
+| every half but one decides, the last one scores | +1.24 (+0.49 to +2.17) | +1.25 (+0.52 to +2.14) | +0.73 (-0.41 to +2.10) |
+| the middle's own best move (reads high) | +1.98 | +2.05 | +1.47 |
+
+The first key credits the phone's EV for a habit the two share (section 16: 0.6 points over
+every stage), so +0.29 is no evidence for it. The room section 16 found holds on three times
+the halves. A decider with the key's beliefs would gain at least about 1.2 points a late
+decision over the network's first choice, and it is in the discards. The phone's EV takes none
+of it there.
+
+**Reading.**
+
+1. The late verdict no longer hangs on the key's noise. Design A's late figures miss the
+   clause "70 % within 5" by about eight points, and by five to seven against a key with no
+   noise. Under the adopted fallback the review shows no EV figures from the 48th discard.
+2. The miss is the hand guesses on a minority of positions: the hard ones (40 of the
+   benchmark's 170 late positions) and a few others. On the rest the phone is as close as one
+   run of the key's own sampler.
+3. More runs of the key cannot change this. A sharper belief about the hidden hands late can.
+   The next test is a model trained to state each move's EV from the public facts (approved
+   by the owner on 22 December); its late figures will be judged on these halves.
+
+**Limits.**
+
+- The first key has no plan correction. Late it judges like the plan key on the old positions;
+  the never-used positions have no plan key.
+- The hard positions have four halves and the others six. "A key with no noise" is a line or a
+  curve through four or six shares, not a measurement, and its range is that of drawing the
+  positions again.
+- Two positions near the end of the wall cannot be keyed and are out. The key is weakest there.
+- Positions count as in the benchmark (40 hard and 130 others late), which stands here for the
+  mix seen in play. How often a game meets each kind was not measured.
+- The never-used positions have now been read twice for late closeness (18 and 23 December)
+  and were never tuned on. A changed late design still needs positions it was not chosen on.
+
+**How to run it.**
+
+    evkey cmd=run ... seed=2                (section 8's run again; two more halves a position)
+    python experiments/evclose_halves.py keys=<key dir>,<seed 2 dir>,<seed 3 dir>
+        grid=<stored late grids> new_keys=<never-used key dir>,<seed 2 dir>,<seed 3 dir>
+        new_grid=<stored late grids> ids=<picked ids.json> [mix=once] [min_halves=4]
+
+The runs are in `runs/evgap/key/` (`m0-bench`, `m0-late-s2`, `m0-late-s3`, `m0-more`,
+`m0-more-s2`, `m0-more-s3`; the grids are section 15's; not in git).
