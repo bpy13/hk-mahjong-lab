@@ -18,6 +18,19 @@ already previously told you".
 
 ## The answer in short
 
+- **22 December: the highest EV is not a better decider than the network's first choice**
+  (section 16). The owner asked whether the EV could make the decisions itself. On the 204
+  key positions (plan key) the move with the phone's highest EV is the key's best move in
+  31 % of positions against 34 % for the network's first choice, and by the key it is worth
+  0.05 points a decision less (90 % range -0.33 to +0.23). Play-outs to the end decide worse
+  than the first choice (-0.50), and so do the review's figures as built for Tasks 55 and 57
+  (-0.35 and -0.40). A margin (leave the first choice only when the EV leads it by one
+  standard error) reads +0.18 (-0.02 to +0.37), and +0.24 on the held-out half: promising,
+  not established. The key's two halves name the same best move in only 19 %, 34 % and 45 %
+  of positions by stage, and these positions resolve about 0.3 points a decision; the matches
+  of plan Task 39 put a search that decides between the network's best two or three moves
+  under a tenth of a point a decision ahead. Nothing here supports naming a move above the
+  network's first choice in the hint.
 - **18 December: how close the phone's figures are to the key, move by move** (section 15).
   The owner asked that the review's EV figures resemble the key's in level, not only rank the
   moves alike. The reading a phone can afford was fixed on a tuning half of the positions and
@@ -2047,3 +2060,155 @@ discards of the stored plain reading's first 128 layouts. The runs of this secti
 `evclose_margin.py` prints the key against itself, design A against the key and the stated
 range. Without `numbers=` it fits the range's numbers on the tuning half; `ids=<file>` reads
 positions outside the split with the numbers as given.
+
+## 16. Who should decide: the network's first choice or the highest EV (22 December)
+
+The owner asked (21 December) about "the feasibility of using the model to predict the EV and
+therefore to make decisions directly instead of just the decision directly". Today the hint
+and the review name the network's first choice as the best move and show the EV figures
+beside it (plan Task 55), and the app's expert bot decides by EV between the network's two
+best moves (`k2-n64-fast-full`, plan Task 39). This section asks the stored results what an
+EV figure would do if it named the move among all legal moves. No new run: the key files,
+section 15's stored phone readings and the built reviews' stored rows. The deciders, the
+measures and the margin's grid were written down before any figure was computed.
+
+**How a decider is judged.** A decider names one move a position. Its gain is the key's
+figure for that move less the key's figure for the network's first choice, in points a
+decision, on the middle of the key's two halves. The pick is made without the key, so the
+key's noise does not bias the gain. The 90 % range draws the positions again within their
+stage and their part of the benchmark (hard, sampled). Positions count in the benchmark's
+own mix. The phone's EV gives two picks a position, one a block of 128 layouts.
+
+**The table.** The 204 key positions, judged by the plan key:
+
+| who decides | names the key's best move | names the first choice | where it differs, the key prefers its move | gain over the first choice (90 % range) |
+|---|---|---|---|---|
+| the network's first choice | 33.9 % | 100 % | - | 0 |
+| the phone's EV (design A of section 15) | 31.2 % | 35.3 % | 45.4 % | -0.05 (-0.33 to +0.23) |
+| the phone's EV, only when it leads by 1 standard error | 38.5 % | 68.3 % | 58.3 % | +0.18 (-0.02 to +0.37) |
+| the same guesses, 4 discards then the value estimate | 32.5 % | 34.9 % | 46.4 % | -0.08 (-0.32 to +0.17) |
+| the same guesses, 12 discards then the value estimate | 34.4 % | 36.3 % | 48.2 % | +0.10 (-0.21 to +0.41) |
+| the same guesses, played to the end | 27.7 % | 30.8 % | 35.9 % | -0.50 (-0.75 to -0.27) |
+| today's review (Task 55, quick play-outs to the end) | 29.9 % | 31.6 % | 41.2 % | -0.35 (-0.68 to -0.01) |
+| the review with the 4-discard reading (Task 57) | 29.1 % | 32.4 % | 42.6 % | -0.40 (-0.82 to -0.04) |
+| the review as Task 60 (three runs) | 32.9 % | 36.1 % | 45.5 % | -0.05 (-0.31 to +0.24) |
+| the review's own best move before Task 55 | 29.7 % | 62.9 % | 42.3 % | -0.14 (-0.32 to +0.04) |
+
+By stage, the same positions and key (gain over the first choice):
+
+| who decides | before the 24th | 24th to 47th | from the 48th |
+|---|---|---|---|
+| the phone's EV | +0.11 (-0.38 to +0.58) | -0.11 (-0.51 to +0.31) | -0.28 (-0.85 to +0.34) |
+| the phone's EV with the margin | +0.31 (-0.03 to +0.70) | +0.14 (-0.12 to +0.39) | -0.03 (-0.42 to +0.38) |
+| 4 discards then the value estimate | -0.13 (-0.50 to +0.25) | -0.05 (-0.50 to +0.39) | -0.05 (-0.56 to +0.45) |
+| 12 discards then the value estimate | +0.10 (-0.37 to +0.58) | +0.17 (-0.39 to +0.71) | -0.01 (-0.47 to +0.49) |
+| played to the end | -0.73 (-1.09 to -0.37) | -0.36 (-0.75 to +0.00) | -0.28 (-0.83 to +0.33) |
+| today's review (Task 55) | -0.43 (-1.03 to +0.20) | -0.09 (-0.57 to +0.38) | -0.67 (-1.23 to -0.12) |
+| the review with the 4-discard reading | -0.19 (-0.62 to +0.25) | -0.42 (-1.28 to +0.33) | -0.81 (-1.50 to -0.17) |
+| the review as Task 60 | -0.19 (-0.63 to +0.23) | -0.12 (-0.55 to +0.32) | +0.35 (-0.14 to +0.89) |
+| the review's own best move before Task 55 | +0.01 (-0.19 to +0.21) | -0.07 (-0.42 to +0.28) | -0.58 (-0.99 to -0.21) |
+| one half of the key decides, the other scores it | -1.09 | +0.27 | +0.98 |
+| the first choice under the key's best move: between | -1.09 and 1.53 | 0.27 and 1.70 | 0.98 and 2.31 |
+
+Other positions and the first key (every stage, gain over the first choice):
+
+| positions, key | the phone's EV | with the margin | played to the end | the review's own best move before Task 55 |
+|---|---|---|---|---|
+| held-out half (101), plan key | +0.03 (-0.39 to +0.45) | +0.24 (-0.05 to +0.59) | -0.37 (-0.70 to -0.04) | -0.09 (-0.33 to +0.14) |
+| tuning half (103), plan key | -0.14 (-0.52 to +0.25) | +0.12 (-0.14 to +0.38) | -0.62 (-0.96 to -0.28) | -0.18 (-0.46 to +0.12) |
+| all 204, first key | +0.59 (+0.15 to +1.01) | +0.57 (+0.24 to +0.89) | -0.15 (-0.65 to +0.31) | -0.15 (-0.51 to +0.16) |
+| 84 never-used positions, first key | +0.23 (-0.46 to +1.06) | +0.53 (+0.02 to +1.23) | -0.70 (-1.25 to -0.13) | +0.34 (-0.36 to +1.11) |
+
+On the same 204 positions the first key puts the phone's EV 0.6 points a decision higher
+than the plan key does. The phone's reading and the first key both play a move out with a
+network's own next discard, the habit section 13 took out of the key, and a decider that
+shares the judge's habit is credited for it. The plan key is the fairer judge, and the
+never-used positions have none.
+
+**The margin.** The phone's EV leaves the first choice only when its top move leads the
+first choice by z standard errors of the lead, paired over the same layouts. On the tuning
+half (plan key) the gain reads -0.135 at z 0, -0.014 at 0.5, +0.116 at 1, +0.111 at 1.5,
++0.078 at 2, +0.059 at 2.5, +0.089 at 3 and 0 at 4: z = 1 was kept. On the held-out half the
+rule then leaves the first choice in 29 % of positions, the key prefers its move in 65 % of
+those, and the gain is +0.24 (-0.05 to +0.59). Over every stage the rule reads positive on
+each set of positions, but on the plan key each range holds zero, and late it reads -0.03:
+promising, not established.
+
+**What the key can tell.**
+
+- The key's own halves name the same best move in 18.7 %, 33.8 % and 45.3 % of positions by
+  stage (10.5, 8.8 and 6.5 legal moves a position). Both halves name the first choice in
+  9.4 %, 18.5 % and 25.4 %; neither does in 63.9 %, 53.8 % and 46.1 %. "The key's best move"
+  is soft, so the gain over the first choice is the measure to read, not the share of best
+  moves.
+- One half of the key as the decider, scored by the other half, is 1.09 points a decision
+  worse than the first choice before the 24th discard, 0.27 better in the middle and 0.98
+  better late (first key: -0.50, +0.67, +1.09; never-used positions: -0.83, -0.20, +1.34).
+  Early the good moves differ by less than a half's noise, and the network's choice is as
+  good a pick as a key half that costs many times a phone's budget. Late there is room:
+  about one point a decision.
+- The room is in late discards. With claim decisions (pass is legal) apart, a key half gains
+  1.19 over the first choice in the 72 late discard decisions and loses 0.30 in the 13 late
+  claim decisions; on the never-used positions it gains 1.95 in 18 late discards and 0.81 in
+  21 late claims. The phone's EV does not take it: -0.33 (-0.99 to +0.34) on the late
+  discards. Late is where its hand guesses are furthest from the key's (section 15).
+- These positions resolve about 0.3 points a decision. The matches of plan Task 39 (10,000
+  hands, one seat against three copies of the raw network) put a search that decides between
+  the network's best two or three moves 0.8 to 1.3 points a hand ahead of the first choice,
+  which is under a tenth of a point a decision; lists of five and eight moves gained nothing
+  more. The key can show or rule out a large effect only. A small one needs matches.
+
+**Reading.**
+
+1. Deciding by EV is feasible, and the app already does it in a narrow form: the expert bot
+   chooses between the network's two best moves by play-outs, and matches show a small gain.
+2. Among all legal moves the phone's EV decides no better than the network's first choice
+   (-0.05, with a range of about a third of a point either way). The two name different moves
+   in 65 % of positions, and the key sides with the EV in 45 % of those. A figure that misses
+   the key by a typical 4 to 9 points (section 15) cannot order moves that lie 1 or 2 points
+   apart.
+3. Play-outs to the end make the worst decider: -0.50 on the phone's guesses, most before the
+   24th discard (-0.73), and -0.35 for today's review. The play-out player's later moves
+   carry into the figure, as in section 13. Readings that end in the network's value
+   estimate tie with the first choice.
+4. Nothing here supports naming a move above the network's first choice in the hint or the
+   review. Where the review's own best move differed from it before Task 55 (37 % of these
+   positions), the key prefers the first choice late by 0.58 points a decision (-0.99 to
+   -0.21) and sees no difference earlier. Task 39's matches found the steady search behind
+   the review (`k3-n64-fast-d4`) 0.88 points a hand ahead of the raw network (+0.03 to
+   +1.77), a few hundredths of a point a decision: at the top edge of this table's range
+   (-0.32 to +0.04). Both say the difference is small.
+5. The margin is the one variant worth a real test, and only matches can give it. The
+   phone's reading is not built into the match program. With a spread of 16 points a wall
+   between paired tables (Task 39's sizing), 500 walls (2,000 hands) resolve about 1.4
+   points a hand.
+
+**Limits.**
+
+- The key plays every later move with the network (the plan key puts the seat's next discard
+  right, nothing after it). A decider is judged by what the network then makes of its move.
+- 204 positions on the plan key and 84 more on the first key only. A gain under about 0.3
+  points a decision cannot be seen; the ranges say how far each reading can be off.
+- The margin's z was chosen on the tuning half among eight values. The held-out half was
+  read once; the rows over all 204 positions include the tuning half.
+- Positions count as in the benchmark (354, 332 and 170 positions by stage), not as often
+  as a game meets them. Counted once each the rows read: the phone's EV +0.03 (-0.23 to
+  +0.28), with the margin +0.18 (+0.01 to +0.36), played to the end -0.32 (-0.62 to -0.05),
+  the review's own best move before Task 55 -0.40 (-0.73 to -0.11).
+- The reviews' rows are the stored ones of 13 to 17 December (`runs/evgap/`, not in git).
+
+**How to run it.**
+
+    python experiments/evclose_pick.py key=<plan key dir>/plan
+        plan=<plan grid dir>,<plan grid dir> early=<stored grids> middle=<stored grids>
+        late=<stored late grids> reads=d4,d12,d24,full [mix=once] [kind=discard|claim]
+        "figures=<name>=<review rows.jsonl>:<field>[+<rows.jsonl>:<field>][;<name>=...]"
+        "moves=<name>=<review rows.jsonl>:best"
+    python experiments/evclose_pick.py key=<never-used key dir> plan=<plan grid dir>
+        early=<stored grids> middle=<stored grids> late=<stored late grids>
+        ids=<picked ids.json>
+
+The grids and keys are section 15's. The reviews' rows: `t55-review.jsonl` (field `full`),
+`t57-review.jsonl` (`d4`), `t60/t60-s1.jsonl` to `t60-s3.jsonl` (`d4`), and `review.jsonl`
+of 13 December for the review's own best move before Task 55 (`best`). Without `z=` the
+margin is fitted on the tuning half; with `ids=` nothing is fitted.
