@@ -1,0 +1,409 @@
+"""`experiments/evmove.py`: the rows of a chunk of practice hands, the targets, one pass of
+the fit and the held-out figures. The fit from the benchmark network's own trunk needs the
+network files and runs as a trial on real chunks (the study note)."""
+
+import importlib.util
+import sys
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+import torch
+from torch import nn
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _load(name: str) -> Any:
+    spec = importlib.util.spec_from_file_location(name, ROOT / "experiments" / f"{name}.py")
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+ev = _load("evmove")
+CPU = torch.device("cpu")
+TINY = {
+    "channels": 16,
+    "blocks": 1,
+    "kernel": 3,
+    "honour_hidden": 16,
+    "merge": 32,
+    "value_hidden": 8,
+    "oracle": False,
+    "passed": True,
+    "history": True,
+}
+
+
+def _chunk(x: np.ndarray, move: list[int], g: list[float], nxt: list[int], **more: Any) -> dict:
+    """A chunk as `chunk_rows` returns it, from dense input rows."""
+    n = len(x)
+    r, col = np.nonzero(x)
+    ptr = np.zeros(n + 1, dtype=np.int64)
+    np.cumsum(np.bincount(r, minlength=n), out=ptr[1:])
+    link = np.asarray(nxt, dtype=np.int32)
+    depth = np.zeros(n, dtype=np.int16)
+    for i in range(n - 1, -1, -1):
+        if link[i] >= 0:
+            depth[i] = depth[link[i]] + 1
+    return {
+        "x_ptr": ptr,
+        "x_idx": col.astype(np.int16),
+        "x_val": x[r, col].astype(np.float16),
+        "move": np.asarray(move, dtype=np.uint8),
+        "g": np.asarray(g, dtype=np.float32),
+        "nxt": link,
+        "depth": depth,
+        "seat": np.zeros(n, dtype=np.uint8),
+        "disc": np.asarray(more.get("disc", np.zeros(n)), dtype=np.uint8),
+        "phase": np.zeros(n, dtype=np.uint8),
+        "kind": np.asarray(more.get("kind", np.zeros(n)), dtype=np.uint8),
+        "e_row": np.asarray(more.get("e_row", []), dtype=np.int32),
+        "e_move": np.asarray(more.get("e_move", []), dtype=np.uint8),
+        "e_g": np.asarray(more.get("e_g", []), dtype=np.float32),
+        "e_nxt": np.asarray(more.get("e_nxt", []), dtype=np.int32),
+    }
+
+
+def _numbered(n: int) -> np.ndarray:
+    """Input rows whose first input is the row's number, from 1."""
+    x = np.zeros((n, ev.INPUTS), dtype=np.float32)
+    x[:, 0] = np.arange(1, n + 1)
+    return x
+
+
+class Table(nn.Module):
+    """A stand-in model: a fixed figure for every row (by the row's first input) and code."""
+
+    def __init__(self, table: torch.Tensor) -> None:
+        super().__init__()
+        self.table = nn.Parameter(table.clone())
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.table[x[:, 0].long() - 1]
+
+
+#: Five rows: 0 then 2 are one seat's decisions of a hand, 3 then 4 another's; 1 is the first
+#: row of the branch that left row 0. A second branch left row 3 and a third row 2.
+FIVE = {
+    "move": [3, 7, 3, 20, 9],
+    "g": [10.0, -12.0, 10.0, 8.0, 8.0],
+    "nxt": [2, -1, -1, 4, -1],
+    "kind": [0, 1, 0, 0, 0],
+    "disc": [3, 30, 50, 50, 10],
+    "e_row": [0, 3, 2],
+    "e_move": [5, 21, 30],
+    "e_g": [-12.0, 30.0, 4.0],
+    "e_nxt": [1, -1, -1],
+}
+
+
+def _five() -> tuple[Any, torch.Tensor]:
+    grp = ev.Group([_chunk(_numbered(5), **FIVE)], CPU)
+    table = torch.from_numpy(np.random.default_rng(5).normal(0, 20, (5, 134))).float()
+    return grp, table
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _one_thread() -> Any:
+    """Tiny tensors: more threads only wait on each other beside the PC's other work."""
+    before = torch.get_num_threads()
+    torch.set_num_threads(1)
+    yield
+    torch.set_num_threads(before)
+
+
+def test_the_mark_inputs_are_the_hand_models(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.syspath_prepend(str(ROOT / "experiments"))
+    hm = _load("hand_model")
+    assert hm.MARK_INPUTS == ev.MARK_INPUTS
+    assert hm.INPUTS == ev.INPUTS
+
+
+def test_targets_lean_on_the_next_decision_of_the_line() -> None:
+    g = torch.tensor([10.0, 4.0, 10.0, 10.0])
+    nxt = torch.tensor([2, -1, 3, -1])
+    depth = torch.tensor([2, 0, 1, 0])
+    q = torch.tensor([1.0, 2.0, 3.0, 5.0])
+    assert ev.lambda_targets(g, nxt, depth, q, 1.0).tolist() == [10.0, 4.0, 10.0, 10.0]
+    # Row 2: half the judge's figure of row 3 and half row 3's own target; row 0 the same
+    # one decision earlier.
+    assert ev.lambda_targets(g, nxt, depth, q, 0.5).tolist() == [5.25, 4.0, 7.5, 10.0]
+    assert ev.lambda_targets(g, nxt, depth, q, 0.0).tolist() == [3.0, 4.0, 5.0, 10.0]
+    t = ev.lambda_targets(g, nxt, depth, q, 0.5)
+    e_g, e_nxt = torch.tensor([20.0, -6.0]), torch.tensor([2, -1])
+    assert ev.branch_targets(e_g, e_nxt, q, t, 1.0).tolist() == [20.0, -6.0]
+    # A branch with a later decision of its mover leans on it; one without keeps its result.
+    assert ev.branch_targets(e_g, e_nxt, q, t, 0.5).tolist() == [5.25, -6.0]
+
+
+def test_a_group_numbers_its_chunks_rows_as_one() -> None:
+    rng = np.random.default_rng(1)
+    dense = []
+    for n in (4, 3):
+        x = np.zeros((n, ev.INPUTS), dtype=np.float32)
+        for row in x:
+            row[rng.choice(ev.INPUTS, size=12, replace=False)] = rng.integers(1, 9, 12) / 8
+        dense.append(x)
+    one = _chunk(dense[0], [1, 2, 3, 4], [5, 5, 6, 6], [1, -1, 3, -1], e_row=[2], e_nxt=[-1])
+    two = _chunk(dense[1], [7, 8, 9], [1, 1, 2], [1, -1, -1], e_row=[0], e_nxt=[2])
+    grp = ev.Group([one, two], CPU)
+    assert grp.n == 7
+    assert grp.nxt.tolist() == [1, -1, 3, -1, 5, -1, -1]
+    assert grp.e_row.tolist() == [2, 4]
+    assert grp.e_nxt.tolist() == [-1, 6]
+    assert grp.depth.tolist() == [1, 0, 1, 0, 1, 0, 0]
+    rows = torch.tensor([6, 0, 4, 3])
+    assert np.array_equal(grp.dense(rows).numpy(), np.concatenate(dense)[rows.numpy()])
+
+
+def test_a_pass_reports_the_errors_of_the_figures_and_of_the_gaps() -> None:
+    grp, table = _five()
+    model = Table(table)
+    opt = torch.optim.SGD(model.parameters(), lr=0.0)
+    got = ev.fit_group(model, None, opt, grp, 1.0, batch=3, branch_weight=2.0, pair_weight=1.0)
+    q = table.numpy().astype(np.float64)
+    rows = [
+        (q[r, m] - g) ** 2 for r, (m, g) in enumerate(zip(FIVE["move"], FIVE["g"], strict=True))
+    ]
+    samples = list(zip(FIVE["e_row"], FIVE["e_move"], FIVE["e_g"], strict=True))
+    branch = [(q[r, m] - g) ** 2 for r, m, g in samples]
+    gaps = [((q[r, m] - q[r, FIVE["move"][r]]) - (g - FIVE["g"][r])) ** 2 for r, m, g in samples]
+    assert got["rows"] == 5 and got["branches"] == 3
+    assert got["loss"] == pytest.approx((sum(rows) + 2 * sum(branch)) / (5 + 2 * 3), abs=0.02)
+    assert got["gap_loss"] == pytest.approx(sum(gaps) / 3, abs=0.02)
+
+
+def test_a_pass_below_lambda_one_asks_the_judge() -> None:
+    grp, table = _five()
+    model = Table(table)
+    judge = Table(table + 3.0).requires_grad_(False)
+    opt = torch.optim.SGD(model.parameters(), lr=0.0)
+    got = ev.fit_group(
+        model, judge, opt, grp, 0.0, batch=4, branch_weight=1.0, pair_weight=0.0, ema=0.0
+    )
+    q = table.numpy().astype(np.float64)
+    told = q + 3.0
+    move, nxt = FIVE["move"], FIVE["nxt"]
+    want = [told[n, move[n]] if n >= 0 else g for n, g in zip(nxt, FIVE["g"], strict=True)]
+    rows = [(q[r, move[r]] - want[r]) ** 2 for r in range(5)]
+    # The first branch's mover decides again at row 1; the others' lines end with no decision.
+    want_e = [told[1, move[1]], 30.0, 4.0]
+    branch = [
+        (q[r, m] - t) ** 2 for r, m, t in zip(FIVE["e_row"], FIVE["e_move"], want_e, strict=True)
+    ]
+    assert got["loss"] == pytest.approx((sum(rows) + sum(branch)) / 8, abs=0.02)
+
+
+def test_the_judge_follows_the_model() -> None:
+    grp, table = _five()
+    model = Table(table)
+    judge = Table(torch.zeros_like(table)).requires_grad_(False)
+    opt = torch.optim.SGD(model.parameters(), lr=0.0)
+    ev.fit_group(model, judge, opt, grp, 0.5, batch=100, ema=0.25)
+    assert torch.allclose(judge.table, 0.25 * table)
+
+
+def test_the_model_does_not_read_the_mark_inputs() -> None:
+    torch.manual_seed(3)
+    net = ev.EvNet(TINY, hidden=16)
+    x = torch.rand(5, ev.INPUTS)
+    marked = x.clone()
+    marked[:, ev.MARK_INPUTS] += 3.0
+    out = net(x)
+    assert out.shape == (5, 134)
+    assert torch.equal(out, net(marked))
+    other = x.clone()
+    other[:, 0] += 3.0
+    assert not torch.equal(out, net(other))
+
+
+def test_a_frozen_trunk_is_not_taught() -> None:
+    torch.manual_seed(4)
+    net = ev.EvNet(TINY, hidden=16)
+    x = torch.rand(3, ev.INPUTS)
+    net(x).sum().backward()
+    assert all(p.grad is not None for p in net.trunk_parameters())
+    net.zero_grad(set_to_none=True)
+    net.frozen = True
+    net(x).sum().backward()
+    assert all(p.grad is None for p in net.trunk_parameters())
+    assert all(p.grad is not None for p in net.head.parameters())
+
+
+def test_passes_bring_the_figures_to_the_results() -> None:
+    torch.manual_seed(6)
+    rng = np.random.default_rng(6)
+    n = 48
+    x = np.zeros((n, ev.INPUTS), dtype=np.float32)
+    free = np.setdiff1d(np.arange(ev.INPUTS), ev.MARK_INPUTS)
+    for row in x:
+        row[rng.choice(free, size=30, replace=False)] = 1.0
+    move = rng.integers(0, 34, n)
+    g = np.where(np.arange(n) % 2 == 0, 24.0, -24.0)
+    e_row = np.arange(0, n, 4)
+    chunk = _chunk(
+        x,
+        move.tolist(),
+        g.tolist(),
+        [-1] * n,
+        e_row=e_row,
+        e_move=((move[e_row] + 1) % 34),
+        e_g=(g[e_row] - 16.0),
+        e_nxt=[-1] * len(e_row),
+    )
+    grp = ev.Group([chunk], CPU)
+    net = ev.EvNet(TINY, hidden=16)
+    opt = torch.optim.AdamW(net.parameters(), lr=3e-3)
+    first = ev.fit_group(net, None, opt, grp, 1.0, batch=16, seed=0)
+    for k in range(1, 80):
+        last = ev.fit_group(net, None, opt, grp, 1.0, batch=16, seed=k)
+    assert last["loss"] < 0.25 * first["loss"]
+    assert last["gap_loss"] < 0.25 * first["gap_loss"]
+
+
+def test_the_held_out_figures_by_stage() -> None:
+    grp, table = _five()
+    model = Table(table)
+    sums = ev.held_sums(model, grp)
+    out = ev.held_table([sums])
+    q = table.numpy().astype(np.float64)
+    move, g = FIVE["move"], FIVE["g"]
+    # Rows 0 and 4 are early hand rows; row 1 (middle) is a branch's row and is not counted.
+    assert [out[s]["rows"] for s in ev.STAGE_NAMES] == [2, 0, 2]
+    assert [out[s]["branches"] for s in ev.STAGE_NAMES] == [1, 0, 2]
+    early = np.mean([g[0] - q[0, move[0]], g[4] - q[4, move[4]]])
+    assert out["early"]["residual"] == pytest.approx(early, abs=1e-3)
+    # The two late branches left rows 3 and 2.
+    real = np.array([30.0 - 8.0, 4.0 - 10.0])
+    said = np.array([q[3, 21] - q[3, move[3]], q[2, 30] - q[2, move[2]]])
+    assert out["late"]["gap_real"] == pytest.approx(real.mean(), abs=1e-3)
+    assert out["late"]["gap_said"] == pytest.approx(said.mean(), abs=1e-3)
+    assert out["late"]["gap_slope"] == pytest.approx(
+        (real * said).sum() / (said**2).sum(), abs=1e-3
+    )
+    assert out["late"]["branch_residual"] == pytest.approx(
+        np.mean([30.0 - q[3, 21], 4.0 - q[2, 30]]), abs=1e-3
+    )
+
+
+def test_the_step_size_rises_then_falls() -> None:
+    assert ev.rate_at(0.0) == 0.0
+    assert ev.rate_at(0.01) == pytest.approx(0.5)
+    assert ev.rate_at(0.02) == pytest.approx(1.0)
+    assert ev.rate_at(1.0) == pytest.approx(0.05)
+    steps = [ev.rate_at(p) for p in np.linspace(0.02, 1.0, 50)]
+    assert all(a >= b for a, b in zip(steps, steps[1:], strict=False))
+
+
+def test_the_last_chunks_are_held_out(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    data.mkdir()
+    for k in range(10):
+        (data / f"chunk-{k:05d}.npz").write_bytes(b"")
+    (data / "chunk-00010.tmp.npz").write_bytes(b"")
+    fit, held = ev.chunk_files(tmp_path, 3, 1.0)
+    assert [p.name for p in fit] == [f"chunk-{k:05d}.npz" for k in range(7)]
+    assert [p.name for p in held] == [f"chunk-{k:05d}.npz" for k in (7, 8, 9)]
+    fit, held = ev.chunk_files(tmp_path, 3, 0.3)
+    assert len(fit) == 2 and len(held) == 3
+    with pytest.raises(SystemExit):
+        ev.chunk_files(tmp_path, 10, 1.0)
+
+
+def _played(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[dict, Path]:
+    """A chunk file as the generator writes it: three hands played with a uniform draw over
+    the legal moves in place of the network, a branch at three decisions in ten."""
+    monkeypatch.syspath_prepend(str(ROOT / "experiments"))
+    gen = _load("evmove_gen")
+
+    def uniform(net: Any, device: Any, states: list, legal: list, u: np.ndarray) -> list[int]:
+        return [a[min(int(x * len(a)), len(a) - 1)] for a, x in zip(legal, u, strict=True)]
+
+    monkeypatch.setattr(gen, "choose", uniform)
+    hands, branches = gen.play_round([40000001, 40000002, 40000003], None, None, (0.3,) * 3, False)
+    arrays = gen.chunk_arrays(hands, branches)
+    path = tmp_path / "chunk-00000.npz"
+    np.savez_compressed(path, **arrays)
+    return arrays, path
+
+
+def _fake_rows(states: list) -> np.ndarray:
+    """In place of the network's encoder: the seat to act, its legal moves, and a 1 at a
+    mark input."""
+    x = np.zeros((len(states), ev.INPUTS), dtype=np.float32)
+    for i, s in enumerate(states):
+        x[i, 0] = s.current_player() + 1
+        x[i, 1] = len(s.legal_actions())
+        x[i, ev.MARK_INPUTS[i % len(ev.MARK_INPUTS)]] = 1.0
+    return x
+
+
+def test_a_chunks_rows_are_its_hands_and_branches_decisions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a, path = _played(tmp_path, monkeypatch)
+    c = ev.chunk_rows(str(path), batch=64, encode=_fake_rows)
+    n = len(c["move"])
+    hand = c["kind"] == 0
+    choice = a["a_legal"] > 1
+    of_hand = np.repeat(np.arange(len(a["seed"])), np.diff(a["a_ptr"]))[choice]
+    # A hand's rows: its decisions in order, each with its mover's final points.
+    assert hand.sum() == choice.sum()
+    assert np.array_equal(c["move"][hand], a["a_code"][choice])
+    assert np.array_equal(c["seat"][hand], a["a_seat"][choice])
+    assert np.array_equal(c["disc"][hand], a["a_disc"][choice])
+    assert np.array_equal(c["phase"][hand], a["a_phase"][choice])
+    assert np.array_equal(c["g"][hand], a["deltas"][of_hand, a["a_seat"][choice]])
+    # The input rows: what the encoder gave for the player to act, less the mark inputs.
+    x = ev.Group([c], CPU).dense(torch.arange(n)).numpy()
+    assert np.array_equal(x[:, 0], c["seat"] + 1)
+    assert np.array_equal(x[hand, 1], a["a_legal"][choice])
+    assert (x[:, 1] > 1).all()
+    assert x[:, ev.MARK_INPUTS].sum() == 0
+    assert np.count_nonzero(x) == 2 * n
+    # A line's rows follow each other for one seat and carry the same result.
+    linked = np.flatnonzero(c["nxt"] >= 0)
+    nxt = c["nxt"][linked]
+    assert (nxt > linked).all()
+    for key in ("seat", "g", "kind"):
+        assert np.array_equal(c[key][linked], c[key][nxt])
+    assert np.array_equal(c["depth"][linked], c["depth"][nxt] + 1)
+    assert (c["depth"][c["nxt"] < 0] == 0).all()
+    assert len(np.unique(nxt)) == len(nxt)
+    ends = (c["nxt"] < 0) & hand
+    assert ends.sum() == len({(h, s) for h, s in zip(of_hand, a["a_seat"][choice], strict=True)})
+    # A branch: the other move at its hand's row, the branch's result for the mover, and
+    # the mover's later decisions in the branch as rows of their own.
+    e_row = c["e_row"]
+    assert len(e_row) == len(a["b_move"]) > 20
+    assert (c["kind"][e_row] == 0).all()
+    assert (c["e_move"] != c["move"][e_row]).all()
+    mine = sorted(zip(c["move"][e_row], c["e_move"], c["e_g"], c["seat"][e_row], strict=True))
+    at = np.arange(len(a["b_move"]))
+    theirs = zip(a["b_main"], a["b_move"], a["b_deltas"][at, a["b_seat"]], a["b_seat"], strict=True)
+    assert mine == sorted(theirs)
+    first = c["e_nxt"]
+    has = first >= 0
+    assert has.any() and (~has).any()
+    assert (c["kind"][first[has]] == 1).all()
+    assert np.array_equal(c["seat"][first[has]], c["seat"][e_row[has]])
+    assert np.array_equal(c["g"][first[has]], c["e_g"][has])
+    assert (~hand).sum() == (c["depth"][first[has]] + 1).sum()
+
+
+def test_a_chunk_that_does_not_replay_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a, path = _played(tmp_path, monkeypatch)
+    for key in ("deltas", "b_deltas"):
+        bad = {k: v.copy() for k, v in a.items()}
+        bad[key][0, 0] += 1
+        other = tmp_path / f"bad-{key}.npz"
+        np.savez_compressed(other, **bad)
+        with pytest.raises(ValueError, match="does not replay"):
+            ev.chunk_rows(str(other), encode=_fake_rows)
