@@ -38,6 +38,11 @@ branch and its hand share their tiles and their later luck, so their results mov
 move at the same decision, against the gap of the two targets, which that shared luck
 cancels in part.
 
+A stopped `train` goes on from its last saved state (`ev-<tag>.state.pt`, written every
+`--save-minutes` and at each epoch's end) when the same command is run again; a state saved
+under other arguments or other chunks is refused. `--seed` fixes the head's first weights,
+the order of the chunks and the batches.
+
 The last `--hold` chunks are never fitted. After every epoch they give, by stage: how much of
 the results' spread the figures state, the mean residual on the hands' own moves and on the
 branches' other moves, and how the gaps the model states between the branch's move and the
@@ -567,6 +572,35 @@ def check(data: Path, chunks: int) -> None:
         print(json.dumps(note), flush=True)
 
 
+#: The arguments that define a fit: a restart goes on from a saved state only with the same.
+PLAN_KEYS = (
+    "pool",
+    "hold",
+    "part",
+    "epochs",
+    "lambdas",
+    "trunk",
+    "hidden",
+    "rate",
+    "head_rate",
+    "decay",
+    "batch",
+    "clip",
+    "ema",
+    "branch_weight",
+    "pair_weight",
+    "seed",
+    "groups",
+)
+
+
+def fit_plan(args: argparse.Namespace, fit: list[Path], held: list[Path]) -> Rec:
+    """What defines a fit: its arguments and the chunks it fits on and holds out."""
+    plan: Rec = {k: getattr(args, k) for k in PLAN_KEYS}
+    plan.update(fit=[p.name for p in fit], held=[p.name for p in held])
+    return plan
+
+
 def rate_at(progress: float, warm: float = 0.02) -> float:
     """The share of the stated rate at `progress` of the whole fit (0 to 1): a short linear
     start, then half a cosine down to a twentieth."""
@@ -586,6 +620,8 @@ def train(args: argparse.Namespace) -> None:
     out: Path = args.out
     out.mkdir(parents=True, exist_ok=True)
     state_path, log_path = out / f"ev-{args.tag}.state.pt", out / f"train-{args.tag}.jsonl"
+    # The new head's first weights follow `--seed` too.
+    torch.manual_seed(args.seed)
     model = EvNet.fresh(Path(drawluck.CKPT), args.hidden)
     model.frozen = args.trunk == "frozen"
     model.to(device)
@@ -598,9 +634,19 @@ def train(args: argparse.Namespace) -> None:
     judge = None
     if any(v < 1.0 for v in lambdas):
         judge = copy.deepcopy(model).requires_grad_(False).eval()
+    plan = fit_plan(args, fit, held)
     epoch0 = group0 = 0
+    held_due = False
     if state_path.exists():
         saved = torch.load(state_path, map_location=device, weights_only=False)
+        old = saved.get("plan") or {}
+        if old != plan:
+            differs = sorted(k for k in plan if k not in old or old[k] != plan[k])
+            raise SystemExit(
+                f"{state_path} was saved by another fit (it differs in: {', '.join(differs)}): "
+                "use a new --tag or remove the file"
+            )
+        held_due = bool(saved.get("held_due"))
         model.load_state_dict(saved["model"])
         if judge is not None:
             judge.load_state_dict(saved["judge"])
@@ -617,12 +663,15 @@ def train(args: argparse.Namespace) -> None:
         with log_path.open("a", encoding="utf-8") as f:
             f.write(text + "\n")
 
-    def save_state(epoch: int, group: int) -> None:
+    def save_state(epoch: int, group: int, held_due: bool = False) -> None:
+        """`held_due`: the epoch that has just ended still owes its held-out reading."""
         tmp = state_path.with_suffix(".tmp.pt")
         state = {
             "model": model.state_dict(),
             "judge": judge.state_dict() if judge is not None else None,
             "opt": opt.state_dict(),
+            "plan": plan,
+            "held_due": held_due,
         }
         torch.save({**state, "epoch": epoch, "group": group}, tmp)
         tmp.replace(state_path)
@@ -643,6 +692,10 @@ def train(args: argparse.Namespace) -> None:
                 sums.append(held_sums(model, Group(chunks, device)))
             log({"epoch": epoch, "held_out": held_table(sums)})
 
+        if held_due:
+            # The run stopped in the held-out reading of the epoch that had just ended.
+            held_out(epoch0)
+            save_state(epoch0, 0)
         total = args.epochs * len(groups_of)
         saved_at = time.perf_counter()
         for epoch in range(epoch0, args.epochs):
@@ -694,8 +747,9 @@ def train(args: argparse.Namespace) -> None:
             if args.groups:
                 break
             model.save(out / f"ev-{args.tag}-e{epoch + 1}.pt")
-            save_state(epoch + 1, 0)
+            save_state(epoch + 1, 0, held_due=True)
             held_out(epoch + 1)
+            save_state(epoch + 1, 0)
         if args.groups:
             model.save(out / f"ev-{args.tag}-part.pt")
             held_out(0)

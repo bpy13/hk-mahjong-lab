@@ -401,3 +401,51 @@ def test_practice_hands_played_again_end_alike(
     # A hand can end otherwise only where a seat's keys repeated in it.
     assert rec["end_alike"] >= rec["hands"] - rec["repeat_draws"]
     assert rec["end_alike"] >= 5
+
+
+def test_rounds_already_played_are_read_from_disk(tmp_path: Path) -> None:
+    calls: list[int] = []
+
+    def one_round(part: list[tuple[int, int]]) -> dict[str, np.ndarray]:
+        calls.append(len(part))
+        return {
+            "seed": np.array([d[0] for d in part], dtype=np.int64),
+            "seat": np.array([d[1] for d in part], dtype=np.int8),
+            "points": np.arange(2 * len(part)).reshape(len(part), 2),
+        }
+
+    deals = [(70_000_500 + j, j % 4) for j in range(25)]
+    meta = {
+        "ways": "ev,first",
+        "others": "sample",
+        "seed0": 70_000_500,
+        "round": 10,
+        "model": "ev-a-e3.pt",
+        "model_sha256": "ab",
+    }
+    folder, names = tmp_path / "rounds-a", ["ev", "first"]
+    first = pl.play_rounds(folder, meta, deals, 10, one_round, names)
+    assert calls == [10, 10, 5] and [len(r["seed"]) for r in first] == [10, 10, 5]
+    again = pl.play_rounds(folder, meta, deals, 10, one_round, names)
+    assert calls == [10, 10, 5]
+    for a, b in zip(first, again, strict=True):
+        assert all(np.array_equal(a[key], b[key]) for key in a)
+    # A longer match: the short last round is played again in full, and one more follows.
+    longer = deals + [(70_000_525 + j, (25 + j) % 4) for j in range(7)]
+    more = pl.play_rounds(folder, meta, longer, 10, one_round, names)
+    assert calls == [10, 10, 5, 10, 2] and [len(r["seed"]) for r in more] == [10, 10, 10, 2]
+    assert np.concatenate([r["seed"] for r in more]).tolist() == [d[0] for d in longer]
+    # Another model file, other players or other ways make another match.
+    for key, value in (("model_sha256", "cd"), ("others", "first"), ("ways", "ev,sample")):
+        with pytest.raises(SystemExit, match="another match"):
+            pl.play_rounds(folder, {**meta, key: value}, longer, 10, one_round, names)
+    assert calls == [10, 10, 5, 10, 2]
+
+
+def test_a_files_hash_follows_its_bytes(tmp_path: Path) -> None:
+    a, b, c = (tmp_path / name for name in "abc")
+    a.write_bytes(b"x" * 2_500_000)
+    b.write_bytes(b"x" * 2_500_000)
+    c.write_bytes(b"x" * 2_499_999 + b"y")
+    assert pl.file_hash(a) == pl.file_hash(b) != pl.file_hash(c)
+    assert len(pl.file_hash(a)) == 64

@@ -2,8 +2,13 @@
 the fit and the held-out figures. The fit from the benchmark network's own trunk needs the
 network files and runs as a trial on real chunks (the study note)."""
 
+import argparse
 import importlib.util
+import json
 import sys
+from collections import Counter
+from collections.abc import Callable
+from concurrent.futures import Future
 from pathlib import Path
 from typing import Any
 
@@ -407,3 +412,243 @@ def test_a_chunk_that_does_not_replay_is_refused(
         np.savez_compressed(other, **bad)
         with pytest.raises(ValueError, match="does not replay"):
             ev.chunk_rows(str(other), encode=_fake_rows)
+
+
+# ----- the whole fit: restarts, the seed, another fit's state -------------------------------
+
+
+def _toy(seed: int, n: int = 60) -> dict:
+    """A chunk of `n` rows in five lines (a line's rows follow each other and end with one
+    result) and twelve branch samples."""
+    rng = np.random.default_rng(seed)
+    x = np.zeros((n, ev.INPUTS), dtype=np.float32)
+    for row in x:
+        row[rng.choice(ev.INPUTS, 30, replace=False)] = 1.0
+    last: dict[int, int] = {}
+    nxt = [-1] * n
+    g = [0.0] * n
+    for i in range(n):
+        line = int(rng.integers(5))
+        g[i] = float(line * 7 - 12)
+        if line in last:
+            nxt[last[line]] = i
+        last[line] = i
+    return _chunk(
+        x,
+        rng.integers(0, 134, n).tolist(),
+        g,
+        nxt,
+        disc=rng.integers(0, 80, n),
+        e_row=rng.integers(0, n // 2, 12),
+        e_move=rng.integers(0, 134, 12),
+        e_g=rng.normal(0, 20, 12),
+        e_nxt=np.full(12, -1),
+    )
+
+
+class _Pool:
+    """In place of the worker processes: a chunk's rows are made at once, in this process."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        pass
+
+    def __enter__(self) -> "_Pool":
+        return self
+
+    def __exit__(self, *exc: Any) -> bool:
+        return False
+
+    def submit(self, fn: Callable[[str], dict], path: str) -> Future:
+        done: Future = Future()
+        done.set_result(fn(path))
+        return done
+
+    def map(self, fn: Callable[[str], dict], paths: list[str]) -> list[dict]:
+        return [fn(p) for p in paths]
+
+
+@pytest.fixture
+def fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Callable[..., Any], list[str]]:
+    """`train` on a folder of eleven chunk files, with toy rows for each, a tiny network in
+    place of the benchmark network's trunk and no worker processes: a maker of `train`'s
+    arguments (a state is saved after every group) and the names of the chunks made into
+    rows, in order."""
+    (tmp_path / "data").mkdir()
+    for k in range(11):
+        (tmp_path / "data" / f"chunk-{k:05d}.npz").write_bytes(b"")
+    made: list[str] = []
+
+    def rows(path: str) -> dict:
+        made.append(Path(path).name)
+        return _toy(int(Path(path).stem[-5:]) + 10)
+
+    monkeypatch.setattr(ev, "chunk_rows", rows)
+    monkeypatch.setattr(ev, "ProcessPoolExecutor", _Pool)
+    monkeypatch.setattr(
+        ev.EvNet, "fresh", staticmethod(lambda ckpt, hidden=256: ev.EvNet(TINY, 16))
+    )
+
+    def args(tag: str, **more: Any) -> argparse.Namespace:
+        base: dict[str, Any] = {
+            "data": tmp_path,
+            "out": tmp_path / "fit",
+            "tag": tag,
+            "threads": 1,
+            "workers": 0,
+            "device": "cpu",
+            "hold": 2,
+            "part": 1.0,
+            "pool": 3,
+            "ahead": 1,
+            "epochs": 2,
+            "lambdas": "1,0.8",
+            "trunk": "tuned",
+            "hidden": 16,
+            "rate": 1e-4,
+            "head_rate": 1e-3,
+            "decay": 1e-5,
+            "batch": 32,
+            "clip": 5.0,
+            "ema": 0.01,
+            "branch_weight": 2.0,
+            "pair_weight": 1.0,
+            "seed": 1,
+            "save_minutes": 0.0,
+            "groups": 0,
+        }
+        return argparse.Namespace(**{**base, **more})
+
+    return args, made
+
+
+def _weights(args: argparse.Namespace) -> dict[str, torch.Tensor]:
+    path = args.out / f"ev-{args.tag}-e{args.epochs}.pt"
+    return torch.load(path, map_location="cpu", weights_only=True)["state"]
+
+
+def _same(a: dict[str, torch.Tensor], b: dict[str, torch.Tensor]) -> bool:
+    return all(torch.equal(a[k], b[k]) for k in a)
+
+
+def _log(args: argparse.Namespace) -> list[dict]:
+    text = (args.out / f"train-{args.tag}.jsonl").read_text(encoding="utf-8")
+    return [json.loads(line) for line in text.splitlines()]
+
+
+def _groups(args: argparse.Namespace) -> list[tuple[int, int, float]]:
+    return [(r["epoch"], r["group"], r["lambda"]) for r in _log(args) if "group" in r]
+
+
+def _tables(args: argparse.Namespace) -> list[int]:
+    return [r["epoch"] for r in _log(args) if "held_out" in r]
+
+
+def _stop_at(monkeypatch: pytest.MonkeyPatch, name: str, call: int) -> Callable[[], None]:
+    """Makes `evmove.<name>` raise at its call number `call`, as a stopped job would end
+    there; returns what puts the function back."""
+    real = getattr(ev, name)
+    calls = [0]
+
+    def stopping(*args: Any, **kwargs: Any) -> Any:
+        calls[0] += 1
+        if calls[0] == call:
+            raise KeyboardInterrupt
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(ev, name, stopping)
+    return lambda: monkeypatch.setattr(ev, name, real)
+
+
+def test_a_fit_uses_every_chunk_once_an_epoch_and_follows_its_seed(
+    fit: tuple[Callable[..., Any], list[str]],
+) -> None:
+    args, made = fit
+    a = args("a")
+    ev.train(a)
+    # Nine chunks are fitted in each of the two epochs; the last two are only read, once
+    # after each epoch.
+    assert Counter(made) == {f"chunk-{k:05d}.npz": 2 for k in range(11)}
+    assert _groups(a) == [(e, g, lam) for e, lam in ((1, 1.0), (2, 0.8)) for g in (1, 2, 3)]
+    assert _tables(a) == [1, 2]
+    first = torch.load(a.out / "ev-a-e1.pt", map_location="cpu", weights_only=True)["state"]
+    assert not _same(first, _weights(a))
+    # The same seed gives the same fit, weight for weight; another seed another.
+    b, c = args("b"), args("c", seed=2)
+    ev.train(b)
+    ev.train(c)
+    assert _same(_weights(a), _weights(b))
+    assert not _same(_weights(a), _weights(c))
+
+
+def test_a_stopped_fit_goes_on_as_if_never_stopped(
+    fit: tuple[Callable[..., Any], list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    args, made = fit
+    whole = args("whole")
+    ev.train(whole)
+    for call in (2, 5):
+        cut = args(f"cut{call}")
+        back = _stop_at(monkeypatch, "fit_group", call)
+        with pytest.raises(KeyboardInterrupt):
+            ev.train(cut)
+        back()
+        assert len(_groups(cut)) == call - 1
+        ev.train(cut)
+        assert _same(_weights(cut), _weights(whole))
+        assert _groups(cut) == _groups(whole) and _tables(cut) == [1, 2]
+    # A fit that is done is not fitted again.
+    before = len(made)
+    ev.train(whole)
+    assert len(made) == before and _tables(whole) == [1, 2]
+
+
+def test_a_stop_in_the_held_out_reading_loses_no_table(
+    fit: tuple[Callable[..., Any], list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    args, _ = fit
+    whole = args("whole")
+    ev.train(whole)
+    for call in (1, 2):
+        cut = args(f"held{call}")
+        back = _stop_at(monkeypatch, "held_sums", call)
+        with pytest.raises(KeyboardInterrupt):
+            ev.train(cut)
+        back()
+        assert _tables(cut) == [1] * (call - 1)
+        ev.train(cut)
+        # The table of the epoch that had ended is read first; no group is fitted twice.
+        assert _tables(cut) == [1, 2] and _groups(cut) == _groups(whole)
+        assert _same(_weights(cut), _weights(whole))
+        assert _log(cut)[-1] == _log(whole)[-1]
+
+
+def test_a_state_of_another_fit_is_refused(
+    fit: tuple[Callable[..., Any], list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    args, _ = fit
+    # A trial of two groups leaves its state: the whole fit does not go on from it.
+    ev.train(args("t", groups=2))
+    with pytest.raises(SystemExit, match="another fit.*groups"):
+        ev.train(args("t"))
+    ev.train(args("t", groups=2))
+    # Other targets.
+    ev.train(args("u", lambdas="1", epochs=1))
+    with pytest.raises(SystemExit, match="another fit.*epochs, lambdas"):
+        ev.train(args("u"))
+    # Chunks added since the fit began: other chunks would be fitted and held out.
+    cut = args("v")
+    back = _stop_at(monkeypatch, "fit_group", 3)
+    with pytest.raises(KeyboardInterrupt):
+        ev.train(cut)
+    back()
+    (cut.data / "data" / "chunk-00011.npz").write_bytes(b"")
+    with pytest.raises(SystemExit, match="another fit.*fit, held"):
+        ev.train(cut)
+    # A state saved without its plan (an older program's) is refused too.
+    path = cut.out / "ev-v.state.pt"
+    saved = torch.load(path, weights_only=False)
+    del saved["plan"]
+    torch.save(saved, path)
+    (cut.data / "data" / "chunk-00011.npz").unlink()
+    with pytest.raises(SystemExit, match="another fit"):
+        ev.train(cut)

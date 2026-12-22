@@ -24,7 +24,8 @@ difference between two ways of deciding is steadier than either result.
 
 Run from a frozen package as `evmove_gen.py`. Deals are played in rounds of `--round`;
 `rounds-<tag>/round-<k>.npz` holds a round's results and a round already written is
-skipped, so the same command goes on after a stop. `match-<tag>.json` holds, for every way
+skipped, so the same command goes on after a stop; rounds played with other ways, other
+players or another model file are refused. `match-<tag>.json` holds, for every way
 of deciding, the tested seat's mean points, how often it won, gave another seat its winning
 tile or saw nobody win, and how often its move was not the network's first choice; and for
 every two ways the mean difference of the points on the same deals with its standard error
@@ -45,6 +46,7 @@ are refused, so no deal of the match was fitted.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import sys
@@ -418,6 +420,67 @@ def table(rec: Rec) -> str:
     return "\n".join(lines)
 
 
+# ----- rounds on disk --------------------------------------------------------------------
+
+
+def file_hash(path: Path) -> str:
+    """The SHA-256 of a file's bytes."""
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def play_rounds(
+    folder: Path,
+    meta: Rec,
+    deals: list[tuple[int, int]],
+    size: int,
+    one_round: Callable[[list[tuple[int, int]]], dict[str, np.ndarray]],
+    names: list[str],
+) -> list[dict[str, np.ndarray]]:
+    """`deals` played in rounds of `size` by `one_round`, each round kept in `folder` as
+    `round-<k>.npz`. A round that is there with exactly its deals is read, not played again.
+    `meta` names the match (ways, players, model): a folder that holds the rounds of another
+    match is refused."""
+    folder.mkdir(parents=True, exist_ok=True)
+    note = folder / "meta.json"
+    if note.exists() and json.loads(note.read_text(encoding="utf-8")) != meta:
+        raise SystemExit(f"{folder} holds the rounds of another match: use a new --tag")
+    note.write_text(json.dumps(meta), encoding="utf-8")
+    rounds: list[dict[str, np.ndarray]] = []
+    t0 = time.perf_counter()
+    for r, lo in enumerate(range(0, len(deals), size)):
+        part = deals[lo : lo + size]
+        path = folder / f"round-{r:04d}.npz"
+        if path.exists():
+            with np.load(path) as z:
+                got = {key: z[key] for key in z.files}
+            # A round of other deals (the match was made longer since) is played again.
+            if np.array_equal(got["seed"], [d[0] for d in part]) and np.array_equal(
+                got["seat"], [d[1] for d in part]
+            ):
+                rounds.append(got)
+                continue
+        t1 = time.perf_counter()
+        got = one_round(part)
+        tmp = path.with_suffix(".tmp.npz")
+        np.savez_compressed(tmp, **got)  # type: ignore[arg-type]
+        tmp.replace(path)
+        rounds.append(got)
+        means = " ".join(
+            f"{name} {got['points'][:, k].mean():+.2f}" for k, name in enumerate(names)
+        )
+        print(
+            f"{time.strftime('%H:%M:%S')} round {r}: {len(part)} deals in "
+            f"{time.perf_counter() - t1:.0f} s ({means}); "
+            f"{sum(len(x['seed']) for x in rounds)} deals, {time.perf_counter() - t0:.0f} s",
+            flush=True,
+        )
+    return rounds
+
+
 # ----- the networks ----------------------------------------------------------------------
 
 
@@ -510,37 +573,17 @@ def main() -> None:
     last = args.seed0 + args.hands - 1
     if args.seed0 in PRACTICE or last in PRACTICE or (args.seed0 < PRACTICE[0] <= last):
         raise SystemExit("the deals' seeds meet the practice hands' range")
-    folder = args.out / f"rounds-{args.tag}"
-    folder.mkdir(parents=True, exist_ok=True)
     note = {k: (str(v) if isinstance(v, Path) else v) for k, v in vars(args).items()}
     # The rounds of one folder are one match: the same deals, ways, players and model.
-    same = {k: note[k] for k in ("ways", "others", "seed0", "round", "model")}
-    meta = folder / "meta.json"
-    if meta.exists() and json.loads(meta.read_text(encoding="utf-8")) != same:
-        raise SystemExit(f"{folder} holds the rounds of another match: use a new --tag")
-    meta.write_text(json.dumps(same), encoding="utf-8")
-    t0 = time.perf_counter()
-    rounds: list[dict[str, np.ndarray]] = []
-    for r, lo in enumerate(range(0, args.hands, args.round)):
-        path = folder / f"round-{r:04d}.npz"
-        if path.exists():
-            with np.load(path) as z:
-                rounds.append({key: z[key] for key in z.files})
-            continue
-        t1 = time.perf_counter()
-        deals = [(args.seed0 + j, j % 4) for j in range(lo, min(lo + args.round, args.hands))]
-        got = play(deals, ways, HkState, rows_of, logits_of, figures_of, args.others, args.batch)
-        tmp = path.with_suffix(".tmp.npz")
-        np.savez_compressed(tmp, **got)  # type: ignore[arg-type]
-        tmp.replace(path)
-        rounds.append(got)
-        means = " ".join(f"{w.name} {got['points'][:, k].mean():+.2f}" for k, w in enumerate(ways))
-        print(
-            f"{time.strftime('%H:%M:%S')} round {r}: {len(deals)} deals in "
-            f"{time.perf_counter() - t1:.0f} s ({means}); "
-            f"{sum(len(x['seed']) for x in rounds)} deals, {time.perf_counter() - t0:.0f} s",
-            flush=True,
-        )
+    meta = {k: note[k] for k in ("ways", "others", "seed0", "round", "model")}
+    meta["model_sha256"] = file_hash(args.model) if needs_model else None
+    deals = [(args.seed0 + j, j % 4) for j in range(args.hands)]
+
+    def one_round(part: list[tuple[int, int]]) -> dict[str, np.ndarray]:
+        return play(part, ways, HkState, rows_of, logits_of, figures_of, args.others, args.batch)
+
+    folder = args.out / f"rounds-{args.tag}"
+    rounds = play_rounds(folder, meta, deals, args.round, one_round, [w.name for w in ways])
     rec = {"args": note, **summary(rounds, ways)}
     out = args.out / f"match-{args.tag}.json"
     out.write_text(json.dumps(rec, indent=1), encoding="utf-8")
