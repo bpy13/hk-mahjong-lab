@@ -12,7 +12,9 @@ the tested seat's final points are compared.
     ev>E/M/L  the same with one margin for each stage of a hand (early, middle, late);
               `inf` is a stage in which the first choice always plays (`ev>0/2/inf`)
     search    the lab's search on top of the network (`--search <netsearch spec>`, the
-              agent of `crates/search/src/netsearch.rs`; the app's expert is one setting)
+              agent of `crates/search/src/netsearch.rs`; the app's expert is one setting).
+              Its network file must be the benchmark network's export (`drawluck.NET`)
+              byte for byte and it may have no time limit (`ms=`): see `search_files`
 
 The three other seats play the benchmark network: sampled at temperature 1 as in the
 practice hands (`--others sample`, the play the EV model was taught on) or its first choice
@@ -29,11 +31,11 @@ difference between two ways of deciding is steadier than either result.
 Run from a frozen package as `evmove_gen.py`. Deals are played in rounds of `--round`;
 `rounds-<tag>/round-<k>.npz` holds a round's results and a round already written is
 skipped, so the same command goes on after a stop; rounds played with other ways, other
-players or another model file are refused. `match-<tag>.json` holds, for every way
-of deciding, the tested seat's mean points, how often it won, gave another seat its winning
-tile or saw nobody win, and how often its move was not the network's first choice; and for
-every two ways the mean difference of the points on the same deals with its standard error
-and 95 % range.
+players, another model file or other search files are refused. `match-<tag>.json` holds,
+for every way of deciding, the tested seat's mean points, how often it won, gave another
+seat its winning tile or saw nobody win, and how often its move was not the network's
+first choice; and for every two ways the mean difference of the points on the same deals
+with its standard error and 95 % range.
 
 `--practice <generator folder>` is a self-check in place of a match: hands of that folder's
 first chunk are played again with `sample` in every seat and must end as the stored hands
@@ -476,6 +478,30 @@ def file_hash(path: Path) -> str:
     return h.hexdigest()
 
 
+def search_files(spec: str, net: Path) -> dict[str, str | None]:
+    """The SHA-256 of the files a netsearch spec names (`path=` its network, `belief=` its
+    hand reading), once the search may stand beside the other ways of a match: its network
+    must be the benchmark network's export `net` byte for byte (a search on another network
+    measures the two networks' difference as well), and it may carry no time limit (`ms=`
+    lets the PC's load decide how far a search gets)."""
+    options: dict[str, str] = {}
+    for part in spec.partition(":")[2].split(","):
+        key, eq, value = part.partition("=")
+        if eq:
+            options[key] = value
+    if "ms" in options:
+        raise SystemExit("a search with a time limit (ms=) follows the PC's load: leave it out")
+    if "path" not in options:
+        raise SystemExit("the search's spec names no network (path=)")
+    found = file_hash(Path(options["path"]))
+    if found != file_hash(net):
+        raise SystemExit(
+            f"the search's network {options['path']} is not the benchmark network's export {net}"
+        )
+    belief = options.get("belief")
+    return {"path": found, "belief": file_hash(Path(belief)) if belief else None}
+
+
 def play_rounds(
     folder: Path,
     meta: Rec,
@@ -631,9 +657,13 @@ def main() -> None:
         raise SystemExit("--model is needed for the ways that read the EV model")
     rows_of, logits_of, figures_of = players(args.model if needs_model else None, args.device)
     search_of = None
+    search_hashes = None
     if args.practice is None and any(w.kind == "search" for w in ways):
         if not args.search:
             raise SystemExit("--search is needed for the way `search`")
+        from mahjong import drawluck
+
+        search_hashes = search_files(args.search, Path(drawluck.NET))
         search_of = searcher(args.search, args.search_threads or args.threads)
     device = torch.device(args.device)
     gap = hg.check_net(hg.load_net(device), device, list(range(args.seed0, args.seed0 + 64)))
@@ -653,6 +683,7 @@ def main() -> None:
     meta["model_sha256"] = file_hash(args.model) if needs_model else None
     if search_of is not None:
         meta["search"] = args.search
+        meta["search_sha256"] = search_hashes
     deals = [(args.seed0 + j, j % 4) for j in range(args.hands)]
 
     def one_round(part: list[tuple[int, int]]) -> dict[str, np.ndarray]:

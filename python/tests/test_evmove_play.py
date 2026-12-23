@@ -576,3 +576,22 @@ def test_a_files_hash_follows_its_bytes(tmp_path: Path) -> None:
     c.write_bytes(b"x" * 2_499_999 + b"y")
     assert pl.file_hash(a) == pl.file_hash(b) != pl.file_hash(c)
     assert len(pl.file_hash(a)) == 64
+
+
+def test_a_search_reads_the_benchmark_network_and_has_no_time_limit(tmp_path: Path) -> None:
+    net, same, other, hands = (
+        tmp_path / f"{name}.mjnn" for name in ("net", "same", "other", "hands")
+    )
+    net.write_bytes(b"the benchmark network")
+    same.write_bytes(b"the benchmark network")
+    other.write_bytes(b"a later hour of the training")
+    hands.write_bytes(b"a hand reading")
+    got = pl.search_files(f"netsearch:path={same},candidates=2,belief={hands},weights=1", net)
+    assert got == {"path": pl.file_hash(net), "belief": pl.file_hash(hands)}
+    assert pl.search_files(f"netsearch:path={same},candidates=2", net)["belief"] is None
+    with pytest.raises(SystemExit, match="not the benchmark network"):
+        pl.search_files(f"netsearch:path={other},candidates=2", net)
+    with pytest.raises(SystemExit, match="time limit"):
+        pl.search_files(f"netsearch:path={same},candidates=2,ms=250", net)
+    with pytest.raises(SystemExit, match="names no network"):
+        pl.search_files("netsearch:candidates=2,samples=64", net)
