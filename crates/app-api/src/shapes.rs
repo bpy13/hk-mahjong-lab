@@ -592,6 +592,47 @@ pub struct PositionJson {
     pub result: Option<Value>,
 }
 
+/// The part of a `SeatView` that `grade_view` reads. A view carries more; nothing
+/// hidden from the seat is needed, `seed` only starts the search's random numbers.
+#[derive(Deserialize, Clone, Debug)]
+pub struct SeatViewJson {
+    pub seat: usize,
+    #[serde(default)]
+    pub rules: Option<Value>,
+    #[serde(default)]
+    pub seed: u64,
+    pub wall_remaining: usize,
+    pub hand: Vec<String>,
+    #[serde(default)]
+    pub last_drawn: Option<String>,
+    #[serde(default)]
+    pub passed_win_lock: Vec<String>,
+    pub bonus: [Vec<String>; 4],
+    pub river: Vec<RiverJson>,
+    #[serde(default)]
+    pub claim: Option<ClaimJson>,
+    pub history: Vec<SeenTurnJson>,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+pub struct RiverJson {
+    pub from_hand: bool,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+pub struct ClaimJson {
+    pub tile: String,
+    pub from: usize,
+}
+
+/// A [`TurnJson`] as a seat sees it: no action for a declaration it may not see yet.
+#[derive(Deserialize, Clone, Debug)]
+pub struct SeenTurnJson {
+    pub player: usize,
+    #[serde(default)]
+    pub action: Option<ActionJson>,
+}
+
 fn api_version() -> u32 {
     API_VERSION
 }

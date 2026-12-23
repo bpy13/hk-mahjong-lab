@@ -54,6 +54,7 @@ numbers. Native Rust uses `mahjong_app_api::Api` with the same methods.
 | `hint_net(game_id, seat)` | as `hint` | `Hint` with one move, the `set_net` network's, and `by: "net"`; no search (`score`, `win_rate` null, `samples` 0), the move's position reasons and the usual study extras (hk-games D139); `error.no_net` until `set_net` |
 | `review(game_id, seat, budget_ms)` | — | `{items: [ReviewItem], seat, by, complete, budget_used_ms}` |
 | `grade(position, action, budget_ms)` | `Position`, `Action` | `Grade` |
+| `grade_view(view, action, budget_ms)` | the `SeatView` of the seat to act, `Action` | the `Grade` that `grade` gives for the same position and `seed`, from what the seat knows (no wall, no other hand): for a hand still being played. The flower choice is `error.bad_position` |
 | `grade_net(position, action, budget_ms)` | as `grade` | `Grade` whose `best` is the `set_net` network's move: `best` grade exactly when `action` is that move; the loss is the search's points between the two (hk-games D139, the game review); `error.no_net` until `set_net` |
 | `snapshot(game_id)` | — | `Position` |
 | `restore(position)` | `Position` | `{game_id}` |

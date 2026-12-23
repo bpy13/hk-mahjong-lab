@@ -1311,3 +1311,50 @@ fn network_search_timing() {
     println!("expert ms: median {} max {}", expert[10], expert[19]);
     println!("hint (steady) ms: median {} max {}", hint[10], hint[19]);
 }
+
+/// Everything of a grade but the time it took.
+fn untimed(s: &str) -> Value {
+    let mut v = ok(s);
+    v.as_object_mut().unwrap().remove("budget_used_ms");
+    v
+}
+
+#[test]
+fn a_grade_from_the_seats_view_is_the_grade_from_the_whole_hand() {
+    let (_cpu, mut api) = shared();
+    ok(&api.set_net(&app_net_bytes().unwrap_or_else(test_net_bytes)));
+    let id = new_game(&mut api, 100);
+    let (mut turns, mut windows) = (0, 0);
+    for n in 0.. {
+        let legal = ok(&api.legal_actions(&id));
+        let actions = legal["actions"].as_array().unwrap();
+        if actions.is_empty() {
+            break;
+        }
+        // The last legal move of a few decisions, graded both ways.
+        let turn = legal["phase"] == "turn";
+        let count = if turn { &mut turns } else { &mut windows };
+        if n % 6 == 5 && legal["phase"] != "flower" && *count < 3 {
+            *count += 1;
+            let action = actions.last().unwrap().to_string();
+            let whole = untimed(&api.grade(&ok(&api.snapshot(&id)).to_string(), &action, 0));
+            let mut view = ok(&api.view(&id, legal["seat"].as_u64().unwrap() as usize));
+            let mine = untimed(&api.grade_view(&view.to_string(), &action, 0));
+            assert_eq!(mine, whole, "decision {n}");
+            if n < 6 {
+                view.as_object_mut().unwrap().remove("seed");
+                ok(&api.grade_view(&view.to_string(), &action, 0));
+            }
+        }
+        let a = ok(&api.bot_action(&id, "medium", 0));
+        ok(&api.apply(&id, &a.to_string()));
+    }
+    assert!(
+        turns == 3 && windows >= 1,
+        "{turns} turns, {windows} windows"
+    );
+    assert_eq!(
+        error_code(&api.grade_view(r#"{"seat": 0}"#, "{}", 0)),
+        "error.bad_json"
+    );
+}
