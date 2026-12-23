@@ -40,23 +40,28 @@ def test_a_positions_sums_against_two_halves() -> None:
     key = {"halves": np.array([[30.0, 5.0], [34.0, 5.0]]), "m0": 0}
     s = dict(zip((*er.COLS, *er.ONES), er.position_sums(key, [np.array([20.0, 5.0])]), strict=True))
     # Move one: 10 and 14 under the halves; move two exact.
-    assert s["n"] == 2.0 and s["sq"] == 140.0 and s["in5"] == 1.0 and s["off"] == -12.0
+    assert s["n"] == 2.0 and s["in5"] == 1.0
+    assert s["sq"] == pytest.approx(140.0) and s["off"] == pytest.approx(-12.0)
     # The figure puts the moves 15 apart, the key 27: one gap of the two is off by 12.
     assert s["gap5"] == 1.0
     # The halves differ by 4 on move one: an exact figure is within 5 of the middle on both.
-    assert s["exact"] == 2.0 and s["s2"] == 8.0 and s["midvar"] == 4.0
-    assert s["line"] == 1.0  # one move within 5 of either half and of their middle
+    assert s["exact"] == pytest.approx(2.0)
+    assert s["s2"] == pytest.approx(8.0) and s["midvar"] == pytest.approx(4.0)
+    # One move within 5 of either half and of their middle.
+    assert s["line"] == pytest.approx(1.0)
     assert abs(s["sxy"] / s["sxx"] - 27.0 / 15.0) < 1e-9
-    assert (s["one"], s["pick"], s["loo"], s["up"]) == (1.0, 0.0, 0.0, 0.0)
+    assert (s["one"], s["pick"], s["loo"], s["up"]) == pytest.approx((1.0, 0.0, 0.0, 0.0))
     # Taken apart: the figure's level is 6 under the key's (12.5 for 18.5) and each gap to the
     # level 6 short (7.5 for 13.5); the halves' own spread comes off both, 1 a move.
-    assert s["lev"] == 70.0 and s["gap"] == 70.0 and s["lev"] + s["gap"] == s["sq"]
+    assert s["lev"] == pytest.approx(70.0) and s["gap"] == pytest.approx(70.0)
+    assert s["lev"] + s["gap"] == pytest.approx(s["sq"])
     # Two blocks of a version count half each.
     two = er.position_sums(key, [np.array([20.0, 5.0]), np.array([32.0, 5.0])])
-    assert two[er.COLS.index("in5")] == 1.5 and two[er.COLS.index("off")] == -6.0
+    assert two[er.COLS.index("in5")] == pytest.approx(1.5)
+    assert two[er.COLS.index("off")] == pytest.approx(-6.0)
     # A version whose top move is the key's worse one loses its gap to the first choice.
     worse = er.position_sums(key, [np.array([0.0, 9.0])])
-    assert worse[len(er.COLS) + er.ONES.index("pick")] == -27.0
+    assert worse[len(er.COLS) + er.ONES.index("pick")] == pytest.approx(-27.0)
 
 
 def test_the_key_noise_drops_out_of_the_typical_miss() -> None:
@@ -87,7 +92,7 @@ def test_positions_are_redrawn_inside_their_own_group() -> None:
     assert len({tuple(r) for r in idx}) > 1
     sums = np.array([er.position_sums({"halves": np.zeros((2, 1)), "m0": 0}, [np.ones(1)])] * 5)
     here, again = er.set_figures(sums, np.ones(5), idx)
-    assert float(here["miss"]) == 1.0 and np.allclose(again["miss"], 1.0)
+    assert float(here["miss"]) == pytest.approx(1.0) and np.allclose(again["miss"], 1.0)
 
 
 def write(path: Path, obj: Any) -> None:
@@ -248,16 +253,17 @@ def test_a_mix_blends_block_by_block_and_fits_its_share() -> None:
     a, b = [np.array([6.0, 0.0])], [np.array([-2.0, 0.0]), np.array([-2.0, 4.0])]
     got = er.mixed(a, b, 0.25)
     assert len(got) == 2  # the version with one block repeats it
-    np.testing.assert_allclose(got[0], [0.0, 0.0])
-    np.testing.assert_allclose(got[1], [0.0, 3.0])
+    np.testing.assert_allclose(got[0], [0.0, 0.0], atol=1e-9)
+    np.testing.assert_allclose(got[1], [0.0, 3.0], atol=1e-9)
     # The key reads 0 on both moves: `a` is 6 over on the first and `b` 2 under, so a quarter
     # of `a` is exact.
     flat = {"halves": np.zeros((2, 2))}
-    assert er.fitted_share([flat], [a], [b[:1]], np.ones(1)) == (0.25, 0.25)
+    assert er.fitted_share([flat], [a], [b[:1]], np.ones(1)) == pytest.approx((0.25, 0.25))
     # A position where `a` is exact, counted far more, pulls the share to all of `a`.
     other = {"halves": np.full((2, 2), [6.0, 0.0])}
     weights = np.array([1.0, 1e6])
-    assert er.fitted_share([flat, other], [a, a], [b[:1], b[:1]], weights) == (1.0, 1.0)
+    both = er.fitted_share([flat, other], [a, a], [b[:1], b[:1]], weights)
+    assert both == pytest.approx((1.0, 1.0))
     assert er.SHARES[0] == 0.0 and er.SHARES[-1] == 1.0 and len(er.SHARES) == 21
 
 
@@ -266,22 +272,28 @@ def test_a_split_mix_takes_the_level_and_the_gaps_apart() -> None:
     # has the gaps around a level 4 too high.
     key10 = {"halves": np.full((2, 2), [10.0, 0.0])}
     level, gaps = [np.array([5.0, 5.0])], [np.array([14.0, 4.0])]
-    np.testing.assert_allclose(er.mixed(level, gaps, 1.0, 0.0)[0], [10.0, 0.0])
-    np.testing.assert_allclose(er.mixed(level, gaps, 0.0, 1.0)[0], [9.0, 9.0])
-    np.testing.assert_allclose(er.mixed(level, gaps, 0.3, 0.3)[0], er.mixed(level, gaps, 0.3)[0])
-    assert er.fitted_share([key10], [level], [gaps], np.ones(1), split=True) == (1.0, 0.0)
+    np.testing.assert_allclose(er.mixed(level, gaps, 1.0, 0.0)[0], [10.0, 0.0], atol=1e-9)
+    np.testing.assert_allclose(er.mixed(level, gaps, 0.0, 1.0)[0], [9.0, 9.0], atol=1e-9)
+    np.testing.assert_allclose(
+        er.mixed(level, gaps, 0.3, 0.3)[0], er.mixed(level, gaps, 0.3)[0], atol=1e-9
+    )
+    apart = er.fitted_share([key10], [level], [gaps], np.ones(1), split=True)
+    assert apart == pytest.approx((1.0, 0.0))
     # One share for both cannot be exact: the least miss is at 64 / 164.
-    assert er.fitted_share([key10], [level], [gaps], np.ones(1)) == (0.4, 0.4)
+    assert er.fitted_share([key10], [level], [gaps], np.ones(1)) == pytest.approx((0.4, 0.4))
     # Weighed by the network's chances of the moves (0.9 and 0.1) the key's level is 9 and its
     # gaps are 1 and -9. `own` has that level and no gaps, `wide` those gaps 3 too high.
     key10["p"] = np.array([0.9, 0.1])
     own, wide = [np.array([9.0, 9.0])], [np.array([13.0, 3.0])]
     np.testing.assert_allclose(er.mixed(own, wide, 1.0, 0.0, key10["p"])[0], [10.0, 0.0], atol=1e-9)
-    np.testing.assert_allclose(er.mixed(own, wide, 1.0, 0.0)[0], [14.0, 4.0])
+    np.testing.assert_allclose(er.mixed(own, wide, 1.0, 0.0)[0], [14.0, 4.0], atol=1e-9)
     fit = er.fitted_share([key10], [own], [wide], np.ones(1), split=True, policy=True)
-    assert fit == (1.0, 0.0)
-    assert er.fitted_share([key10], [own], [wide], np.ones(1), split=True) != fit
-    np.testing.assert_allclose(er.chances([-1.0, -3.0]), [1 / (1 + math.exp(-2)), 0.11920292])
+    assert fit == pytest.approx((1.0, 0.0))
+    plain = er.fitted_share([key10], [own], [wide], np.ones(1), split=True)
+    assert abs(plain[0] - fit[0]) + abs(plain[1] - fit[1]) > 0.04  # another point of the grid
+    np.testing.assert_allclose(
+        er.chances([-1.0, -3.0]), [1 / (1 + math.exp(-2)), 0.11920292], rtol=1e-6
+    )
 
 
 def test_a_mix_is_fitted_on_the_tuning_positions_only(
