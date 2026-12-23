@@ -9,6 +9,8 @@ the tested seat's final points are compared.
     first     the benchmark network's first choice
     sample    the benchmark network sampled at temperature 1, the practice hands' player
     ev>M      the first choice, unless the EV model puts another move M points or more above
+    ev>E/M/L  the same with one margin for each stage of a hand (early, middle, late);
+              `inf` is a stage in which the first choice always plays (`ev>0/2/inf`)
 
 The three other seats play the benchmark network: sampled at temperature 1 as in the
 practice hands (`--others sample`, the play the EV model was taught on) or its first choice
@@ -142,7 +144,9 @@ class Way:
 
     name: str
     kind: str
-    margin: float = 0.0
+    #: For an `ev` way: the lead the EV model's move needs over the first choice in the
+    #: early, the middle and the late stage; infinite where the first choice always plays.
+    margins: tuple[float, float, float] = (0.0, 0.0, 0.0)
 
     @property
     def reads_ev(self) -> bool:
@@ -150,7 +154,7 @@ class Way:
 
 
 def ways_of(text: str) -> list[Way]:
-    """`ev,first,sample,ev>3` as ways of deciding."""
+    """`ev,first,sample,ev>3,ev>0/2/inf` as ways of deciding."""
     ways = []
     for name in (part.strip() for part in text.split(",")):
         if name in ("first", "sample"):
@@ -158,7 +162,15 @@ def ways_of(text: str) -> list[Way]:
         elif name == "ev":
             ways.append(Way(name, "ev"))
         elif name.startswith("ev>"):
-            ways.append(Way(name, "ev", float(name[3:])))
+            try:
+                margins = [float(part) for part in name[3:].split("/")]
+            except ValueError:
+                raise SystemExit(f"unknown way of deciding: {name!r}") from None
+            if len(margins) == 1:
+                margins = margins * 3
+            if len(margins) != 3 or not all(m >= 0 for m in margins):
+                raise SystemExit(f"unknown way of deciding: {name!r}")
+            ways.append(Way(name, "ev", (margins[0], margins[1], margins[2])))
         else:
             raise SystemExit(f"unknown way of deciding: {name!r}")
     if len({w.name for w in ways}) != len(ways) or not ways:
@@ -296,8 +308,14 @@ def play(
                     out["draws"][g.way] += 1
                     out["repeats"][g.way] += seen > 0
                 pick[at] = sampled(logits[at], unit(keys, repeat))
+            # The margin of each game's way at its stage; the EV model is read at the
+            # tested seat's decisions where that margin can be met.
+            need = np.array([ways[g.way].margins[stage_of(g.disc)] for g in games])
             reads = np.array(
-                [own and ways[g.way].reads_ev for own, g in zip(mine, games, strict=True)]
+                [
+                    own and ways[g.way].reads_ev and np.isfinite(m)
+                    for own, g, m in zip(mine, games, need, strict=True)
+                ]
             )
             if reads.any():
                 assert figures_of is not None
@@ -305,8 +323,8 @@ def play(
                 q = masked(
                     np.asarray(figures_of(x[at]), dtype=np.float64), [part_legal[t] for t in at]
                 )
-                for margin in {ways[games[t].way].margin for t in at}:
-                    sel = np.array([ways[games[t].way].margin == margin for t in at])
+                for margin in set(need[at].tolist()):
+                    sel = need[at] == margin
                     chosen = ev_pick(q[sel], first[at[sel]], margin)
                     pick[at[sel]] = chosen
                     rows = np.flatnonzero(sel)

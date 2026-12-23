@@ -114,16 +114,24 @@ def test_the_ev_move_needs_its_margin_over_the_first_choice() -> None:
 
 def test_the_ways_are_read_from_their_names() -> None:
     ways = pl.ways_of("ev, first,sample,ev>2.5")
-    assert [(w.name, w.kind, w.margin) for w in ways] == [
-        ("ev", "ev", 0.0),
-        ("first", "first", 0.0),
-        ("sample", "sample", 0.0),
-        ("ev>2.5", "ev", 2.5),
+    inf = float("inf")
+    assert [(w.name, w.kind, w.margins) for w in ways] == [
+        ("ev", "ev", (0.0, 0.0, 0.0)),
+        ("first", "first", (0.0, 0.0, 0.0)),
+        ("sample", "sample", (0.0, 0.0, 0.0)),
+        ("ev>2.5", "ev", (2.5, 2.5, 2.5)),
     ]
     assert [w.reads_ev for w in ways] == [True, False, False, True]
-    for bad in ("", "ev,ev", "best"):
+    staged = pl.ways_of("ev>0/2/inf,ev>inf/0/1.5")
+    assert [(w.name, w.kind, w.margins) for w in staged] == [
+        ("ev>0/2/inf", "ev", (0.0, 2.0, inf)),
+        ("ev>inf/0/1.5", "ev", (inf, 0.0, 1.5)),
+    ]
+    for bad in ("", "ev,ev", "best", "evx", "ev>", "ev>1/2", "ev>1/2/3/4", "ev>a/1/2", "ev>-1"):
         with pytest.raises(SystemExit):
             pl.ways_of(bad)
+    with pytest.raises(SystemExit):
+        pl.ways_of("ev>nan/0/0")
 
 
 class Watched:
@@ -182,6 +190,52 @@ def test_the_ev_model_is_asked_at_the_tested_seats_decisions_only() -> None:
     assert (got["repeats"] <= got["draws"]).all()
     with pytest.raises(ValueError, match="reads the EV model"):
         pl.play(deals[:1], WAYS, HkState, _rows, _logits, None)
+
+
+def test_a_way_with_a_margin_a_stage_reads_the_model_where_it_can_be_met() -> None:
+    asked: list[np.ndarray] = []
+
+    def figures(x: np.ndarray) -> np.ndarray:
+        asked.append(x.copy())
+        return _high_code(x)
+
+    ways = pl.ways_of(
+        "ev,first,ev>0/inf/inf,ev>inf/0/inf,ev>inf/inf/0,ev>0/0/inf,ev>1e9/inf/inf,ev>0/1e9/inf"
+    )
+    deals = [(70_000_150 + j, j % 4) for j in range(10)]
+    got = pl.play(deals, ways, HkState, _rows, _logits, figures)
+    # Every stage is met in the first choice's games, so each way is put to the test.
+    assert (got["asked"][:, 1].sum(0) > 0).all()
+    for k, allowed in ((2, (0,)), (3, (1,)), (4, (2,)), (5, (0, 1))):
+        barred = [s for s in range(3) if s not in allowed]
+        # Where it may not read, it plays the first choice and counts no lead.
+        assert got["differ"][:, k][:, barred].sum() == 0 and got["lead"][:, k][:, barred].sum() == 0
+        assert got["differ"][:, k][:, list(allowed)].sum() > 0
+        assert (got["asked"][:, k].sum(1) > 0).all()
+    # The model is read once for each decision at which a way's margin can be met.
+    reading = sum(
+        got["asked"][:, k][:, [s for s in range(3) if np.isfinite(ways[k].margins[s])]].sum()
+        for k in (0, 2, 3, 4, 5, 6, 7)
+    )
+    assert sum(len(x) for x in asked) == reading
+    # A way of the early stage is the plain way's game until the early stage ends, and the
+    # first choice's game from its last early change on; a way of the late stage is the
+    # first choice's game until the late stage begins.
+    assert np.array_equal(got["asked"][:, 2][:, 0], got["asked"][:, 0][:, 0])
+    assert np.array_equal(got["differ"][:, 2][:, 0], got["differ"][:, 0][:, 0])
+    assert np.array_equal(got["asked"][:, 4][:, :2], got["asked"][:, 1][:, :2])
+    assert np.array_equal(got["asked"][:, 5][:, :2], got["asked"][:, 0][:, :2])
+    # A margin never met in its stage leaves the first choice's very game, and one never
+    # met in the middle the game of the way that reads early only.
+    for key in ("points", "won", "dealt", "drawn", "moves"):
+        assert np.array_equal(got[key][:, 6], got[key][:, 1]), key
+        assert np.array_equal(got[key][:, 7], got[key][:, 2]), key
+    assert got["differ"][:, 6].sum() == 0 and got["lead"][:, 6].sum() == 0
+    assert got["differ"][:, 7][:, 1:].sum() == 0
+    # The plain ways play as they do without the staged ones beside them.
+    plain = pl.play(deals, ways[:2], HkState, _rows, _logits, _high_code)
+    for key in ("points", "moves", "asked", "differ", "lead"):
+        assert np.array_equal(plain[key], got[key][:, :2]), key
 
 
 def test_games_of_a_deal_run_alike_until_the_tested_seat_parts_them() -> None:
