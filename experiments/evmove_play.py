@@ -18,8 +18,12 @@ the tested seat's final points are compared.
 
 The three other seats play the benchmark network: sampled at temperature 1 as in the
 practice hands (`--others sample`, the play the EV model was taught on) or its first choice
-(`--others first`). Every seat declares a legal win and plays a single legal move, as the
-practice hands do. The tested seat is the deal's number modulo four.
+(`--others first`). Two more kinds of other seats ask whether a result leans on those
+players: an EV rule in every other seat (`--others 'ev>2'`: the table when all four use the
+rule) and a rule-based bot of the lab, which the EV model never met (`--others bot:value`;
+the bots of `crates/search/src/bots.rs` see their own seat only). Every seat declares a
+legal win and plays a single legal move, as the practice hands do. The tested seat is the
+deal's number modulo four.
 
 The games of one deal share the wall and every random number (one uniform number a seat,
 phase, wall count and number of melds, and a new one each time those four repeat in a
@@ -191,6 +195,24 @@ def ways_of(text: str) -> list[Way]:
     return ways
 
 
+def others_of(text: str) -> Way:
+    """The other seats' way of deciding: `sample` or `first` (the benchmark network), an EV
+    rule (`ev`, `ev>M`, `ev>E/M/L`: the EV model read as the tested seat reads it) or
+    `bot:<name>`, a rule-based bot of the lab by its name (`bot:value`). A spec with
+    options is refused: a search or a network asked this way would read its files again at
+    every decision."""
+    name = text[4:]
+    if text.startswith("bot:") and name and name.replace("-", "").isalnum():
+        return Way(text, "bot")
+    try:
+        (way,) = ways_of(text)
+    except (SystemExit, ValueError):
+        raise ValueError(f"others: {text!r}") from None
+    if way.kind == "search":
+        raise ValueError(f"others: {text!r}")
+    return way
+
+
 def ev_pick(figures: np.ndarray, first: np.ndarray, margin: float) -> np.ndarray:
     """The move with the highest masked figure where it stands `margin` or more above the
     first choice's figure; the first choice elsewhere."""
@@ -240,13 +262,16 @@ def play(
     others: str = "sample",
     batch: int = 4096,
     search_of: Searches | None = None,
+    bot_of: Searches | None = None,
 ) -> dict[str, np.ndarray]:
     """Every deal of `deals` (seed, tested seat) played to the end once for each way.
 
     `rows_of` gives the input rows of the players to act of a list of states, `logits_of`
     the network's move logits and `figures_of` the EV model's points, both for input rows
     and every action code; `search_of` gives the search's moves for a list of states (the
-    way `search`). Returns arrays with a row a deal and a column a way: `points`
+    way `search`) and `bot_of` a bot's moves (other seats of `others` `bot:<name>`); `others`
+    is the other seats' way of deciding (`others_of`). Returns arrays with a row a deal and
+    a column a way: `points`
     (the tested seat's), `won`, `dealt` (it gave another seat its winning tile),
     `drawn` (nobody won), `moves`; with a third axis by stage `asked` (the tested seat's
     decisions with more than one legal move), `differ` (those where it did not play the
@@ -254,12 +279,13 @@ def play(
     choice's, for the ways that read the EV model); and for a deal `seed`, `seat`, and for
     a way `draws` (random numbers drawn) and `repeats` (those drawn for keys met before in
     the game)."""
-    if others not in ("sample", "first"):
-        raise ValueError(f"others: {others!r}")
-    if figures_of is None and any(w.reads_ev for w in ways):
+    other = others_of(others)
+    if figures_of is None and (other.reads_ev or any(w.reads_ev for w in ways)):
         raise ValueError("a way reads the EV model and none is given")
     if search_of is None and any(w.kind == "search" for w in ways):
         raise ValueError("a way asks the search and none is given")
+    if bot_of is None and other.kind == "bot":
+        raise ValueError("the other seats ask a bot and none is given")
     n, k = len(deals), len(ways)
     out: dict[str, np.ndarray] = {
         "seed": np.array([d[0] for d in deals], dtype=np.int64),
@@ -302,14 +328,10 @@ def play(
             logits = masked(np.asarray(logits_of(x), dtype=np.float64), part_legal)
             first = logits.argmax(1)
             mine = np.array([seats[i] == g.seat for i, g in zip(part, games, strict=True)])
-            # A random number where the network is sampled: the other seats, or the tested
-            # seat under `sample`.
-            draws = np.array(
-                [
-                    ways[g.way].kind == "sample" if own else others == "sample"
-                    for own, g in zip(mine, games, strict=True)
-                ]
-            )
+            # Who decides: the game's way at the tested seat, the others' way elsewhere.
+            deciding = [ways[g.way] if own else other for own, g in zip(mine, games, strict=True)]
+            # A random number where the network is sampled.
+            draws = np.array([w.kind == "sample" for w in deciding])
             pick = first.copy()
             if draws.any():
                 at = np.flatnonzero(draws)
@@ -325,14 +347,13 @@ def play(
                     out["draws"][g.way] += 1
                     out["repeats"][g.way] += seen > 0
                 pick[at] = sampled(logits[at], unit(keys, repeat))
-            # The margin of each game's way at its stage; the EV model is read at the
-            # tested seat's decisions where that margin can be met.
-            need = np.array([ways[g.way].margins[stage_of(g.disc)] for g in games])
+            # The margin of each decider at the game's stage; the EV model is read at the
+            # decisions of an EV way where that margin can be met.
+            need = np.array(
+                [w.margins[stage_of(g.disc)] for w, g in zip(deciding, games, strict=True)]
+            )
             reads = np.array(
-                [
-                    own and ways[g.way].reads_ev and np.isfinite(m)
-                    for own, g, m in zip(mine, games, need, strict=True)
-                ]
+                [w.reads_ev and np.isfinite(m) for w, m in zip(deciding, need, strict=True)]
             )
             if reads.any():
                 assert figures_of is not None
@@ -347,18 +368,25 @@ def play(
                     rows = np.flatnonzero(sel)
                     lead = q[rows, chosen] - q[rows, first[at[sel]]]
                     for t, gain in zip(at[sel], lead, strict=True):
-                        g = games[t]
-                        out["lead"][g.deal, g.way, stage_of(g.disc)] += gain
-            asks = [t for t, g in enumerate(games) if mine[t] and ways[g.way].kind == "search"]
-            if asks:
-                assert search_of is not None
-                found = search_of(
+                        # The lead is counted at the tested seat, as `asked` and `differ`.
+                        if mine[t]:
+                            g = games[t]
+                            out["lead"][g.deal, g.way, stage_of(g.disc)] += gain
+            # The search at the tested seat and the bot in the other seats: each with a
+            # seed that follows from the deal and the number of moves made, so the games of
+            # a deal still run alike until the tested seat parts them.
+            for kind, ask_of in (("search", search_of), ("bot", bot_of)):
+                asks = [t for t, w in enumerate(deciding) if w.kind == kind]
+                if not asks:
+                    continue
+                assert ask_of is not None
+                found = ask_of(
                     [games[t].state for t in asks],
                     [search_seed(games[t].seed, games[t].moves) for t in asks],
                 )
                 for t, move in zip(asks, found, strict=True):
                     if move not in part_legal[t]:
-                        raise ValueError(f"the search played {move}, which is not legal")
+                        raise ValueError(f"the {kind} played {move}, which is not legal")
                     pick[t] = move
             for t, (i, g) in enumerate(zip(part, games, strict=True)):
                 moves[i] = int(pick[t])
@@ -603,6 +631,29 @@ def searcher(spec: str, threads: int) -> Searches:
     return search_of
 
 
+def bot(name: str, threads: int) -> Searches:
+    """`bot_of` for the lab's rule-based bot `name` (`mahjong._core.agent_action`, which
+    works on its own copy of the state outside the interpreter's lock), `threads` lists of
+    decisions at a time. A bot sees its own seat only (`crates/search/src/bots.rs`)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from mahjong._core import agent_action
+
+    lanes = max(1, threads)
+    pool = ThreadPoolExecutor(max_workers=lanes)
+
+    def some(pairs: list[tuple[Any, int]]) -> list[int]:
+        return [int(agent_action(state, name, seed)) for state, seed in pairs]
+
+    def bot_of(states: list[Any], seeds: list[int]) -> list[int]:
+        pairs = list(zip(states, seeds, strict=True))
+        size = max(1, -(-len(pairs) // lanes))
+        parts = [pairs[lo : lo + size] for lo in range(0, len(pairs), size)]
+        return [move for part in pool.map(some, parts) for move in part]
+
+    return bot_of
+
+
 def practice_check(
     data: Path, hands: int, new_state: Callable[[int], Any], rows_of: Rows, logits_of: Figures
 ) -> Rec:
@@ -632,7 +683,9 @@ def main() -> None:
     ap.add_argument("--model", type=Path, help="the EV model's file (ev-<tag>.pt)")
     ap.add_argument("--tag", default="a")
     ap.add_argument("--ways", default="ev,first,sample")
-    ap.add_argument("--others", choices=("sample", "first"), default="sample")
+    ap.add_argument(
+        "--others", default="sample", help="sample, first, an EV rule (ev>2) or bot:<name>"
+    )
     ap.add_argument("--hands", type=int, default=20000, help="deals played")
     ap.add_argument("--seed0", type=int, default=60_000_000)
     ap.add_argument("--round", type=int, default=1000, help="deals played in lockstep")
@@ -652,10 +705,17 @@ def main() -> None:
 
     torch.set_num_threads(args.threads)
     ways = ways_of(args.ways)
-    needs_model = args.practice is None and any(w.reads_ev for w in ways)
+    try:
+        other = others_of(args.others)
+    except ValueError:
+        raise SystemExit(f"unknown --others: {args.others!r}") from None
+    needs_model = args.practice is None and (other.reads_ev or any(w.reads_ev for w in ways))
     if needs_model and args.model is None:
         raise SystemExit("--model is needed for the ways that read the EV model")
     rows_of, logits_of, figures_of = players(args.model if needs_model else None, args.device)
+    bot_of = None
+    if args.practice is None and other.kind == "bot":
+        bot_of = bot(other.name[4:], args.threads)
     search_of = None
     search_hashes = None
     if args.practice is None and any(w.kind == "search" for w in ways):
@@ -688,7 +748,16 @@ def main() -> None:
 
     def one_round(part: list[tuple[int, int]]) -> dict[str, np.ndarray]:
         return play(
-            part, ways, HkState, rows_of, logits_of, figures_of, args.others, args.batch, search_of
+            part,
+            ways,
+            HkState,
+            rows_of,
+            logits_of,
+            figures_of,
+            args.others,
+            args.batch,
+            search_of,
+            bot_of,
         )
 
     folder = args.out / f"rounds-{args.tag}"

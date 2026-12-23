@@ -347,6 +347,147 @@ def test_four_tested_seats_of_one_game_share_out_nothing() -> None:
         pl.play(deals[:1], ways, HkState, _rows, _logits, None, others="best")
 
 
+def test_the_other_seats_way_is_read_from_its_name() -> None:
+    assert pl.others_of("first").kind == "first" and pl.others_of("sample").kind == "sample"
+    rule = pl.others_of("ev>0/2/inf")
+    assert rule.reads_ev and rule.margins == (0.0, 2.0, float("inf"))
+    assert pl.others_of("ev").margins == (0.0, 0.0, 0.0)
+    value = pl.others_of("bot:value")
+    assert value.kind == "bot" and value.name == "bot:value" and not value.reads_ev
+    assert pl.others_of("bot:stage-orig").kind == "bot"
+    # No search in the other seats, one way only, and no agent with options (it would read
+    # its files again at every decision).
+    for bad in ("best", "search", "bot", "bot:", "first,ev", "bot:net:path=x.mjnn", "bot:a b", ""):
+        with pytest.raises(ValueError, match="others"):
+            pl.others_of(bad)
+
+
+def _now_and_then(x: np.ndarray) -> np.ndarray:
+    """In place of the EV model: the network's view, but the highest code wherever the
+    number of legal moves is a multiple of three."""
+    out = _logits(x)
+    third = x[:, 1].astype(np.int64) % 3 == 0
+    out[third] = _high_code(x[third])
+    return out
+
+
+def test_other_seats_may_decide_by_the_ev_model() -> None:
+    asked: list[np.ndarray] = []
+
+    def figures(x: np.ndarray) -> np.ndarray:
+        asked.append(x.copy())
+        return _now_and_then(x)
+
+    log: list = []
+    ways = pl.ways_of("first,ev")
+    deals = [(70_000_500 + j, 1) for j in range(6)]
+    got = pl.play(
+        deals, ways, lambda seed: Watched(seed, log), _rows, _logits, figures, others="ev"
+    )
+    rows = np.concatenate(asked)
+    # The model is read at every seat's decisions: at the three other seats in every game,
+    # at the tested seat in the `ev` games only.
+    assert set(rows[:, 0].astype(int)) == {0, 1, 2, 3} and (rows[:, 1] > 1).all()
+    assert (rows[:, 0] == 1).sum() == got["asked"][:, 1].sum() > 20
+    # `asked`, `differ` and `lead` count the tested seat's decisions alone.
+    choices = [
+        legal
+        for legal, _, seat in log
+        if seat == 1 and len(legal) > 1 and not set(legal) & set(pl.WINS)
+    ]
+    assert got["asked"].sum() == len(choices)
+    assert got["differ"][:, 0].sum() == 0 and got["lead"][:, 0].sum() == 0
+    assert got["differ"][:, 1].sum() > 0
+    assert np.array_equal(got["lead"][:, 1] > 0, got["differ"][:, 1] > 0)
+    assert got["draws"].sum() == 0
+    # All four seats under the one rule: a deal is one game whichever seat is tested.
+    deals = [(70_000_520 + j // 4, j % 4) for j in range(24)]
+    one = pl.play(deals, pl.ways_of("ev"), HkState, _rows, _logits, _now_and_then, others="ev")
+    points = one["points"][:, 0].reshape(6, 4)
+    assert (points.sum(1) == 0).all() and (points != 0).any()
+    assert (one["moves"][:, 0].reshape(6, 4) == one["moves"][::4, :1]).all()
+    # It is not the first choice's game.
+    plain = pl.play(deals, pl.ways_of("first"), HkState, _rows, _logits, None, others="first")
+    assert (one["moves"] != plain["moves"]).any()
+    # Other seats whose margin is never met play the games of `first` in the other seats.
+    both = pl.ways_of("first,ev")
+    never = pl.play(deals, both, HkState, _rows, _logits, _now_and_then, others="ev>1e9")
+    first = pl.play(deals, both, HkState, _rows, _logits, _now_and_then, others="first")
+    for key in first:
+        assert np.array_equal(never[key], first[key]), key
+    with pytest.raises(ValueError, match="reads the EV model"):
+        pl.play(deals[:1], pl.ways_of("first"), HkState, _rows, _logits, None, others="ev")
+
+
+def test_other_seats_may_be_a_bot_of_the_lab() -> None:
+    asked: list[tuple[int, int, int]] = []
+
+    def as_the_network(states: list, seeds: list[int]) -> list[int]:
+        for s, seed in zip(states, seeds, strict=True):
+            asked.append((s.current_player(), len(s.legal_actions()), seed))
+        return [
+            int(pl.masked(_logits(_rows([s])), [s.legal_actions()]).argmax(1)[0]) for s in states
+        ]
+
+    ways = pl.ways_of("first,ev")
+    deals = [(70_000_600 + j, 3) for j in range(6)]
+    got = pl.play(
+        deals, ways, HkState, _rows, _logits, _high_code, others="bot:x", bot_of=as_the_network
+    )
+    # A bot that plays the network's first choice plays the games of `first` in its seats.
+    first = pl.play(deals, ways, HkState, _rows, _logits, _high_code, others="first")
+    for key in first:
+        assert np.array_equal(got[key], first[key]), key
+    # It is asked at the other seats' decisions alone, where there is a choice, and its
+    # seed follows from the deal and the moves made.
+    assert len(asked) > 100 and all(seat != 3 and legal > 1 for seat, legal, _ in asked)
+    assert all(0 <= seed < 2**63 for _, _, seed in asked)
+    assert got["draws"].sum() == 0
+    # The lab's own bots in the other seats: the stand-in network's first choice is the
+    # `fast` bot's move, so `bot:fast` plays those games once more, in one lane or three;
+    # another bot plays other games.
+    for lanes in (1, 3):
+        fast = pl.play(
+            deals,
+            ways,
+            HkState,
+            _rows,
+            _logits,
+            _high_code,
+            "bot:fast",
+            bot_of=pl.bot("fast", lanes),
+        )
+        for key in first:
+            assert np.array_equal(fast[key], first[key]), key
+    value = pl.play(
+        deals, ways, HkState, _rows, _logits, _high_code, "bot:value", bot_of=pl.bot("value", 2)
+    )
+    assert (value["moves"] > 0).all() and (value["moves"] != first["moves"]).any()
+    with pytest.raises(ValueError, match="ask a bot"):
+        pl.play(deals[:1], ways, HkState, _rows, _logits, _high_code, others="bot:fast")
+    with pytest.raises(ValueError, match="the bot played 999"):
+        pl.play(
+            deals[:1],
+            ways,
+            HkState,
+            _rows,
+            _logits,
+            _high_code,
+            others="bot:fast",
+            bot_of=lambda states, _: [999] * len(states),
+        )
+
+
+def test_a_bot_answers_in_the_order_asked() -> None:
+    states = [HkState(70_000_700 + j) for j in range(11)]
+    seeds = list(range(11))
+    want = [int(agent_action(s, "value", seed)) for s, seed in zip(states, seeds, strict=True)]
+    for lanes in (1, 4, 20):
+        assert pl.bot("value", lanes)(states, seeds) == want
+    assert pl.bot("value", 4)([], []) == []
+    assert all(move in s.legal_actions() for s, move in zip(states, want, strict=True))
+
+
 class Scripted:
     """A game of three decisions: seat 1 chooses twice at one phase, wall count and number
     of melds, then seat 0 chooses once; the moves played are kept."""
