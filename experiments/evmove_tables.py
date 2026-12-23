@@ -271,8 +271,8 @@ def main() -> None:
     names, others, d, remark = load(args.folder, args.tag)
     if remark:
         print(f"NOTE: {remark}")
-    pairs = [tuple(p.split(":")) for p in args.pairs]
-    print(report(names, others, d, args.base, pairs, args.stages))  # type: ignore[arg-type]
+    pairs = [(one, two) for one, _, two in (p.partition(":") for p in args.pairs)]
+    print(report(names, others, d, args.base, pairs, args.stages))
     if args.across:
         other, *specs = args.across
         other_names, other_seats, e, remark = load(args.folder, other)
