@@ -65,10 +65,15 @@ def check_mask(model: Any) -> None:
 
 def export(model: Any, path: str | Path, int8: bool = False) -> int:
     """Writes the EV model `model` (`evmove.EvNet`) to `path`; returns the file's size in
-    bytes."""
+    bytes. A model that is told the other seats' hands is refused: no player sees them."""
     from mahjong.rl import cnn
 
     check_mask(model)
+    if model.config.get("layout"):
+        raise ValueError(
+            "the model is told the other seats' hands (`evmove.py --layout`): the engine's "
+            "reader has no such inputs"
+        )
     cfg = model.body.cfg
     hp = {
         "channels": cfg.channels,

@@ -178,6 +178,14 @@ def test_a_model_with_another_mask_is_not_exported(files, tmp_path: Path) -> Non
     assert not (tmp_path / "bad.mjnn").exists()
 
 
+def test_a_model_that_is_told_the_other_seats_hands_is_not_exported(files, tmp_path: Path) -> None:
+    blind = files["model"]
+    told = ev.EvNet(blind.config["cfg"], blind.config["hidden"], layout=True)
+    with pytest.raises(ValueError, match="other seats' hands"):
+        ex.export(told, tmp_path / "told.mjnn")
+    assert not (tmp_path / "told.mjnn").exists()
+
+
 def test_the_engine_names_the_inputs_it_does_not_read(files) -> None:
     d = files["dir"]
     for name in ("ev.mjnn", "ev8.mjnn"):

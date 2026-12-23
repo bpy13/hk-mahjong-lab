@@ -5,10 +5,15 @@ network files and runs as a trial on real chunks (the study note)."""
 import argparse
 import importlib.util
 import json
+import os
+import pickle
+import shutil
+import subprocess
 import sys
 from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import Future
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -71,6 +76,7 @@ def _chunk(x: np.ndarray, move: list[int], g: list[float], nxt: list[int], **mor
         "e_move": np.asarray(more.get("e_move", []), dtype=np.uint8),
         "e_g": np.asarray(more.get("e_g", []), dtype=np.float32),
         "e_nxt": np.asarray(more.get("e_nxt", []), dtype=np.int32),
+        "width": np.asarray(x.shape[1], dtype=np.int32),
     }
 
 
@@ -432,13 +438,15 @@ def test_a_chunk_that_does_not_replay_is_refused(
 # ----- the whole fit: restarts, the seed, another fit's state -------------------------------
 
 
-def _toy(seed: int, n: int = 60) -> dict:
+def _toy(seed: int, n: int = 60, layout: bool = False) -> dict:
     """A chunk of `n` rows in five lines (a line's rows follow each other and end with one
-    result) and twelve branch samples."""
+    result) and twelve branch samples. With `layout` every row ends with other seats' hands."""
     rng = np.random.default_rng(seed)
-    x = np.zeros((n, ev.INPUTS), dtype=np.float32)
+    x = np.zeros((n, ev.INPUTS + (ev.OPP if layout else 0)), dtype=np.float32)
     for row in x:
         row[rng.choice(ev.INPUTS, 30, replace=False)] = 1.0
+        if layout:
+            row[ev.INPUTS + rng.choice(ev.OPP, 12, replace=False)] = 0.25 * rng.integers(1, 5, 12)
     last: dict[int, int] = {}
     nxt = [-1] * n
     g = [0.0] * n
@@ -498,16 +506,17 @@ def fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Callable[..., 
     made: list[str] = []
     asked.clear()
 
-    def rows(path: str, *more: Any) -> dict:
+    def rows(path: str, *more: Any, layout: bool = False) -> dict:
         made.append(Path(path).name)
         asked.append(more[2:])
-        return _toy(int(Path(path).stem[-5:]) + 10)
+        return _toy(int(Path(path).stem[-5:]) + 10, layout=layout)
+
+    def fresh(ckpt: Path, hidden: int = 256, layout: bool = False) -> Any:
+        return ev.EvNet(TINY, 16, layout)
 
     monkeypatch.setattr(ev, "chunk_rows", rows)
     monkeypatch.setattr(ev, "ProcessPoolExecutor", _Pool)
-    monkeypatch.setattr(
-        ev.EvNet, "fresh", staticmethod(lambda ckpt, hidden=256: ev.EvNet(TINY, 16))
-    )
+    monkeypatch.setattr(ev.EvNet, "fresh", staticmethod(fresh))
 
     def args(tag: str, **more: Any) -> argparse.Namespace:
         base: dict[str, Any] = {
@@ -540,6 +549,8 @@ def fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Callable[..., 
             "half": False,
             "save_minutes": 0.0,
             "groups": 0,
+            "layout": False,
+            "start": None,
         }
         return argparse.Namespace(**{**base, **more})
 
@@ -703,10 +714,12 @@ def test_a_fit_in_16_bits_goes_on_after_a_stop_and_is_another_fit(
         ev.train(args("p", half=True))
     with pytest.raises(SystemExit, match="another fit.*half"):
         ev.train(args("cut"))
-    # A state saved before `--half` existed is a plain fit's.
+    # A state saved before `--half`, `--layout` and `--start` existed is a plain fit's.
     path = plain.out / "ev-p.state.pt"
     saved = torch.load(path, weights_only=False)
-    del saved["plan"]["half"], saved["scaler"]
+    del saved["scaler"]
+    for key in ("half", "layout", "start"):
+        del saved["plan"][key]
     torch.save(saved, path)
     ev.train(plain)
     assert _tables(plain) == [1, 2]
@@ -778,3 +791,316 @@ def test_a_fit_draws_its_share_of_rows_anew_in_every_epoch(
     # Another share is another fit.
     with pytest.raises(SystemExit, match="another fit.*keep"):
         ev.train(args("k", keep=0.25))
+
+
+# ----- a model that is told the other seats' hands (`--layout`) ------------------------------
+
+WIDE = ev.INPUTS + ev.OPP
+
+
+def _hands(rng: np.random.Generator, sizes: list[int]) -> np.ndarray:
+    """One layout: for each of the three other seats, the count of each kind in a hand of
+    its size."""
+    out = np.zeros((3, 34), dtype=np.int64)
+    for seat, size in enumerate(sizes):
+        for _ in range(size):
+            out[seat, rng.choice(np.flatnonzero(out[seat] < 4))] += 1
+    return out.reshape(-1)
+
+
+def _fake_layout_rows(states: list) -> np.ndarray:
+    """`_fake_rows` and, as the other seats' hands, one count that follows the state: the
+    seat to act names its place, the number of legal moves its size."""
+    hands = np.zeros((len(states), ev.OPP), dtype=np.float32)
+    for i, s in enumerate(states):
+        hands[i, s.current_player()] = 0.25 * (1 + len(s.legal_actions()) % 4)
+    return np.concatenate([_fake_rows(states), hands], axis=1)
+
+
+def test_a_chunks_rows_end_with_the_other_seats_hands(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, path = _played(tmp_path, monkeypatch)
+    blind = ev.chunk_rows(str(path), batch=64, encode=_fake_rows)
+    c = ev.chunk_rows(str(path), batch=64, encode=_fake_layout_rows, layout=True)
+    assert int(blind["width"]) == ev.INPUTS and int(c["width"]) == WIDE
+    for key in (*ev.ROW_KEYS, *ev.EXTRA_KEYS, "depth"):
+        assert np.array_equal(c[key], blind[key])
+    every = torch.arange(len(c["move"]))
+    x = ev.Group([c], CPU).dense(every).numpy()
+    assert x.shape == (len(every), WIDE)
+    # The blind part is the blind chunk's (no mark input); the hands follow it whole.
+    assert np.array_equal(x[:, : ev.INPUTS], ev.Group([blind], CPU).dense(every).numpy())
+    hands = x[:, ev.INPUTS :]
+    assert np.array_equal(hands[every, c["seat"]], 0.25 * (1 + x[:, 1] % 4))
+    assert np.count_nonzero(hands) == len(every)
+
+
+def test_a_new_model_with_the_hands_answers_as_one_without_until_its_layers_learn(
+    tmp_path: Path,
+) -> None:
+    torch.manual_seed(3)
+    rng = np.random.default_rng(3)
+    blind = ev.EvNet(TINY, hidden=16).eval()
+    blind.save(tmp_path / "blind.pt")
+    full = ev.EvNet(TINY, hidden=16, layout=True).eval()
+    full.start_from(tmp_path / "blind.pt")
+    x = torch.rand(5, ev.INPUTS)
+    hands = torch.from_numpy(np.stack([_hands(rng, [13, 10, 7]) for _ in range(5)]) / 4.0)
+    wide = torch.cat([x, hands.float()], 1)
+    # Its added layers are zero: the blind model's figures bit for bit, whatever the hands.
+    assert len(full.layout_parameters()) == 2 and not blind.layout_parameters()
+    assert torch.equal(full(wide), blind(x))
+    # Once they are not, the figures follow the hands, and still no mark input.
+    for p in full.layout_parameters():
+        nn.init.normal_(p, std=0.5)
+    out = full(wide)
+    assert not torch.equal(out, blind(x))
+    other = wide.clone()
+    other[:, ev.INPUTS :] = wide[:, ev.INPUTS :].flip(0)
+    assert not torch.equal(out, full(other))
+    marked = wide.clone()
+    marked[:, ev.MARK_INPUTS] += 3.0
+    assert torch.equal(out, full(marked))
+    # A saved model comes back as it was.
+    full.save(tmp_path / "full.pt")
+    again = ev.EvNet.load(tmp_path / "full.pt")
+    assert again.layout and torch.equal(again(wide), out)
+    assert not ev.EvNet.load(tmp_path / "blind.pt").layout
+    # Rows of the other width are refused; so is a start from a model with the hands for
+    # one without, and a start from another trunk.
+    with pytest.raises(ValueError, match="not this model's"):
+        full(x)
+    with pytest.raises(ValueError, match="not this model's"):
+        blind(wide)
+    with pytest.raises(SystemExit, match="fitted with --layout"):
+        ev.EvNet(TINY, hidden=16).start_from(tmp_path / "full.pt")
+    with pytest.raises(SystemExit, match="trunk and head"):
+        ev.EvNet({**TINY, "channels": 8}, hidden=16, layout=True).start_from(tmp_path / "blind.pt")
+
+
+@pytest.mark.parametrize("cell", [4, 34 + 30])
+def test_a_model_with_the_hands_learns_what_only_the_hands_tell(cell: int) -> None:
+    # `cell`: the next seat's suited kind 4, which only the added convolution reads, or the
+    # seat across's honour 30, which only the added honours' layer reads.
+    torch.manual_seed(8)
+    rng = np.random.default_rng(8)
+    n = 48
+    # One blind row and one move for every decision: the result follows the hands alone.
+    x = np.zeros((n, WIDE), dtype=np.float32)
+    free = np.setdiff1d(np.arange(ev.INPUTS), ev.MARK_INPUTS)
+    x[:, rng.choice(free, size=30, replace=False)] = 1.0
+    holds = np.arange(n) % 2 == 0
+    x[holds, ev.INPUTS + cell] = 0.5
+    g = np.where(holds, 24.0, -24.0)
+    grp = ev.Group([_chunk(x, [7] * n, g.tolist(), [-1] * n)], CPU)
+    net = ev.EvNet(TINY, hidden=16, layout=True)
+    opt = torch.optim.AdamW(net.parameters(), lr=3e-3)
+    first = ev.fit_group(net, None, opt, grp, 1.0, batch=16, seed=0)
+    for k in range(1, 80):
+        last = ev.fit_group(net, None, opt, grp, 1.0, batch=16, seed=k)
+    # A model without the hands can do no better than the results' spread, 24 points.
+    assert first["loss"] > 0.9 * 24.0**2
+    assert last["loss"] < 0.25 * 24.0**2
+
+
+def test_a_fit_with_the_hands_starts_from_one_without_and_is_another_fit(
+    fit: tuple[Callable[..., Any], list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    args, _ = fit
+    blind = args("a")
+    ev.train(blind)
+    start = str(blind.out / "ev-a-e2.pt")
+    full = args("b", layout=True, start=start)
+    ev.train(full)
+    assert _tables(full) == [1, 2]
+    model = ev.EvNet.load(full.out / "ev-b-e2.pt")
+    assert model.layout and all(bool(p.any()) for p in model.layout_parameters())
+    # With steps of no size the fit ends where it began: at the blind fit's weights, its
+    # added layers zero.
+    still = args("c", layout=True, start=start, rate=0.0, head_rate=0.0)
+    ev.train(still)
+    began, kept = _weights(blind), _weights(still)
+    assert all(torch.equal(kept[k], v) for k, v in began.items())
+    assert sorted(k for k in kept if k not in began) == ["opp_honour.weight", "opp_stem.weight"]
+    assert not any(bool(kept[k].any()) for k in kept if k not in began)
+    # A stopped fit goes on from its own state: its start is not read again and may be gone.
+    copy = blind.out / "start.pt"
+    shutil.copy(start, copy)
+    cut = args("e", layout=True, start=str(copy))
+    back = _stop_at(monkeypatch, "fit_group", 2)
+    with pytest.raises(KeyboardInterrupt):
+        ev.train(cut)
+    back()
+    copy.unlink()
+    ev.train(cut)
+    assert _same(_weights(cut), _weights(full))
+    # Neither kind of fit goes on from the other's state, nor a fit from another start.
+    with pytest.raises(SystemExit, match="another fit.*layout"):
+        ev.train(args("a", layout=True))
+    with pytest.raises(SystemExit, match="another fit.*start"):
+        ev.train(args("b", layout=True))
+    # A frozen trunk would never read the hands.
+    with pytest.raises(SystemExit, match="--trunk tuned"):
+        ev.train(args("d", layout=True, trunk="frozen"))
+
+
+class _Seen:
+    """In place of a replayed position: its place in the file, its legal moves and the count
+    of each kind that its seat to act cannot see."""
+
+    def __init__(self, at: int, legal: list[int], hidden: np.ndarray) -> None:
+        self.at, self._legal, self._hidden = at, legal, hidden
+
+    def legal_actions(self) -> list[int]:
+        return self._legal
+
+    def current_player(self) -> int:
+        return 2
+
+    def observation(self, seat: int) -> dict:
+        assert seat == 2
+        return {"unseen": bytes(self._hidden.astype(np.uint8))}
+
+
+def test_a_model_with_the_hands_reads_a_position_once_for_each_stored_layout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    torch.manual_seed(9)
+    rng = np.random.default_rng(9)
+    net = ev.EvNet(TINY, hidden=16, layout=True).eval()
+    for p in net.layout_parameters():
+        nn.init.normal_(p, std=0.5)
+    net.save(tmp_path / "ev-b.pt")
+    ev.EvNet(TINY, hidden=16).save(tmp_path / "ev-a.pt")
+    # Three positions (7, 8, 9): one folder holds four layouts of the first, another two
+    # layouts of the last. The seat to act of the middle one cannot see one layout's tiles
+    # exactly (`good`); the others' cannot see plenty of every kind.
+    sizes = [[13, 10, 13], [7, 13, 4], [13, 13, 13]]
+    blind = rng.random((3, ev.INPUTS)).astype(np.float32)
+    real = (np.stack([_hands(rng, s) for s in sizes]) / 4.0).astype(np.float32)
+    lays = {
+        7: [_hands(rng, sizes[0]) for _ in range(4)],
+        9: [_hands(rng, sizes[2]) for _ in range(2)],
+    }
+    good = _hands(rng, sizes[1])
+    plenty = np.full(34, 12)
+    seen = [
+        _Seen(0, [0, 5, 33], plenty),
+        _Seen(1, [1, 2], good.reshape(3, 34).sum(0)),
+        _Seen(2, [103, 105], plenty),
+    ]
+    first, second = tmp_path / "lay1", tmp_path / "lay2"
+
+    def store(folder: Path, pid: int, layouts: list[np.ndarray], **more: Any) -> None:
+        folder.mkdir(exist_ok=True)
+        text = json.dumps({"layouts": ["".join(map(str, v)) for v in layouts], **more})
+        (folder / f"pos-{pid:05d}.json").write_text(text, encoding="utf-8")
+
+    store(first, 7, lays[7])
+    store(second, 9, lays[9])
+    positions = tmp_path / "positions.jsonl"
+    lines = [{"id": pid, "discards": 10 * pid} for pid in (7, 8, 9)]
+    positions.write_text("".join(json.dumps(p) + "\n" for p in lines), encoding="utf-8")
+
+    def rows(states: list) -> np.ndarray:
+        at = [s.at for s in states]
+        return np.concatenate([blind[at], real[at]], axis=1)
+
+    monkeypatch.setattr(ev.mr, "replay", lambda lines: iter(seen))
+    monkeypatch.setattr(ev, "_layout_rows", rows)
+    to = tmp_path / "rows.jsonl"
+
+    def recs() -> list[dict]:
+        return [json.loads(s) for s in to.read_text(encoding="utf-8").splitlines()]
+
+    ev.read(tmp_path, "b", positions, to, "cpu", [first, second], block=2)
+    whole = recs()
+    assert [(r["id"], r["discards"], r["layouts"]) for r in whole] == [(7, 70, 4), (9, 90, 2)]
+    assert [m["move"] for m in whole[0]["moves"]] == [0, 5, 33]
+    hands = torch.from_numpy(np.stack(lays[7]) / 4.0).float()
+    with torch.no_grad():
+        q = net(torch.cat([torch.from_numpy(blind[:1]).repeat(4, 1), hands], 1))
+    for m in whole[0]["moves"]:
+        col = q[:, m["move"]]
+        want = [float(col.mean()), float(col[:2].mean()), float(col[2:].mean())]
+        assert [m["ev"], m["b0"], m["b1"]] == pytest.approx(want, abs=2e-3)
+    # Other layouts, other figures.
+    assert all(abs(m["b0"] - m["b1"]) > 0.01 for m in whole[0]["moves"])
+    # `count`: the first layouts only.
+    ev.read(tmp_path, "b", positions, to, "cpu", [first, second], count=2)
+    less = recs()
+    assert less[0]["layouts"] == 2 and "b0" not in less[0]["moves"][0]
+    assert [m["ev"] for m in less[0]["moves"]] == pytest.approx(
+        [m["b0"] for m in whole[0]["moves"]], abs=2e-3
+    )
+    # Fewer layouts than asked, and layouts that do not make whole runs, are refused.
+    with pytest.raises(SystemExit, match="pos-00009.json: 2 layouts, at least 3 needed"):
+        ev.read(tmp_path, "b", positions, to, "cpu", [first, second], count=3)
+    with pytest.raises(SystemExit, match="position 7: 4 layouts are not whole runs of 3"):
+        ev.read(tmp_path, "b", positions, to, "cpu", [first, second], block=3)
+    # A layout that the hidden tiles can make is read.
+    store(second, 8, [good])
+    ev.read(tmp_path, "b", positions, to, "cpu", [first, second])
+    assert [r["id"] for r in recs()] == [7, 8, 9]
+    # One whose hands are not of the seats' sizes is refused (another order of the seats,
+    # or another position's file), and so is one that needs more of a kind than is hidden.
+    store(second, 8, [lays[7][0]])
+    with pytest.raises(SystemExit, match="position 8.*size"):
+        ev.read(tmp_path, "b", positions, to, "cpu", [first, second])
+    # The next seat gives up a tile of a kind it holds for one of a kind it has none of.
+    bad = good.copy()
+    bad[np.flatnonzero(good[:34])[0]] -= 1
+    bad[np.flatnonzero(good[:34] == 0)[0]] += 1
+    store(second, 8, [bad])
+    with pytest.raises(SystemExit, match="position 8.*more of a kind"):
+        ev.read(tmp_path, "b", positions, to, "cpu", [first, second])
+    # So are layouts with weights, which a plain mean would drop, and a file with none.
+    store(second, 8, [good], logw=[0.0])
+    with pytest.raises(SystemExit, match="pos-00008.json.*logw"):
+        ev.read(tmp_path, "b", positions, to, "cpu", [first, second])
+    store(second, 8, [])
+    with pytest.raises(SystemExit, match="pos-00008.json: 0 layouts"):
+        ev.read(tmp_path, "b", positions, to, "cpu", [first, second])
+    store(second, 8, [good])
+    # The folders go with a model that reads the hands, and only with one.
+    with pytest.raises(SystemExit, match="--layouts"):
+        ev.read(tmp_path, "b", positions, to, "cpu")
+    with pytest.raises(SystemExit, match="--layouts"):
+        ev.read(tmp_path, "a", positions, to, "cpu", [first])
+
+
+def test_a_fits_worker_processes_load_no_pytorch() -> None:
+    """A worker process runs the starter `evmove_run.py` again as its own main and then loads
+    the rows' module by name. Neither loads PyTorch (0.9 GB of the PC's memory a process on
+    Windows), and the trainer hands its workers that module's own functions."""
+    folder = ROOT / "experiments"
+    code = (
+        "import runpy, sys\n"
+        f"sys.path.insert(0, {str(folder)!r})\n"
+        f"runpy.run_path({str(folder / 'evmove_run.py')!r}, run_name='__mp_main__')\n"
+        "import evmove_rows\n"
+        # What a worker loads when it makes its first rows.
+        "from mahjong import drawluck\n"
+        "from mahjong._core import net_inputs\n"
+        "print(sorted(m for m in ('torch', 'evmove') if m in sys.modules))\n"
+    )
+    # The package as this test run finds it.
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)}
+    out = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True, env=env
+    )
+    assert out.stdout.strip() == "[]"
+    for f in (ev.chunk_rows, ev._worker_init):
+        assert f.__module__ == "evmove_rows"
+        assert pickle.loads(pickle.dumps(partial(f))).func is f
+
+
+def test_the_starter_runs_the_trainer() -> None:
+    out = subprocess.run(
+        [sys.executable, str(ROOT / "experiments" / "evmove_run.py"), "--help"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "{check,train,read}" in out.stdout

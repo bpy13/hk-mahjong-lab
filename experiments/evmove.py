@@ -10,11 +10,15 @@ decision, no play-outs and no guessed hands.
     python experiments/evmove.py check --data <dir> [--chunks 2]
     python experiments/evmove.py train --data <dir> --out <dir> --tag a [--lambdas 1,0.8]
     python experiments/evmove.py read --out <dir> --tag a-e2 --positions <file> --to <file>
+    python experiments/evmove.py train ... --tag b --layout --start <dir>/ev-a-e3.pt
+    python experiments/evmove.py read ... --tag b-e3 --layouts <dir>[,<dir>] [--block 128]
 
 Run from a frozen package as `evmove_gen.py`. `--data` is the generator's folder (its
 `data/chunk-*.npz`). No input row is stored: worker processes replay each chunk's hands and
-branches from their seeds and moves and encode the rows as they are needed (`chunk_rows`),
-checking that every replay ends with the stored final points.
+branches from their seeds and moves and encode the rows as they are needed
+(`evmove_rows.chunk_rows`), checking that every replay ends with the stored final points.
+Started as `python experiments/evmove_run.py train ...` (the same arguments), those processes
+load no PyTorch, which saves 0.9 GB of the PC's memory a process.
 
 Rows. Every decision with more than one legal move of every seat of a hand, and in a branch
 every such decision of the branch's mover. A row holds what the player to act sees (the
@@ -38,6 +42,15 @@ branch and its hand share their tiles and their later luck, so their results mov
 move at the same decision, against the gap of the two targets, which that shared luck
 cancels in part.
 
+`--layout`: a model that is also told the other three seats' concealed tiles (`OPP` more
+inputs). A fit gives it each row's real ones, so its figure is a move's mean result for one
+whole layout of the four hands: what the answer key gets from play-outs of that layout,
+without their luck. `read` gives it guessed layouts only (`--layouts`: folders of layout
+files `pos-<id>.json`, whose `layouts` are 102 digits each: the answer key's own draws or a
+hand model's), and writes the mean over a position's layouts as `ev` and, with `--block`,
+the mean of each run of that many layouts as `b0`, `b1`, and so on. `--start` begins a fit
+from a saved model; one fitted without `--layout` may start one with it.
+
 A stopped `train` goes on from its last saved state (`ev-<tag>.state.pt`, written every
 `--save-minutes` and at each epoch's end) when the same command is run again; a state saved
 under other arguments or other chunks is refused. `--seed` fixes the head's first weights,
@@ -58,8 +71,11 @@ hand's move compare with the real gaps, in ten bins. `read` writes a figures fil
 positions file: `{"id", "moves": [{"move", "ev"}]}`, every legal move, for
 `evclose_rows.py`, `evkey_score.py rows=` and `evclose_pick.py figures=`.
 
-Reads real hidden tiles only as the practice hands' final points. A positions file's `wall`
-and `actions` are used to replay the position to the mover's input row and are never shown.
+Reads real hidden tiles only as the practice hands' final points and, with `--layout`, as
+the fitted rows' other hands, which stay in memory and are never stored or shown. A
+positions file's `wall` and `actions` are used to replay the position to the mover's input
+row and are never shown. Of a position's real hidden hands `read --layouts` uses only each
+seat's count of tiles, which every player sees: a layout's hands must have those sizes.
 """
 
 from __future__ import annotations
@@ -69,35 +85,26 @@ import copy
 import importlib.util
 import json
 import math
-import os
 import sys
 import time
-from collections.abc import Callable
 from concurrent.futures import Future, ProcessPoolExecutor
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import torch
 from torch import nn
+from torch.nn import functional as F
 
-#: Width of the network's input row.
-INPUTS = 4881
-#: The inputs that carry another seat's drawn-tile mark (`hand_model.MARK_INPUTS`): the model
-#: reads none of them.
-MARK_INPUTS = sorted(
-    {933 + 34 * p + t for p in (*range(9), 10, 11, 12) for t in range(34)}
-    | {1409 + j for j in range(3, 12)}
-    | {4685 + 2 * (24 * r + k) for r in (1, 2, 3) for k in range(24)}
-)
+#: The other seats' planes in the trunk: for each seat, it holds at least 1, 2, 3, all 4 of a
+#: kind.
+OPP_PLANES = 12
 #: Points a unit of the head's output.
 SCALE = 32.0
 #: Discards made from which the middle and the late stage start.
 STAGES = (24, 48)
 STAGE_NAMES = ("early", "middle", "late")
-PHASES = {"turn": 0, "claim": 1, "rob": 2, "flower": 3}
-ROW_KEYS = ("move", "g", "nxt", "seat", "disc", "phase", "kind")
-EXTRA_KEYS = ("e_row", "e_move", "e_g", "e_nxt")
 Rec = dict[str, Any]
 Chunk = dict[str, np.ndarray]
 
@@ -114,164 +121,13 @@ def _sibling(name: str) -> Any:
 
 
 mr = _sibling("move_real")
-
-
-# ----- rows of a chunk -------------------------------------------------------------------
-
-
-def _worker_init() -> None:
-    os.environ["RAYON_NUM_THREADS"] = "1"
-    torch.set_num_threads(1)
-
-
-def _net_rows(states: list[Any]) -> np.ndarray:
-    """The network's input rows for the player to act of each state."""
-    from mahjong import drawluck
-    from mahjong._core import net_inputs
-
-    xb, _, (inp, _) = net_inputs(drawluck.NET, states)
-    return np.frombuffer(xb, dtype="<f4").reshape(len(states), inp)
-
-
-def _draw(seed: int, t: int, salt: int) -> float:
-    """A fixed draw in [0, 1) for move `t` of the hand `seed` (SplitMix64's finaliser)."""
-    full = 0xFFFFFFFFFFFFFFFF
-    z = (seed * 0x9E3779B97F4A7C15 + t * 0xBF58476D1CE4E5B9 + salt * 0x94D049BB133111EB + 1) & full
-    z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & full
-    z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & full
-    return ((z ^ (z >> 31)) >> 11) / 9007199254740992.0
-
-
-def chunk_rows(
-    path: str,
-    batch: int = 4096,
-    encode: Callable[[list[Any]], np.ndarray] | None = None,
-    share: float = 1.0,
-    salt: int = 0,
-) -> Chunk:
-    """The rows and branch samples of one chunk file, replayed and encoded.
-
-    Rows: `x_ptr`, `x_idx`, `x_val` (the blind input rows, sparse), `move`, `g` (the mover's
-    final points in the row's line), `nxt` (the mover's next row in that line, -1 at its
-    end), `depth` (rows after this one in the line), `seat`, `disc`, `phase`, `kind` (0 a
-    hand's row, 1 a branch's). Branch samples: `e_row` (the hand's row where the branch
-    left), `e_move`, `e_g`, `e_nxt` (the branch's first row, -1 when it has none).
-    `encode` stands in for the network's encoder (tests). With `share` below 1 a hand's row
-    that no branch leaves is made with that chance only (a fixed draw of the hand's seed, the
-    move's place and `salt`); `nxt` is then the mover's next row that was made. A branch's
-    rows are all made.
-    """
-    from mahjong._core import HkState
-
-    encode = encode or _net_rows
-    c = np.load(path)
-    seed, deltas, a_ptr = c["seed"], c["deltas"], c["a_ptr"]
-    a_code, a_seat, a_phase = c["a_code"], c["a_seat"], c["a_phase"]
-    a_legal, a_disc = c["a_legal"], c["a_disc"]
-    b_seat, b_move, b_deltas = c["b_seat"], c["b_move"], c["b_deltas"]
-    b_ptr, b_code = c["b_ptr"], c["b_code"]
-    at_step: dict[tuple[int, int], list[int]] = {}
-    for j, (h, t) in enumerate(zip(c["b_hand"].tolist(), c["b_t"].tolist(), strict=True)):
-        at_step.setdefault((h, t), []).append(j)
-    keep = np.ones(INPUTS, dtype=bool)
-    keep[MARK_INPUTS] = False
-
-    pending: list[Any] = []
-    counts: list[np.ndarray] = []
-    idx: list[np.ndarray] = []
-    val: list[np.ndarray] = []
-    cols: dict[str, list[int]] = {k: [] for k in ROW_KEYS}
-    extra: dict[str, list[int]] = {k: [] for k in EXTRA_KEYS}
-
-    def flush() -> None:
-        if not pending:
-            return
-        x = encode(pending) * keep
-        r, col = np.nonzero(x)
-        counts.append(np.bincount(r, minlength=len(x)))
-        idx.append(col.astype(np.int16))
-        val.append(x[r, col].astype(np.float16))
-        pending.clear()
-
-    def add(state: Any, move: int, g: int, seat: int, disc: int, phase: int, kind: int) -> int:
-        pending.append(state.copy())
-        for k, v in zip(ROW_KEYS, (move, g, -1, seat, min(disc, 255), phase, kind), strict=True):
-            cols[k].append(v)
-        if len(pending) >= batch:
-            flush()
-        return len(cols["move"]) - 1
-
-    for h in range(len(seed)):
-        s = HkState(int(seed[h]))
-        lo, hi = int(a_ptr[h]), int(a_ptr[h + 1])
-        last = [-1, -1, -1, -1]
-        disc = 0
-        for t in range(hi - lo):
-            a, turn = int(a_code[lo + t]), a_phase[lo + t] == 0
-            if min(disc, 255) != int(a_disc[lo + t]):
-                raise ValueError(f"{path}: hand {h} move {t}: {disc} discards, not as stored")
-            leaves = at_step.get((h, t), ())
-            use = share >= 1.0 or bool(leaves) or _draw(int(seed[h]), t, salt) < share
-            if a_legal[lo + t] > 1 and use:
-                seat = int(a_seat[lo + t])
-                r = add(s, a, int(deltas[h][seat]), seat, disc, int(a_phase[lo + t]), 0)
-                if last[seat] >= 0:
-                    cols["nxt"][last[seat]] = r
-                last[seat] = r
-                for j in leaves:
-                    b = s.copy()
-                    other, mover = int(b_move[j]), int(b_seat[j])
-                    if mover != seat or int(c["b_main"][j]) != a:
-                        raise ValueError(f"{path}: branch {j} does not leave its hand's move")
-                    b.apply(other)
-                    made, prev, first = disc + int(turn and other < 34), -1, -1
-                    for a2 in b_code[int(b_ptr[j]) : int(b_ptr[j + 1])].tolist():
-                        if b.current_player() == mover and len(b.legal_actions()) > 1:
-                            g2 = int(b_deltas[j][mover])
-                            r2 = add(b, a2, g2, mover, made, PHASES[b.phase()], 1)
-                            if prev >= 0:
-                                cols["nxt"][prev] = r2
-                            else:
-                                first = r2
-                            prev = r2
-                        made += int(a2 < 34 and b.phase() == "turn")
-                        b.apply(a2)
-                    if not b.is_terminal() or list(b.result()["deltas"]) != b_deltas[j].tolist():
-                        raise ValueError(f"{path}: branch {j} does not replay to its result")
-                    sample = (r, other, int(b_deltas[j][mover]), first)
-                    for k, v in zip(EXTRA_KEYS, sample, strict=True):
-                        extra[k].append(v)
-            s.apply(a)
-            disc += int(turn and a < 34)
-        if not s.is_terminal() or list(s.result()["deltas"]) != deltas[h].tolist():
-            raise ValueError(f"{path}: hand {h} does not replay to its result")
-    flush()
-    n = len(cols["move"])
-    nxt = np.asarray(cols["nxt"], dtype=np.int32)
-    depth = np.zeros(n, dtype=np.int16)
-    for r in range(n - 1, -1, -1):
-        if nxt[r] >= 0:
-            depth[r] = depth[nxt[r]] + 1
-    ptr = np.zeros(n + 1, dtype=np.int64)
-    if counts:
-        np.cumsum(np.concatenate(counts), out=ptr[1:])
-    return {
-        "x_ptr": ptr,
-        "x_idx": np.concatenate(idx) if idx else np.zeros(0, dtype=np.int16),
-        "x_val": np.concatenate(val) if val else np.zeros(0, dtype=np.float16),
-        "move": np.asarray(cols["move"], dtype=np.uint8),
-        "g": np.asarray(cols["g"], dtype=np.float32),
-        "nxt": nxt,
-        "depth": depth,
-        "seat": np.asarray(cols["seat"], dtype=np.uint8),
-        "disc": np.asarray(cols["disc"], dtype=np.uint8),
-        "phase": np.asarray(cols["phase"], dtype=np.uint8),
-        "kind": np.asarray(cols["kind"], dtype=np.uint8),
-        "e_row": np.asarray(extra["e_row"], dtype=np.int32),
-        "e_move": np.asarray(extra["e_move"], dtype=np.uint8),
-        "e_g": np.asarray(extra["e_g"], dtype=np.float32),
-        "e_nxt": np.asarray(extra["e_nxt"], dtype=np.int32),
-    }
+# The rows of a chunk come from a module that loads no PyTorch, so that the processes that
+# make them can stay light (`evmove_run.py`).
+_rows = _sibling("evmove_rows")
+INPUTS, OPP, MARK_INPUTS = _rows.INPUTS, _rows.OPP, _rows.MARK_INPUTS
+ROW_KEYS, EXTRA_KEYS = _rows.ROW_KEYS, _rows.EXTRA_KEYS
+chunk_rows, _net_rows, _layout_rows = _rows.chunk_rows, _rows._net_rows, _rows._layout_rows
+_worker_init = _rows._worker_init
 
 
 class Group:
@@ -291,6 +147,7 @@ class Group:
             return torch.from_numpy(np.concatenate(parts)).to(device)
 
         self.device = device
+        self.width = int(chunks[0].get("width", INPUTS)) if chunks else INPUTS
         self.n = int(rows[-1])
         ptr = [c["x_ptr"][:-1] + cells[k] for k, c in enumerate(chunks)] + [cells[-1:]]
         self.ptr = torch.from_numpy(np.concatenate(ptr).astype(np.int64)).to(device)
@@ -310,7 +167,7 @@ class Group:
         place = torch.repeat_interleave(torch.arange(len(rows), device=self.device), lens)
         first = torch.cumsum(lens, 0) - lens
         take = torch.arange(int(lens.sum()), device=self.device) - first[place] + starts[place]
-        x = torch.zeros((len(rows), INPUTS), dtype=torch.float32, device=self.device)
+        x = torch.zeros((len(rows), self.width), dtype=torch.float32, device=self.device)
         x[place, self.idx[take].long()] = self.val[take].float()
         return x
 
@@ -320,45 +177,100 @@ class Group:
 
 class EvNet(nn.Module):
     """The benchmark network's trunk and a move head: points for each of the 134 action
-    codes from the input row. The inputs of `MARK_INPUTS` are zeroed before the trunk."""
+    codes from the input row. The inputs of `MARK_INPUTS` are zeroed before the trunk.
 
-    def __init__(self, cfg: dict[str, Any], hidden: int = 256) -> None:
+    With `layout` a row holds `OPP` more inputs, the other seats' concealed tiles. They enter
+    the trunk as `OPP_PLANES` planes beside the mover's own, through a convolution added to
+    the stem's output and a layer added to the honours' first layer. Both start at zero, so
+    a new model answers as one without them."""
+
+    def __init__(self, cfg: dict[str, Any], hidden: int = 256, layout: bool = False) -> None:
         super().__init__()
-        from mahjong.rl.cnn import CnnConfig, SuitCNN
+        from mahjong.rl.cnn import HONOURS, CnnConfig, SuitCNN
 
-        self.config = {"cfg": dict(cfg), "hidden": hidden}
+        self.config = {"cfg": dict(cfg), "hidden": hidden, "layout": layout}
         self.body = SuitCNN(CnnConfig(**cfg))
         self.head = mr.MoveNet(["ev"], "tile", cfg["channels"], cfg["merge"], hidden)
         keep = torch.ones(INPUTS)
         keep[MARK_INPUTS] = 0.0
         self.register_buffer("keep", keep)
         self.frozen = False
+        self.layout = layout
+        if layout:
+            c, k, hh = (getattr(self.body.cfg, n) for n in ("channels", "kernel", "honour_hidden"))
+            self.opp_stem = nn.Conv1d(OPP_PLANES, c, k, padding=k // 2, bias=False)
+            self.opp_honour = nn.Linear(OPP_PLANES * HONOURS, hh, bias=False)
+            nn.init.zeros_(self.opp_stem.weight)
+            nn.init.zeros_(self.opp_honour.weight)
 
     @staticmethod
-    def fresh(ckpt: Path, hidden: int = 256) -> EvNet:
+    def fresh(ckpt: Path, hidden: int = 256, layout: bool = False) -> EvNet:
         """The trunk of the trainer checkpoint `ckpt` and a new head."""
         from dataclasses import asdict
 
         from mahjong.rl.cnn import SuitCNN
 
         net = SuitCNN.load(ckpt)
-        model = EvNet(asdict(net.cfg), hidden)
+        model = EvNet(asdict(net.cfg), hidden, layout)
         model.body.load_state_dict(net.state_dict())
         return model
+
+    def start_from(self, path: Path) -> None:
+        """Takes the weights of the saved model `path`, of the same trunk and head. One
+        fitted without `layout` may start one with it, whose added layers stay zero."""
+        saved = torch.load(path, map_location="cpu", weights_only=True)
+        theirs = saved["config"]
+        if (theirs["cfg"], theirs["hidden"]) != (self.config["cfg"], self.config["hidden"]):
+            raise SystemExit(f"{path}: not this fit's trunk and head")
+        if theirs.get("layout", False) and not self.layout:
+            raise SystemExit(f"{path}: fitted with --layout, and this fit is not")
+        missing, extra = self.load_state_dict(saved["state"], strict=False)
+        if extra or any(not k.startswith("opp_") for k in missing):
+            raise SystemExit(f"{path}: its weights are not this model's")
 
     def trunk_parameters(self) -> list[nn.Parameter]:
         b = self.body
         parts = (b.honour1, b.honour2, b.stem, b.blocks, b.merge)
         return [p for m in parts for p in m.parameters()]
 
+    def layout_parameters(self) -> list[nn.Parameter]:
+        """The layers that read the other seats' hands (none without `layout`)."""
+        return [self.opp_stem.weight, self.opp_honour.weight] if self.layout else []
+
+    def _feats(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """`move_real.trunk_feats` of the blind row; with `layout` the hands' planes join
+        the stem's output and the honours' first layer's."""
+        if x.shape[1] != INPUTS + (OPP if self.layout else 0):
+            raise ValueError(f"rows of {x.shape[1]} inputs are not this model's")
+        own = x[:, :INPUTS] * self.keep
+        if not self.layout:
+            return mr.trunk_feats(self.body, own)
+        from mahjong.rl.cnn import SUIT_LEN, _pool, split_planes
+
+        body, b = self.body, x.shape[0]
+        suits, rest = split_planes(own, body.cfg.passed, body.cfg.history)
+        # (B, seat, kind) to (B, seat x 4, kind): the seat holds at least 1, 2, 3, 4 of it.
+        least = torch.arange(1, 5, device=x.device).reshape(1, 1, 4, 1) / 4 - 0.125
+        planes = (x[:, INPUTS:].reshape(b, 3, 1, 34) >= least).to(own.dtype)
+        planes = planes.reshape(b, OPP_PLANES, 34)
+        tiles = planes[:, :, : 3 * SUIT_LEN].reshape(b, OPP_PLANES, 3, SUIT_LEN).transpose(1, 2)
+        h = body.honour1(rest) + self.opp_honour(planes[:, :, 3 * SUIT_LEN :].reshape(b, -1))
+        h = F.relu(body.honour2(F.relu(h)))
+        y = body.stem(suits.reshape(b * 3, body.in_planes, SUIT_LEN))
+        y = F.relu(y + self.opp_stem(tiles.reshape(b * 3, OPP_PLANES, SUIT_LEN)))
+        for blk in body.blocks:
+            _, ctx_in = _pool(y, h)
+            y = blk(y, ctx_in)
+        _, merge_in = _pool(y, h)
+        return y.reshape(b, 3, y.shape[1], SUIT_LEN), F.relu(body.merge(merge_in))
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Points for every action code, `(B, 134)`."""
-        x = x * self.keep
         if self.frozen:
             with torch.no_grad():
-                feat, z = mr.trunk_feats(self.body, x)
+                feat, z = self._feats(x)
         else:
-            feat, z = mr.trunk_feats(self.body, x)
+            feat, z = self._feats(x)
         return self.head(feat, z)[..., 0] * SCALE
 
     def save(self, path: Path) -> None:
@@ -370,9 +282,17 @@ class EvNet(nn.Module):
     @staticmethod
     def load(path: Path) -> EvNet:
         saved = torch.load(path, map_location="cpu", weights_only=True)
-        model = EvNet(saved["config"]["cfg"], saved["config"]["hidden"])
+        config = saved["config"]
+        model = EvNet(config["cfg"], config["hidden"], config.get("layout", False))
         model.load_state_dict(saved["state"])
         return model.eval()
+
+
+def spare(device: torch.device) -> None:
+    """Gives back the card's memory that PyTorch keeps for reuse: on Windows it counts
+    against the PC's own memory."""
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
 
 
 def half_pass(device: torch.device, on: bool) -> torch.autocast:
@@ -613,12 +533,12 @@ def chunk_files(
     return fit[: max(1, round(len(fit) * part))], files[lo : lo + hold]
 
 
-def check(data: Path, chunks: int) -> None:
+def check(data: Path, chunks: int, layout: bool = False) -> None:
     """Replays the first chunks in this process and prints their counts and the time."""
     _worker_init()
     for path in chunk_files(data, 0, 1.0)[0][:chunks]:
         t0 = time.perf_counter()
-        c = chunk_rows(str(path))
+        c = chunk_rows(str(path), layout=layout)
         n, e = len(c["move"]), len(c["e_row"])
         note = {
             "chunk": path.name,
@@ -654,6 +574,8 @@ PLAN_KEYS = (
     "groups",
     "half",
     "keep",
+    "layout",
+    "start",
 )
 
 
@@ -686,11 +608,19 @@ def train(args: argparse.Namespace) -> None:
     state_path, log_path = out / f"ev-{args.tag}.state.pt", out / f"train-{args.tag}.jsonl"
     # The new head's first weights follow `--seed` too.
     torch.manual_seed(args.seed)
-    model = EvNet.fresh(Path(drawluck.CKPT), args.hidden)
+    model = EvNet.fresh(Path(drawluck.CKPT), args.hidden, args.layout)
+    # A fit that goes on takes its weights from its own state: the start is not read again.
+    if args.start and not state_path.exists():
+        model.start_from(Path(args.start))
     model.frozen = args.trunk == "frozen"
+    if model.frozen and args.layout:
+        raise SystemExit("--layout needs --trunk tuned: a frozen trunk never reads the hands")
     model.to(device)
+    rows_of = partial(chunk_rows, layout=args.layout)
     groups_of = [fit[i : i + args.pool] for i in range(0, len(fit), args.pool)]
-    params = [{"params": list(model.head.parameters()), "lr": args.head_rate}]
+    # The layers that read the other seats' hands are new, as the head is: its step size.
+    head = list(model.head.parameters()) + model.layout_parameters()
+    params = [{"params": head, "lr": args.head_rate}]
     if not model.frozen:
         params.append({"params": model.trunk_parameters(), "lr": args.rate})
     base = [p["lr"] for p in params]
@@ -704,8 +634,10 @@ def train(args: argparse.Namespace) -> None:
     held_due = False
     if state_path.exists():
         saved = torch.load(state_path, map_location=device, weights_only=False)
-        # A state saved before `--half` and `--keep` existed is a plain fit of every row.
-        old = {"half": False, "keep": 1.0, **(saved.get("plan") or {})}
+        # A state saved before `--half`, `--keep`, `--layout` and `--start` existed is a
+        # plain fit of every blind row from the network's trunk.
+        first = {"half": False, "keep": 1.0, "layout": False, "start": None}
+        old = {**first, **(saved.get("plan") or {})}
         if old != plan:
             differs = sorted(k for k in plan if k not in old or old[k] != plan[k])
             raise SystemExit(
@@ -752,14 +684,15 @@ def train(args: argparse.Namespace) -> None:
             if k < len(order) and k not in waiting:
                 files = groups_of[int(order[k])]
                 more = (4096, None, args.keep, salt)
-                waiting[k] = [pool.submit(chunk_rows, str(p), *more) for p in files]
+                waiting[k] = [pool.submit(rows_of, str(p), *more) for p in files]
 
         def held_out(epoch: int) -> None:
             model.eval()
             sums = []
             for lo in range(0, len(held), args.pool):
-                chunks = list(pool.map(chunk_rows, [str(p) for p in held[lo : lo + args.pool]]))
+                chunks = list(pool.map(rows_of, [str(p) for p in held[lo : lo + args.pool]]))
                 sums.append(held_sums(model, Group(chunks, device)))
+                spare(device)
             log({"epoch": epoch, "held_out": held_table(sums)})
 
         if held_due:
@@ -810,6 +743,7 @@ def train(args: argparse.Namespace) -> None:
                 )
                 log(rec)
                 del grp
+                spare(device)
                 if time.perf_counter() - saved_at > args.save_minutes * 60:
                     save_state(epoch, k + 1)
                     saved_at = time.perf_counter()
@@ -826,12 +760,99 @@ def train(args: argparse.Namespace) -> None:
             held_out(0)
 
 
-def read(out: Path, tag: str, positions: Path, to: Path, device_name: str) -> None:
-    """A figures file for `positions`: the model's points for every legal move."""
+def stored_layouts(folders: list[Path], pid: int, count: int = 0) -> np.ndarray | None:
+    """The stored layouts of position `pid` (the first `count`; all with 0) as `OPP` inputs
+    each, from the first of `folders` that holds the position. None when none does. A file
+    with fewer layouts than asked or with none is refused, and so is one whose layouts carry
+    weights (`logw`), which a plain mean would drop."""
+    for folder in folders:
+        path = folder / f"pos-{pid:05d}.json"
+        if path.exists():
+            with path.open(encoding="utf-8") as f:
+                stored = json.load(f)
+            lays = stored["layouts"]
+            if stored.get("logw") is not None:
+                raise SystemExit(f"{path}: its layouts carry weights (`logw`); `read` uses none")
+            if len(lays) < max(count, 1):
+                raise SystemExit(f"{path}: {len(lays)} layouts, at least {max(count, 1)} needed")
+            lays = lays[:count] if count else lays
+            digits = np.frombuffer("".join(lays).encode("ascii"), dtype=np.uint8) - 48
+            return digits.reshape(len(lays), OPP).astype(np.float32) / 4.0
+    return None
+
+
+def read_layouts(
+    model: EvNet, lines: list[dict], to: Path, folders: list[Path], count: int, block: int
+) -> None:
+    """`read` for a model fitted with `--layout`: a position's figures are the mean of the
+    model's over its stored layouts (`ev`; `layouts` their number) and, with `block`, over
+    each run of `block` of them (`b0`, `b1`, and so on). A position without layouts is left
+    out. Layouts that the seat to act could tell are wrong are refused (hands of other sizes,
+    or more of a kind than it cannot see), and so are layouts that do not make whole runs."""
+    device = model.keep.device
+    tmp = to.with_suffix(".tmp")
+    done = 0
+    with tmp.open("w", encoding="utf-8") as f:
+        for p, s in zip(lines, mr.replay(lines), strict=True):
+            hands = stored_layouts(folders, p["id"], count)
+            if hands is None:
+                continue
+            full = _layout_rows([s])
+            lay = hands.reshape(-1, 3, 34)
+            # Of the real hands, only their sizes: a layout's hands must have them.
+            sizes = full[0, INPUTS:].reshape(3, 34).sum(1)
+            if not np.allclose(lay.sum(2), sizes):
+                raise SystemExit(f"position {p['id']}: a layout's hands are not the seats' size")
+            # And they hold no more of a kind than the seat to act cannot see (its own view).
+            hidden = np.frombuffer(bytes(s.observation(s.current_player())["unseen"]), np.uint8)
+            if (np.rint(4 * lay.sum(1)) > hidden).any():
+                raise SystemExit(
+                    f"position {p['id']}: a layout holds more of a kind than is hidden"
+                )
+            if block and len(hands) % block:
+                raise SystemExit(
+                    f"position {p['id']}: {len(hands)} layouts are not whole runs of {block}"
+                )
+            x = np.concatenate([np.repeat(full[:, :INPUTS], len(hands), 0), hands], axis=1)
+            with torch.no_grad():
+                parts = [x[i : i + 2048] for i in range(0, len(x), 2048)]
+                q = torch.cat([model(torch.from_numpy(v).to(device)) for v in parts])
+            runs = [q[i : i + block] for i in range(0, len(q), block)] if block else []
+            mean = [v.mean(0).cpu().numpy() for v in (q, *runs)]
+            moves = []
+            for m in s.legal_actions():
+                rec = {"move": int(m), "ev": round(float(mean[0][m]), 3)}
+                rec.update({f"b{k}": round(float(v[m]), 3) for k, v in enumerate(mean[1:])})
+                moves.append(rec)
+            rec = {"id": p["id"], "discards": p["discards"], "layouts": len(hands), "moves": moves}
+            f.write(json.dumps(rec) + "\n")
+            done += 1
+    tmp.replace(to)
+    print(f"{done} of {len(lines)} positions read into {to}", flush=True)
+
+
+def read(
+    out: Path,
+    tag: str,
+    positions: Path,
+    to: Path,
+    device_name: str,
+    layouts: list[Path] | None = None,
+    count: int = 0,
+    block: int = 0,
+) -> None:
+    """A figures file for `positions`: the model's points for every legal move. A model
+    fitted with `--layout` needs `layouts`, the folders of the positions' stored layouts
+    (`read_layouts`)."""
     device = torch.device(device_name)
     model = EvNet.load(out / f"ev-{tag}.pt").to(device)
+    if model.layout != bool(layouts):
+        raise SystemExit("--layouts goes with a model fitted with --layout, and only with one")
     lines = mr.read_lines(positions)
     to.parent.mkdir(parents=True, exist_ok=True)
+    if layouts:
+        read_layouts(model, lines, to, layouts, count, block)
+        return
     tmp = to.with_suffix(".tmp")
     states: list[Any] = []
     done = 0
@@ -895,13 +916,18 @@ def main() -> None:
     ap.add_argument("--half", action="store_true", help="train: the model's pass in 16 bits")
     ap.add_argument("--save-minutes", type=float, default=20.0)
     ap.add_argument("--groups", type=int, default=0, help="train: stop after this many (a trial)")
+    ap.add_argument("--layout", action="store_true", help="rows with the other seats' hands")
+    ap.add_argument("--start", help="train: a saved model to begin from")
     ap.add_argument("--positions", type=Path)
     ap.add_argument("--to", type=Path)
+    ap.add_argument("--layouts", help="read: folders of layout files, comma-separated")
+    ap.add_argument("--count", type=int, default=0, help="read: layouts a position (0: all)")
+    ap.add_argument("--block", type=int, default=0, help="read: also each run of so many")
     args = ap.parse_args()
     if args.stage == "check":
         if args.data is None:
             raise SystemExit("check needs --data")
-        check(args.data, args.chunks)
+        check(args.data, args.chunks, args.layout)
     elif args.stage == "train":
         if args.data is None or args.out is None:
             raise SystemExit("train needs --data and --out")
@@ -909,7 +935,9 @@ def main() -> None:
     else:
         if args.out is None or args.positions is None or args.to is None:
             raise SystemExit("read needs --out, --positions and --to")
-        read(args.out, args.tag, args.positions, args.to, args.device)
+        folders = [Path(d) for d in args.layouts.split(",")] if args.layouts else None
+        more = (folders, args.count, args.block)
+        read(args.out, args.tag, args.positions, args.to, args.device, *more)
 
 
 if __name__ == "__main__":

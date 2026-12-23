@@ -12,8 +12,8 @@
 # the same way); -Stage `engine-parity`, `engine-match`, `engine-time` or `engine-report`
 # runs that stage of evmove_engine.py (the rule in the engine, plan 2026-11-16 Task 61; its
 # chunks, blocks and runs are resumable the same way); every other stage is a stage of
-# evmove.py. -Extra holds the stage's other arguments as one string; -Log the log's name
-# (default job-<Stage>.log, in <Out>).
+# evmove.py (started through evmove_run.py). -Extra holds the stage's other arguments as
+# one string; -Log the log's name (default job-<Stage>.log, in <Out>).
 param(
     [Parameter(Mandatory = $true)][string]$Pkg,
     [Parameter(Mandatory = $true)][string]$Out,
@@ -54,7 +54,8 @@ if ($Stage -eq 'generate') {
     $script = Join-Path $PSScriptRoot 'evmove_engine.py'
     $stageArgs = @($Stage.Substring(7), '--out', $Out, '--threads', $threads)
 } else {
-    $script = Join-Path $PSScriptRoot 'evmove.py'
+    # evmove.py through its starter: the processes that make rows then load no PyTorch.
+    $script = Join-Path $PSScriptRoot 'evmove_run.py'
     $stageArgs = @($Stage, '--out', $Out, '--threads', $threads)
 }
 if ($Extra) { $stageArgs += ($Extra -split '\s+' | Where-Object { $_ }) }
