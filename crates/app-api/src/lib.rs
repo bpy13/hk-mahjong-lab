@@ -113,6 +113,18 @@ pub mod python {
         ) -> String {
             py.detach(|| self.inner.grade(position, action, budget_ms))
         }
+
+        /// `grade` from the seat's own view, without the wall or another seat's tiles.
+        pub fn grade_view(
+            &self,
+            py: Python<'_>,
+            view: &str,
+            action: &str,
+            budget_ms: u32,
+        ) -> String {
+            py.detach(|| self.inner.grade_view(view, action, budget_ms))
+        }
+
         /// The hint whose move is the `set_net` network's (no search).
         pub fn hint_net(&self, game_id: &str, seat: usize) -> String {
             self.inner.hint_net(game_id, seat)
@@ -256,6 +268,12 @@ pub mod wasm {
         pub fn grade(&self, position: &str, action: &str, budget_ms: u32) -> String {
             self.inner.grade(position, action, budget_ms)
         }
+
+        /// `grade` from the seat's own view, without the wall or another seat's tiles.
+        pub fn grade_view(&self, view: &str, action: &str, budget_ms: u32) -> String {
+            self.inner.grade_view(view, action, budget_ms)
+        }
+
         /// The hint whose move is the `set_net` network's (no search).
         pub fn hint_net(&self, game_id: &str, seat: usize) -> String {
             self.inner.hint_net(game_id, seat)

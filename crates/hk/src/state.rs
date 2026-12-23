@@ -27,6 +27,9 @@ use rand::Rng;
 use std::fmt;
 use std::ops::Deref;
 
+mod seat;
+pub use seat::SeatSpec;
+
 /// The dealer's seat (§2.2).
 pub const DEALER: usize = 0;
 
@@ -1291,6 +1294,23 @@ impl State {
             }
             _ => unreachable!("not a meld claim"),
         };
+        self.lay_claim(seat, from, tile, action, meld);
+        if action == Action::ClaimKong {
+            self.kong_chain = 0;
+            self.kong_replacement(seat);
+        } else {
+            self.turn = seat as u8;
+            self.current = seat as u8;
+            self.phase = Phase::Turn;
+            self.window = None;
+            self.kong_chain = 0;
+            self.drew = false;
+            self.drew_last_tile = false;
+        }
+    }
+
+    /// The public side of a claim: the meld on the table, who is liable, the log.
+    fn lay_claim(&mut self, seat: usize, from: usize, tile: Tile, action: Action, meld: Meld) {
         // §4.4: the claimer's turn starts, which ends its passed-win lock.
         self.passed_wins[seat] = 0;
         // §8.3: a later liability replaces an earlier one.
@@ -1325,18 +1345,6 @@ impl State {
             from: from as u8,
             meld,
         });
-        if action == Action::ClaimKong {
-            self.kong_chain = 0;
-            self.kong_replacement(seat);
-        } else {
-            self.turn = seat as u8;
-            self.current = seat as u8;
-            self.phase = Phase::Turn;
-            self.window = None;
-            self.kong_chain = 0;
-            self.drew = false;
-            self.drew_last_tile = false;
-        }
     }
 
     /// Ends the hand with the given wins and settles payment (§8).

@@ -6,10 +6,11 @@
 
 use crate::reasons::{pair_se, position_reasons, solver_reasons, Study};
 use crate::shapes::{
-    action_to_json, bonus_to_json, event_to_json, faan_meta, hand_to_json, is_declaration,
-    legal_action, meld_to_json, result_to_json, round2, round3, rules_from_json, rules_to_json,
-    tile_from_id, tile_id, tile_keys_meta, tiles_to_json, variants_meta, ActionJson, ApiError,
-    ApiResult, GameConfig, PositionJson, Reason, TurnJson, ACTION_KEYS, API_VERSION,
+    action_from_json, action_to_json, bonus_to_json, event_to_json, faan_meta, hand_to_json,
+    is_declaration, legal_action, meld_to_json, result_to_json, round2, round3, rules_from_json,
+    rules_to_json, tile_from_id, tile_id, tile_keys_meta, tiles_to_json, variants_meta, ActionJson,
+    ApiError, ApiResult, GameConfig, PositionJson, Reason, SeatViewJson, TurnJson, ACTION_KEYS,
+    API_VERSION,
 };
 use crate::solver::{
     analysis, engine_settings, expert_move, grade_for, ranked, search_budget, search_spec,
@@ -17,9 +18,9 @@ use crate::solver::{
     HINT_SAMPLES, REVIEW_CANDIDATES, REVIEW_SAMPLES, TEACHER_CANDIDATES, TEACHER_SAMPLES,
 };
 use mahjong_games::{Game, Policy};
-use mahjong_hk::{Action, RuleSet, State, NUM_ACTION_CODES};
+use mahjong_hk::{Action, RuleSet, SeatSpec, State, NUM_ACTION_CODES};
 use mahjong_search::{ActionStats, Agent, Analysis, BeliefModel, Bot, Mlp, NetPolicy};
-use mahjong_tiles::Tile;
+use mahjong_tiles::{Tile, TileCounts, NUM_KINDS};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use serde::Serialize;
@@ -180,12 +181,15 @@ impl GameEntry {
     }
 
     fn decision_seed(&self, salt: u64) -> u64 {
-        self.seed
-            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
-            .wrapping_add(self.history.len() as u64)
-            .wrapping_mul(0xD1B5_4A32_D192_ED03)
-            .wrapping_add(salt)
+        decision_seed(self.seed, self.history.len(), salt)
     }
+}
+
+fn decision_seed(seed: u64, actions: usize, salt: u64) -> u64 {
+    seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        .wrapping_add(actions as u64)
+        .wrapping_mul(0xD1B5_4A32_D192_ED03)
+        .wrapping_add(salt)
 }
 
 /// The engine as the app sees it: hands by id, JSON in and out.
@@ -807,7 +811,30 @@ impl Api {
             .net
             .as_ref()
             .map(|n| (&n.0, self.belief.as_ref(), self.fresh_cancel()));
-        respond(grade_inner(position, action, budget_ms, None, reference))
+        respond(entry_from_position(position).and_then(|g| {
+            grade_inner(
+                &g.state,
+                g.decision_seed(0xA1),
+                action,
+                budget_ms,
+                None,
+                reference,
+            )
+        }))
+    }
+
+    /// [`Api::grade`] from the `SeatView` of the seat to act instead of the whole hidden
+    /// state: for a hand still being played, where nobody may know the wall. The answer is
+    /// `grade`'s for the same position and `seed`; without a `seed` the search draws other
+    /// samples. The flower choice is `error.bad_position`.
+    pub fn grade_view(&self, view: &str, action: &str, budget_ms: u32) -> String {
+        let reference = self
+            .net
+            .as_ref()
+            .map(|n| (&n.0, self.belief.as_ref(), self.fresh_cancel()));
+        respond(state_from_view(view).and_then(|(state, seed)| {
+            grade_inner(&state, seed, action, budget_ms, None, reference)
+        }))
     }
 
     /// [`Api::grade`] against the self-play network (hk-games D139, the game review): `best`
@@ -817,7 +844,11 @@ impl Api {
     pub fn grade_net(&self, position: &str, action: &str, budget_ms: u32) -> String {
         respond(
             self.net()
-                .and_then(|net| grade_inner(position, action, budget_ms, Some(net), None)),
+                .and_then(|net| Ok((net, entry_from_position(position)?)))
+                .and_then(|(net, g)| {
+                    let seed = g.decision_seed(0xA1);
+                    grade_inner(&g.state, seed, action, budget_ms, Some(net), None)
+                }),
         )
     }
 
@@ -1045,6 +1076,60 @@ fn entry_from_position(position: &str) -> ApiResult<GameEntry> {
     Ok(entry)
 }
 
+/// The state a `SeatView` describes, as its seat knows it ([`State::from_seat`]), and the
+/// seed of its decision.
+fn state_from_view(view: &str) -> ApiResult<(State, u64)> {
+    let bad = |detail: String| ApiError::new("error.bad_position", detail);
+    let v: SeatViewJson = parse_json("view", view)?;
+    check_seat(v.seat)?;
+    let tiles = |ids: &[String]| {
+        ids.iter()
+            .map(|s| tile_from_id(s))
+            .collect::<ApiResult<Vec<_>>>()
+    };
+    let mut hand = TileCounts::new();
+    for t in tiles(&v.hand)? {
+        if t.is_bonus() || hand[t] == 4 {
+            return Err(bad(format!("{t} cannot be in the hand")));
+        }
+        hand.add(t);
+    }
+    let mut bonus = [0u8; 4];
+    for (mask, ids) in bonus.iter_mut().zip(&v.bonus) {
+        for t in tiles(ids)? {
+            if !t.is_bonus() {
+                return Err(bad(format!("{t} is not a bonus tile")));
+            }
+            *mask |= 1 << (t.index() - NUM_KINDS as u8);
+        }
+    }
+    let mut history = Vec::with_capacity(v.history.len());
+    for h in &v.history {
+        if let Some(a) = &h.action {
+            history.push((h.player, action_from_json(a)?));
+        }
+    }
+    let window = v
+        .claim
+        .as_ref()
+        .map(|c| Ok((tile_from_id(&c.tile)?, c.from)))
+        .transpose()?;
+    let spec = SeatSpec {
+        seat: v.seat,
+        hand,
+        last_drawn: v.last_drawn.as_deref().map(tile_from_id).transpose()?,
+        passed_wins: tiles(&v.passed_win_lock)?,
+        bonus,
+        history,
+        from_hand: v.river.iter().map(|r| r.from_hand).collect(),
+        wall_remaining: v.wall_remaining,
+        window,
+    };
+    let state = State::from_seat(rules_from_json(v.rules.as_ref())?, &spec)
+        .map_err(|e| bad(e.to_string()))?;
+    Ok((state, decision_seed(v.seed, v.history.len(), 0xA1)))
+}
+
 /// The network, belief model and cancel flag of the network search ([`ranked`]).
 type Reference<'a> = (
     &'a Arc<Mlp>,
@@ -1052,25 +1137,25 @@ type Reference<'a> = (
     &'a Arc<AtomicBool>,
 );
 
-/// The grade of `action` at `position`. With `net`, the network's move is the best move
-/// (put first in the analysis); with `reference`, the steady search's best move and
-/// numbers ([`ranked`]); else the PIMC search's own first choice.
+/// The grade of `action` in `state`, `seed` starting the search. With `net`, the
+/// network's move is the best move (put first in the analysis); with `reference`, the
+/// steady search's best move and numbers ([`ranked`]); else the PIMC search's own first
+/// choice.
 fn grade_inner(
-    position: &str,
+    state: &State,
+    seed: u64,
     action: &str,
     budget_ms: u32,
     net: Option<&NetPolicy>,
     reference: Option<Reference>,
 ) -> ApiResult<Value> {
-    let g = entry_from_position(position)?;
     let a: ActionJson = parse_json("action", action)?;
-    let seat = g
-        .state
+    let seat = state
         .current_player()
         .ok_or_else(|| ApiError::new("error.game_over", "the position is a finished hand"))?;
-    let played = legal_action(&g.state, &a)?;
+    let played = legal_action(state, &a)?;
     let start = Instant::now();
-    let legal = g.state.legal_actions_vec();
+    let legal = state.legal_actions_vec();
     if legal.len() == 1 {
         return Ok(json!({
             "seat": seat,
@@ -1086,15 +1171,15 @@ fn grade_inner(
         }));
     }
     let mut complete = true;
-    let net_best = net.map(|n| n.choose(&g.state, &legal, &mut g.rng(0xA1)));
+    let net_best = net.map(|n| n.choose(state, &legal, &mut ChaCha8Rng::seed_from_u64(seed)));
     let extra: Vec<Action> = std::iter::once(played).chain(net_best).collect();
     let mut a = match reference {
         Some((net, belief, stop)) => {
             let r = ranked(
                 net,
                 belief,
-                &g.state,
-                g.decision_seed(0xA1),
+                state,
+                seed,
                 search_budget(budget_ms),
                 &extra,
                 stop,
@@ -1103,11 +1188,11 @@ fn grade_inner(
             r.analysis
         }
         None => analysis(
-            &g.state,
+            state,
             HINT_SAMPLES,
             HINT_CANDIDATES,
             search_budget(budget_ms),
-            g.decision_seed(0xA1),
+            seed,
             &extra,
             None,
         ),
@@ -1122,8 +1207,8 @@ fn grade_inner(
         let m = a.moves.remove(i);
         a.moves.insert(0, m);
     }
-    let study = Study::of(&g.state, seat);
-    let (mut item, best) = compare(&g.state, &study, &legal, &a, played, net.is_none());
+    let study = Study::of(state, seat);
+    let (mut item, best) = compare(state, &study, &legal, &a, played, net.is_none());
     item["seat"] = json!(seat);
     item["best"] = to_value(&action_to_json(best));
     item["by"] = json!(if reference.is_some() {
