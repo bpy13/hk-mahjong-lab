@@ -41,9 +41,17 @@ cancels in part.
 A stopped `train` goes on from its last saved state (`ev-<tag>.state.pt`, written every
 `--save-minutes` and at each epoch's end) when the same command is run again; a state saved
 under other arguments or other chunks is refused. `--seed` fixes the head's first weights,
-the order of the chunks and the batches.
+the order of the chunks and the batches. `--half` runs the model's pass in 16-bit floats
+(mixed precision: the weights, the loss and the steps stay in 32 bits), which takes about half
+the graphics card's memory; its figures differ from a plain fit's in the last digits.
 
-The last `--hold` chunks are never fitted. After every epoch they give, by stage: how much of
+The last `--hold` chunks are never fitted (with `--held-from`, the `--hold` chunks from that
+place on, so that hands made later can be fitted without changing the held-out ones;
+`--mixed` then shuffles the fitted chunks, so that hands with and without branches share
+their groups). With `--keep` below 1 a pass fits only that share of the hands' rows, drawn
+anew in every epoch (the rows of one seat in one hand share their result, so more hands
+teach more than more rows of the same hands); the rows where a branch leaves and the
+branches' rows are always fitted. After every epoch the held-out chunks give, by stage: how much of
 the results' spread the figures state, the mean residual on the hands' own moves and on the
 branches' other moves, and how the gaps the model states between the branch's move and the
 hand's move compare with the real gaps, in ten bins. `read` writes a figures file for a
@@ -125,8 +133,21 @@ def _net_rows(states: list[Any]) -> np.ndarray:
     return np.frombuffer(xb, dtype="<f4").reshape(len(states), inp)
 
 
+def _draw(seed: int, t: int, salt: int) -> float:
+    """A fixed draw in [0, 1) for move `t` of the hand `seed` (SplitMix64's finaliser)."""
+    full = 0xFFFFFFFFFFFFFFFF
+    z = (seed * 0x9E3779B97F4A7C15 + t * 0xBF58476D1CE4E5B9 + salt * 0x94D049BB133111EB + 1) & full
+    z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & full
+    z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & full
+    return ((z ^ (z >> 31)) >> 11) / 9007199254740992.0
+
+
 def chunk_rows(
-    path: str, batch: int = 4096, encode: Callable[[list[Any]], np.ndarray] | None = None
+    path: str,
+    batch: int = 4096,
+    encode: Callable[[list[Any]], np.ndarray] | None = None,
+    share: float = 1.0,
+    salt: int = 0,
 ) -> Chunk:
     """The rows and branch samples of one chunk file, replayed and encoded.
 
@@ -135,7 +156,10 @@ def chunk_rows(
     end), `depth` (rows after this one in the line), `seat`, `disc`, `phase`, `kind` (0 a
     hand's row, 1 a branch's). Branch samples: `e_row` (the hand's row where the branch
     left), `e_move`, `e_g`, `e_nxt` (the branch's first row, -1 when it has none).
-    `encode` stands in for the network's encoder (tests).
+    `encode` stands in for the network's encoder (tests). With `share` below 1 a hand's row
+    that no branch leaves is made with that chance only (a fixed draw of the hand's seed, the
+    move's place and `salt`); `nxt` is then the mover's next row that was made. A branch's
+    rows are all made.
     """
     from mahjong._core import HkState
 
@@ -186,13 +210,15 @@ def chunk_rows(
             a, turn = int(a_code[lo + t]), a_phase[lo + t] == 0
             if min(disc, 255) != int(a_disc[lo + t]):
                 raise ValueError(f"{path}: hand {h} move {t}: {disc} discards, not as stored")
-            if a_legal[lo + t] > 1:
+            leaves = at_step.get((h, t), ())
+            use = share >= 1.0 or bool(leaves) or _draw(int(seed[h]), t, salt) < share
+            if a_legal[lo + t] > 1 and use:
                 seat = int(a_seat[lo + t])
                 r = add(s, a, int(deltas[h][seat]), seat, disc, int(a_phase[lo + t]), 0)
                 if last[seat] >= 0:
                     cols["nxt"][last[seat]] = r
                 last[seat] = r
-                for j in at_step.get((h, t), ()):
+                for j in leaves:
                     b = s.copy()
                     other, mover = int(b_move[j]), int(b_seat[j])
                     if mover != seat or int(c["b_main"][j]) != a:
@@ -349,13 +375,24 @@ class EvNet(nn.Module):
         return model.eval()
 
 
-def own_figures(model: nn.Module, grp: Group, batch: int = 8192) -> torch.Tensor:
+def half_pass(device: torch.device, on: bool) -> torch.autocast:
+    """The model's pass in 16-bit floats when `on` (a graphics card's own kind, else the
+    processor's)."""
+    kind = torch.float16 if device.type == "cuda" else torch.bfloat16
+    return torch.autocast(device.type, dtype=kind, enabled=on)
+
+
+def own_figures(
+    model: nn.Module, grp: Group, batch: int = 8192, half: bool = False
+) -> torch.Tensor:
     """The model's figures for every action code at every row of `grp`: `(rows, 134)`."""
     out = []
     with torch.no_grad():
         for lo in range(0, grp.n, batch):
             rows = torch.arange(lo, min(lo + batch, grp.n), device=grp.device)
-            out.append(model(grp.dense(rows)))
+            with half_pass(grp.device, half):
+                q = model(grp.dense(rows))
+            out.append(q.float())
     return torch.cat(out) if out else torch.zeros((0, 134), device=grp.device)
 
 
@@ -397,14 +434,17 @@ def fit_group(
     clip: float = 5.0,
     ema: float = 0.002,
     seed: int = 0,
+    scaler: torch.amp.GradScaler | None = None,
 ) -> Rec:
     """One pass over a group's rows and branch samples in batches drawn without return.
-    Returns the mean squared error in points squared of the figures and of the branch gaps."""
+    Returns the mean squared error in points squared of the figures and of the branch gaps.
+    With `scaler` the model's and the judge's passes run in 16-bit floats (`--half`)."""
     device = grp.device
+    half = scaler is not None
     every = torch.arange(grp.n, device=device)
     if lam < 1.0:
         assert judge is not None
-        q = own_figures(judge, grp)[every, grp.move]
+        q = own_figures(judge, grp, half=half)[every, grp.move]
     else:
         q = grp.g
     t_row = lambda_targets(grp.g, grp.nxt, grp.depth, q, lam)
@@ -425,7 +465,9 @@ def fit_group(
     model.train()
     for lo in range(0, len(perm), batch):
         at = perm[lo : lo + batch]
-        out = model(grp.dense(row[at]))
+        with half_pass(device, half):
+            out = model(grp.dense(row[at]))
+        out = out.float()
         got = out.gather(1, move[at, None])[:, 0]
         got0 = out.gather(1, move0[at, None])[:, 0]
         err = (got - want[at]) / SCALE
@@ -433,9 +475,16 @@ def fit_group(
         w, pw = weight[at], pair[at]
         loss = (w * err * err + pw * gap * gap).sum() / w.sum()
         opt.zero_grad(set_to_none=True)
-        loss.backward()
-        nn.utils.clip_grad_norm_(learned, clip)
-        opt.step()
+        if scaler is None:
+            loss.backward()
+            nn.utils.clip_grad_norm_(learned, clip)
+            opt.step()
+        else:
+            scaler.scale(loss).backward()
+            scaler.unscale_(opt)
+            nn.utils.clip_grad_norm_(learned, clip)
+            scaler.step(opt)
+            scaler.update()
         if judge is not None:
             with torch.no_grad():
                 for a, b in zip(judge.parameters(), model.parameters(), strict=True):
@@ -542,14 +591,26 @@ def held_table(sums: list[Rec]) -> Rec:
 # ----- stages ----------------------------------------------------------------------------
 
 
-def chunk_files(data: Path, hold: int, part: float) -> tuple[list[Path], list[Path]]:
-    """(the chunks to fit on, the held-out chunks): the last `hold` are held out, and of the
-    others the first share `part` is used."""
+def chunk_files(
+    data: Path, hold: int, part: float, held_from: int = -1, mixed: int = -1
+) -> tuple[list[Path], list[Path]]:
+    """(the chunks to fit on, the held-out chunks). `hold` chunks are held out: the last
+    ones, or with `held_from` those from that place of the sorted list on (so that chunks
+    made later leave the held-out ones as they were). With `mixed` (a seed) the others are
+    shuffled, so that chunks made in different ways (with and without branches) share their
+    groups. Of the others the first share `part` is used."""
     files = [p for p in sorted((data / "data").glob("chunk-*.npz")) if p.name.count(".") == 1]
     if len(files) <= hold:
         raise SystemExit(f"{data}: {len(files)} chunks, {hold} are to be held out")
-    fit = files[: len(files) - hold]
-    return fit[: max(1, round(len(fit) * part))], files[len(files) - hold :]
+    lo = len(files) - hold if held_from < 0 else held_from
+    if lo + hold > len(files):
+        raise SystemExit(
+            f"{data}: {len(files)} chunks, {hold} from place {held_from} are not there"
+        )
+    fit = files[:lo] + files[lo + hold :]
+    if mixed >= 0:
+        fit = [fit[i] for i in np.random.default_rng(mixed).permutation(len(fit))]
+    return fit[: max(1, round(len(fit) * part))], files[lo : lo + hold]
 
 
 def check(data: Path, chunks: int) -> None:
@@ -591,6 +652,8 @@ PLAN_KEYS = (
     "pair_weight",
     "seed",
     "groups",
+    "half",
+    "keep",
 )
 
 
@@ -615,7 +678,8 @@ def train(args: argparse.Namespace) -> None:
 
     torch.set_num_threads(max(1, args.threads - args.workers))
     device = torch.device(args.device)
-    fit, held = chunk_files(args.data, args.hold, args.part)
+    mixed = args.seed if args.mixed else -1
+    fit, held = chunk_files(args.data, args.hold, args.part, args.held_from, mixed)
     lambdas = [float(v) for v in args.lambdas.split(",")]
     out: Path = args.out
     out.mkdir(parents=True, exist_ok=True)
@@ -634,12 +698,14 @@ def train(args: argparse.Namespace) -> None:
     judge = None
     if any(v < 1.0 for v in lambdas):
         judge = copy.deepcopy(model).requires_grad_(False).eval()
+    scaler = torch.amp.GradScaler(device.type) if args.half else None
     plan = fit_plan(args, fit, held)
     epoch0 = group0 = 0
     held_due = False
     if state_path.exists():
         saved = torch.load(state_path, map_location=device, weights_only=False)
-        old = saved.get("plan") or {}
+        # A state saved before `--half` and `--keep` existed is a plain fit of every row.
+        old = {"half": False, "keep": 1.0, **(saved.get("plan") or {})}
         if old != plan:
             differs = sorted(k for k in plan if k not in old or old[k] != plan[k])
             raise SystemExit(
@@ -651,6 +717,8 @@ def train(args: argparse.Namespace) -> None:
         if judge is not None:
             judge.load_state_dict(saved["judge"])
         opt.load_state_dict(saved["opt"])
+        if scaler is not None:
+            scaler.load_state_dict(saved["scaler"])
         epoch0, group0 = saved["epoch"], saved["group"]
         print(f"resumed at epoch {epoch0 + 1}, group {group0 + 1}", flush=True)
     note = {k: (str(v) if isinstance(v, Path) else v) for k, v in vars(args).items()}
@@ -670,6 +738,7 @@ def train(args: argparse.Namespace) -> None:
             "model": model.state_dict(),
             "judge": judge.state_dict() if judge is not None else None,
             "opt": opt.state_dict(),
+            "scaler": scaler.state_dict() if scaler is not None else None,
             "plan": plan,
             "held_due": held_due,
         }
@@ -679,10 +748,11 @@ def train(args: argparse.Namespace) -> None:
     with ProcessPoolExecutor(args.workers, initializer=_worker_init) as pool:
         Waiting = dict[int, list[Future[Chunk]]]
 
-        def ask(waiting: Waiting, order: np.ndarray, k: int) -> None:
+        def ask(waiting: Waiting, order: np.ndarray, k: int, salt: int) -> None:
             if k < len(order) and k not in waiting:
                 files = groups_of[int(order[k])]
-                waiting[k] = [pool.submit(chunk_rows, str(p)) for p in files]
+                more = (4096, None, args.keep, salt)
+                waiting[k] = [pool.submit(chunk_rows, str(p), *more) for p in files]
 
         def held_out(epoch: int) -> None:
             model.eval()
@@ -707,7 +777,7 @@ def train(args: argparse.Namespace) -> None:
                 if args.groups and k - first >= args.groups:
                     break
                 for ahead in range(k, k + 1 + args.ahead):
-                    ask(waiting, order, ahead)
+                    ask(waiting, order, ahead, args.seed * 1009 + epoch)
                 t0 = time.perf_counter()
                 grp = Group([f.result() for f in waiting.pop(k)], device)
                 t1 = time.perf_counter()
@@ -726,6 +796,7 @@ def train(args: argparse.Namespace) -> None:
                     clip=args.clip,
                     ema=args.ema,
                     seed=args.seed * 1000003 + epoch * 1009 + k,
+                    scaler=scaler,
                 )
                 if device.type == "cuda":
                     torch.cuda.synchronize()
@@ -802,7 +873,12 @@ def main() -> None:
     ap.add_argument("--pool", type=int, default=8, help="train: chunks fitted as one group")
     ap.add_argument("--ahead", type=int, default=1, help="train: groups made in advance")
     ap.add_argument("--hold", type=int, default=20, help="train: last chunks, never fitted")
+    ap.add_argument(
+        "--held-from", type=int, default=-1, help="train: place of the first held-out chunk"
+    )
+    ap.add_argument("--mixed", action="store_true", help="train: shuffle the chunks fitted on")
     ap.add_argument("--part", type=float, default=1.0, help="train: share of the chunks used")
+    ap.add_argument("--keep", type=float, default=1.0, help="train: share of a hand's rows a pass")
     ap.add_argument("--epochs", type=int, default=2)
     ap.add_argument("--lambdas", default="1", help="train: one value an epoch, the last repeats")
     ap.add_argument("--trunk", choices=("tuned", "frozen"), default="tuned")
@@ -816,6 +892,7 @@ def main() -> None:
     ap.add_argument("--branch-weight", type=float, default=2.0)
     ap.add_argument("--pair-weight", type=float, default=1.0)
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--half", action="store_true", help="train: the model's pass in 16 bits")
     ap.add_argument("--save-minutes", type=float, default=20.0)
     ap.add_argument("--groups", type=int, default=0, help="train: stop after this many (a trial)")
     ap.add_argument("--positions", type=Path)

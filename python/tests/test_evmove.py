@@ -240,7 +240,10 @@ def test_a_frozen_trunk_is_not_taught() -> None:
     assert all(p.grad is not None for p in net.head.parameters())
 
 
-def test_passes_bring_the_figures_to_the_results() -> None:
+@pytest.mark.parametrize("half", [False, True])
+def test_passes_bring_the_figures_to_the_results(half: bool) -> None:
+    # `half`: the model's pass in 16-bit floats, the steps through a scaler (`--half`).
+    scaler = torch.amp.GradScaler("cpu") if half else None
     torch.manual_seed(6)
     rng = np.random.default_rng(6)
     n = 48
@@ -264,9 +267,9 @@ def test_passes_bring_the_figures_to_the_results() -> None:
     grp = ev.Group([chunk], CPU)
     net = ev.EvNet(TINY, hidden=16)
     opt = torch.optim.AdamW(net.parameters(), lr=3e-3)
-    first = ev.fit_group(net, None, opt, grp, 1.0, batch=16, seed=0)
+    first = ev.fit_group(net, None, opt, grp, 1.0, batch=16, seed=0, scaler=scaler)
     for k in range(1, 80):
-        last = ev.fit_group(net, None, opt, grp, 1.0, batch=16, seed=k)
+        last = ev.fit_group(net, None, opt, grp, 1.0, batch=16, seed=k, scaler=scaler)
     assert last["loss"] < 0.25 * first["loss"]
     assert last["gap_loss"] < 0.25 * first["gap_loss"]
 
@@ -318,6 +321,18 @@ def test_the_last_chunks_are_held_out(tmp_path: Path) -> None:
     assert len(fit) == 2 and len(held) == 3
     with pytest.raises(SystemExit):
         ev.chunk_files(tmp_path, 10, 1.0)
+    # Held out from a place on: chunks made later are fitted, the held-out ones stay.
+    fit, held = ev.chunk_files(tmp_path, 3, 1.0, held_from=4)
+    assert [p.name for p in held] == [f"chunk-{k:05d}.npz" for k in (4, 5, 6)]
+    assert [p.name for p in fit] == [f"chunk-{k:05d}.npz" for k in (0, 1, 2, 3, 7, 8, 9)]
+    with pytest.raises(SystemExit):
+        ev.chunk_files(tmp_path, 3, 1.0, held_from=8)
+    # Mixed: the same chunks in an order that follows the seed; the held-out ones as before.
+    mixed, held2 = ev.chunk_files(tmp_path, 3, 1.0, held_from=4, mixed=1)
+    again, _ = ev.chunk_files(tmp_path, 3, 1.0, held_from=4, mixed=1)
+    other, _ = ev.chunk_files(tmp_path, 3, 1.0, held_from=4, mixed=2)
+    assert sorted(mixed) == fit and mixed != fit and mixed == again and mixed != other
+    assert held2 == held
 
 
 def _played(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[dict, Path]:
@@ -446,6 +461,10 @@ def _toy(seed: int, n: int = 60) -> dict:
     )
 
 
+#: What the last `fit` fixture's `train` asked of `chunk_rows` beyond the path: (keep, salt).
+asked: list[tuple[Any, ...]] = []
+
+
 class _Pool:
     """In place of the worker processes: a chunk's rows are made at once, in this process."""
 
@@ -458,9 +477,9 @@ class _Pool:
     def __exit__(self, *exc: Any) -> bool:
         return False
 
-    def submit(self, fn: Callable[[str], dict], path: str) -> Future:
+    def submit(self, fn: Callable[..., dict], path: str, *more: Any) -> Future:
         done: Future = Future()
-        done.set_result(fn(path))
+        done.set_result(fn(path, *more))
         return done
 
     def map(self, fn: Callable[[str], dict], paths: list[str]) -> list[dict]:
@@ -477,9 +496,11 @@ def fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Callable[..., 
     for k in range(11):
         (tmp_path / "data" / f"chunk-{k:05d}.npz").write_bytes(b"")
     made: list[str] = []
+    asked.clear()
 
-    def rows(path: str) -> dict:
+    def rows(path: str, *more: Any) -> dict:
         made.append(Path(path).name)
+        asked.append(more[2:])
         return _toy(int(Path(path).stem[-5:]) + 10)
 
     monkeypatch.setattr(ev, "chunk_rows", rows)
@@ -497,7 +518,10 @@ def fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Callable[..., 
             "workers": 0,
             "device": "cpu",
             "hold": 2,
+            "held_from": -1,
+            "mixed": False,
             "part": 1.0,
+            "keep": 1.0,
             "pool": 3,
             "ahead": 1,
             "epochs": 2,
@@ -513,6 +537,7 @@ def fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Callable[..., 
             "branch_weight": 2.0,
             "pair_weight": 1.0,
             "seed": 1,
+            "half": False,
             "save_minutes": 0.0,
             "groups": 0,
         }
@@ -652,3 +677,104 @@ def test_a_state_of_another_fit_is_refused(
     (cut.data / "data" / "chunk-00011.npz").unlink()
     with pytest.raises(SystemExit, match="another fit"):
         ev.train(cut)
+
+
+def test_a_fit_in_16_bits_goes_on_after_a_stop_and_is_another_fit(
+    fit: tuple[Callable[..., Any], list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    args, _ = fit
+    whole = args("whole", half=True)
+    ev.train(whole)
+    assert _tables(whole) == [1, 2]
+    cut = args("cut", half=True)
+    back = _stop_at(monkeypatch, "fit_group", 4)
+    with pytest.raises(KeyboardInterrupt):
+        ev.train(cut)
+    back()
+    ev.train(cut)
+    assert _same(_weights(cut), _weights(whole)) and _groups(cut) == _groups(whole)
+    # Its figures are not a plain fit's, and neither goes on from the other's state.
+    plain = args("p")
+    back = _stop_at(monkeypatch, "fit_group", 3)
+    with pytest.raises(KeyboardInterrupt):
+        ev.train(plain)
+    back()
+    with pytest.raises(SystemExit, match="another fit.*half"):
+        ev.train(args("p", half=True))
+    with pytest.raises(SystemExit, match="another fit.*half"):
+        ev.train(args("cut"))
+    # A state saved before `--half` existed is a plain fit's.
+    path = plain.out / "ev-p.state.pt"
+    saved = torch.load(path, weights_only=False)
+    del saved["plan"]["half"], saved["scaler"]
+    torch.save(saved, path)
+    ev.train(plain)
+    assert _tables(plain) == [1, 2]
+    assert not _same(_weights(plain), _weights(whole))
+
+
+def test_a_fit_holds_out_the_chunks_it_is_told_and_mixes_the_others(
+    fit: tuple[Callable[..., Any], list[str]],
+) -> None:
+    args, made = fit
+    a = args("m", held_from=3, mixed=True, epochs=1, lambdas="1")
+    ev.train(a)
+    # Chunks 3 and 4 are only read (once, after the epoch); the nine others are fitted once,
+    # in an order that is not the files'.
+    assert Counter(made) == {f"chunk-{k:05d}.npz": 1 for k in range(11)}
+    assert sorted(made[-2:]) == ["chunk-00003.npz", "chunk-00004.npz"]
+    assert made[:9] != sorted(made[:9]) and _tables(a) == [1]
+    # The same command goes on from its state; without `--mixed` it is another fit.
+    ev.train(a)
+    with pytest.raises(SystemExit, match="another fit.*fit"):
+        ev.train(args("m", held_from=3, epochs=1, lambdas="1"))
+
+
+def test_a_share_of_a_hands_rows_can_be_made(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a, path = _played(tmp_path, monkeypatch)
+    whole = ev.chunk_rows(str(path), batch=64, encode=_fake_rows)
+    part = ev.chunk_rows(str(path), batch=64, encode=_fake_rows, share=0.4, salt=1)
+    hand_w, hand_p = whole["kind"] == 0, part["kind"] == 0
+    # Every branch and every row a branch leaves is still there; of the other rows a share.
+    assert len(part["e_row"]) == len(whole["e_row"]) and (~hand_p).sum() == (~hand_w).sum()
+    assert np.array_equal(part["e_g"], whole["e_g"])
+    free = hand_w.sum() - len(np.unique(whole["e_row"]))
+    kept = hand_p.sum() - len(np.unique(part["e_row"]))
+    assert 0.2 * free < kept < 0.6 * free
+
+    # The rows made are rows of the whole, in order (a row is known by its place in its line:
+    # seat, result, kind, discards, phase and move).
+    def keys(c: dict) -> list[tuple]:
+        cols = [c[k].tolist() for k in ("kind", "seat", "g", "disc", "phase", "move")]
+        return list(zip(*cols, strict=True))
+
+    it = iter(keys(whole))
+    assert all(any(k == w for w in it) for k in keys(part))
+    # A line's rows still follow each other for one seat with one result.
+    linked = np.flatnonzero(part["nxt"] >= 0)
+    nxt = part["nxt"][linked]
+    assert (nxt > linked).all() and len(np.unique(nxt)) == len(nxt)
+    for key in ("seat", "g", "kind"):
+        assert np.array_equal(part[key][linked], part[key][nxt])
+    assert np.array_equal(part["depth"][linked], part["depth"][nxt] + 1)
+    # The draw follows `salt`; the same call makes the same rows.
+    again = ev.chunk_rows(str(path), batch=64, encode=_fake_rows, share=0.4, salt=1)
+    other = ev.chunk_rows(str(path), batch=64, encode=_fake_rows, share=0.4, salt=2)
+    assert keys(again) == keys(part) and keys(other) != keys(part)
+
+
+def test_a_fit_draws_its_share_of_rows_anew_in_every_epoch(
+    fit: tuple[Callable[..., Any], list[str]],
+) -> None:
+    args, _ = fit
+    ev.train(args("k", keep=0.5))
+    # Nine fitted chunks an epoch with that epoch's draw; the held-out chunks whole.
+    fitted = [a for a in asked if a]
+    assert [a[0] for a in fitted] == [0.5] * 18
+    assert len({a[1] for a in fitted[:9]}) == 1 and len({a[1] for a in fitted}) == 2
+    assert asked.count(()) == 4
+    # Another share is another fit.
+    with pytest.raises(SystemExit, match="another fit.*keep"):
+        ev.train(args("k", keep=0.25))
