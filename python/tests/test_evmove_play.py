@@ -132,6 +132,8 @@ def test_the_ways_are_read_from_their_names() -> None:
             pl.ways_of(bad)
     with pytest.raises(SystemExit):
         pl.ways_of("ev>nan/0/0")
+    (search,) = pl.ways_of("search")
+    assert (search.kind, search.reads_ev) == ("search", False)
 
 
 class Watched:
@@ -236,6 +238,77 @@ def test_a_way_with_a_margin_a_stage_reads_the_model_where_it_can_be_met() -> No
     plain = pl.play(deals, ways[:2], HkState, _rows, _logits, _high_code)
     for key in ("points", "moves", "asked", "differ", "lead"):
         assert np.array_equal(plain[key], got[key][:, :2]), key
+
+
+def test_the_search_is_asked_at_the_tested_seats_decisions_of_its_way() -> None:
+    asked: list[tuple[int, int, int]] = []
+
+    def highest(states: list, seeds: list[int]) -> list[int]:
+        """In place of the search: the highest legal code, as `_high_code` has the EV model."""
+        for s, seed in zip(states, seeds, strict=True):
+            asked.append((s.current_player(), len(s.legal_actions()), seed))
+        return [max(s.legal_actions()) for s in states]
+
+    def as_the_network(states: list, seeds: list[int]) -> list[int]:
+        return [
+            int(pl.masked(_logits(_rows([s])), [s.legal_actions()]).argmax(1)[0]) for s in states
+        ]
+
+    ways = pl.ways_of("ev,first,search")
+    deals = [(70_000_400 + j, (j + 1) % 4) for j in range(8)]
+    got = pl.play(deals, ways, HkState, _rows, _logits, _high_code, search_of=highest)
+    # The search that plays the EV model's moves plays the EV model's games.
+    for key in ("points", "won", "dealt", "drawn", "moves", "asked", "differ"):
+        assert np.array_equal(got[key][:, 2], got[key][:, 0]), key
+    assert got["lead"][:, 2].sum() == 0 and got["differ"][:, 2].sum() > 0
+    # It is asked once a decision of its way's tested seat, where there is a choice.
+    assert len(asked) == got["asked"][:, 2].sum()
+    assert all(legal > 1 for _, legal, _ in asked)
+    assert {seat for seat, _, _ in asked} == {d[1] for d in deals}
+    # Its seed follows from the deal and the number of moves made: no two alike here.
+    seeds = [seed for _, _, seed in asked]
+    assert len(set(seeds)) == len(seeds) and all(0 <= s < 2**63 for s in seeds)
+    assert pl.search_seed(5, 7) == pl.search_seed(5, 7) != pl.search_seed(5, 8)
+    assert pl.search_seed(5, 7) != pl.search_seed(6, 7)
+    # A search that agrees with the network plays the first choice's very game.
+    agreed = pl.play(
+        deals, pl.ways_of("first,search"), HkState, _rows, _logits, None, search_of=as_the_network
+    )
+    for key in ("points", "moves"):
+        assert np.array_equal(agreed[key][:, 1], agreed[key][:, 0]), key
+    assert agreed["differ"].sum() == 0
+    with pytest.raises(ValueError, match="asks the search"):
+        pl.play(deals[:1], ways, HkState, _rows, _logits, _high_code)
+    with pytest.raises(ValueError, match="not legal"):
+        pl.play(
+            deals[:1],
+            ways,
+            HkState,
+            _rows,
+            _logits,
+            _high_code,
+            search_of=lambda states, _: [999] * len(states),
+        )
+
+
+def test_searches_run_side_by_side_and_keep_their_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    import mahjong._core as core
+
+    built: list[str] = []
+
+    class Stand:
+        def __init__(self, spec: str) -> None:
+            built.append(spec)
+
+        def analyse(self, state: int, seed: int) -> dict:
+            return {"choice": state * 1000 + seed, "network": 0}
+
+    monkeypatch.setattr(core, "NetSearcher", Stand, raising=False)
+    search_of = pl.searcher("netsearch:path=x.mjnn", 3)
+    assert built == ["netsearch:path=x.mjnn"]
+    states, seeds = list(range(40)), list(range(100, 140))
+    assert search_of(states, seeds) == [s * 1000 + t for s, t in zip(states, seeds, strict=True)]
+    assert search_of([], []) == []
 
 
 def test_games_of_a_deal_run_alike_until_the_tested_seat_parts_them() -> None:

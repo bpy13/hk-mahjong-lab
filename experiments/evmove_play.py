@@ -11,6 +11,8 @@ the tested seat's final points are compared.
     ev>M      the first choice, unless the EV model puts another move M points or more above
     ev>E/M/L  the same with one margin for each stage of a hand (early, middle, late);
               `inf` is a stage in which the first choice always plays (`ev>0/2/inf`)
+    search    the lab's search on top of the network (`--search <netsearch spec>`, the
+              agent of `crates/search/src/netsearch.rs`; the app's expert is one setting)
 
 The three other seats play the benchmark network: sampled at temperature 1 as in the
 practice hands (`--others sample`, the play the EV model was taught on) or its first choice
@@ -73,6 +75,8 @@ PLAY = 1
 PRACTICE = range(40_000_000, 42_000_000)
 Rows = Callable[[list[Any]], np.ndarray]
 Figures = Callable[[np.ndarray], np.ndarray]
+#: The search's moves for a list of states and one random seed for each.
+Searches = Callable[[list[Any], list[int]], list[int]]
 Rec = dict[str, Any]
 
 
@@ -109,6 +113,13 @@ def unit(keys: np.ndarray, repeat: np.ndarray) -> np.ndarray:
         again = repeat > 0
         z[again] = mix(z[again] ^ repeat[again].astype(np.uint64))
     return (z >> np.uint64(11)).astype(np.float64) * 2.0**-53
+
+
+def search_seed(seed: int, moves: int) -> int:
+    """The search's random seed at the `moves`-th move of the deal `seed`."""
+    with np.errstate(over="ignore"):
+        z = mix(mix(np.array([seed], dtype=np.uint64)) ^ np.uint64(moves))
+    return int(z[0] >> np.uint64(1))
 
 
 def masked(values: np.ndarray, legal: list[list[int]]) -> np.ndarray:
@@ -157,7 +168,7 @@ def ways_of(text: str) -> list[Way]:
     """`ev,first,sample,ev>3,ev>0/2/inf` as ways of deciding."""
     ways = []
     for name in (part.strip() for part in text.split(",")):
-        if name in ("first", "sample"):
+        if name in ("first", "sample", "search"):
             ways.append(Way(name, name))
         elif name == "ev":
             ways.append(Way(name, "ev"))
@@ -226,12 +237,14 @@ def play(
     figures_of: Figures | None,
     others: str = "sample",
     batch: int = 4096,
+    search_of: Searches | None = None,
 ) -> dict[str, np.ndarray]:
     """Every deal of `deals` (seed, tested seat) played to the end once for each way.
 
     `rows_of` gives the input rows of the players to act of a list of states, `logits_of`
     the network's move logits and `figures_of` the EV model's points, both for input rows
-    and every action code. Returns arrays with a row a deal and a column a way: `points`
+    and every action code; `search_of` gives the search's moves for a list of states (the
+    way `search`). Returns arrays with a row a deal and a column a way: `points`
     (the tested seat's), `won`, `dealt` (it gave another seat its winning tile),
     `drawn` (nobody won), `moves`; with a third axis by stage `asked` (the tested seat's
     decisions with more than one legal move), `differ` (those where it did not play the
@@ -243,6 +256,8 @@ def play(
         raise ValueError(f"others: {others!r}")
     if figures_of is None and any(w.reads_ev for w in ways):
         raise ValueError("a way reads the EV model and none is given")
+    if search_of is None and any(w.kind == "search" for w in ways):
+        raise ValueError("a way asks the search and none is given")
     n, k = len(deals), len(ways)
     out: dict[str, np.ndarray] = {
         "seed": np.array([d[0] for d in deals], dtype=np.int64),
@@ -332,6 +347,17 @@ def play(
                     for t, gain in zip(at[sel], lead, strict=True):
                         g = games[t]
                         out["lead"][g.deal, g.way, stage_of(g.disc)] += gain
+            asks = [t for t, g in enumerate(games) if mine[t] and ways[g.way].kind == "search"]
+            if asks:
+                assert search_of is not None
+                found = search_of(
+                    [games[t].state for t in asks],
+                    [search_seed(games[t].seed, games[t].moves) for t in asks],
+                )
+                for t, move in zip(asks, found, strict=True):
+                    if move not in part_legal[t]:
+                        raise ValueError(f"the search played {move}, which is not legal")
+                    pick[t] = move
             for t, (i, g) in enumerate(zip(part, games, strict=True)):
                 moves[i] = int(pick[t])
                 if mine[t]:
@@ -530,6 +556,27 @@ def players(model_path: Path | None, device_name: str) -> tuple[Rows, Figures, F
     return ev._net_rows, logits_of, (figures_of if model is not None else None)
 
 
+def searcher(spec: str, threads: int) -> Searches:
+    """`search_of` for the lab's search built from the agent spec `spec`
+    (`mahjong._core.NetSearcher`), `threads` searches at a time. A search runs outside the
+    interpreter's lock on its own copy of the state, and its result follows from the state
+    and the seed alone."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from mahjong._core import NetSearcher
+
+    search = NetSearcher(spec)
+    pool = ThreadPoolExecutor(max_workers=max(1, threads))
+
+    def one(pair: tuple[Any, int]) -> int:
+        return int(search.analyse(pair[0], seed=pair[1])["choice"])
+
+    def search_of(states: list[Any], seeds: list[int]) -> list[int]:
+        return list(pool.map(one, zip(states, seeds, strict=True)))
+
+    return search_of
+
+
 def practice_check(
     data: Path, hands: int, new_state: Callable[[int], Any], rows_of: Rows, logits_of: Figures
 ) -> Rec:
@@ -568,6 +615,10 @@ def main() -> None:
     ap.add_argument("--threads", type=int, default=2)
     ap.add_argument("--max-gap", type=float, default=1e-3)
     ap.add_argument("--practice", type=Path, help="self-check on this generator folder")
+    ap.add_argument("--search", help="the netsearch agent spec of the way `search`")
+    ap.add_argument(
+        "--search-threads", type=int, default=0, help="searches at a time (0: --threads)"
+    )
     args = ap.parse_args()
     import hand_real_gpu as hg
     import torch
@@ -579,6 +630,11 @@ def main() -> None:
     if needs_model and args.model is None:
         raise SystemExit("--model is needed for the ways that read the EV model")
     rows_of, logits_of, figures_of = players(args.model if needs_model else None, args.device)
+    search_of = None
+    if args.practice is None and any(w.kind == "search" for w in ways):
+        if not args.search:
+            raise SystemExit("--search is needed for the way `search`")
+        search_of = searcher(args.search, args.search_threads or args.threads)
     device = torch.device(args.device)
     gap = hg.check_net(hg.load_net(device), device, list(range(args.seed0, args.seed0 + 64)))
     if gap > args.max_gap:
@@ -595,10 +651,14 @@ def main() -> None:
     # The rounds of one folder are one match: the same deals, ways, players and model.
     meta = {k: note[k] for k in ("ways", "others", "seed0", "round", "model")}
     meta["model_sha256"] = file_hash(args.model) if needs_model else None
+    if search_of is not None:
+        meta["search"] = args.search
     deals = [(args.seed0 + j, j % 4) for j in range(args.hands)]
 
     def one_round(part: list[tuple[int, int]]) -> dict[str, np.ndarray]:
-        return play(part, ways, HkState, rows_of, logits_of, figures_of, args.others, args.batch)
+        return play(
+            part, ways, HkState, rows_of, logits_of, figures_of, args.others, args.batch, search_of
+        )
 
     folder = args.out / f"rounds-{args.tag}"
     rounds = play_rounds(folder, meta, deals, args.round, one_round, [w.name for w in ways])
