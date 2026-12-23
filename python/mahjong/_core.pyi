@@ -270,3 +270,25 @@ class NetSearcher:
         ``to_net``, ``to_net_se``)."""
     def score_all(self, state: HkState, seed: int | None = None) -> dict[str, Any]:
         """``analyse`` with every legal move forced."""
+
+class EvRule:
+    """The EV rule (plan 2026-11-16 Task 61): the playing network's first choice, unless
+    the per-move EV model's best legal move leads it by the margin. Built once from an
+    ``evrule:`` spec (``evrule:path=<net.mjnn>,ev=<ev.mjnn>,margin=2``)."""
+
+    def __init__(self, spec: str) -> None: ...
+    @property
+    def margin(self) -> float:
+        """The lead the EV model's move needs over the first choice, in points."""
+    @property
+    def blind_inputs(self) -> list[int]:
+        """The inputs the EV model does not read (the drawn-tile marks), in rising
+        order."""
+    def figures(self, state: HkState) -> list[float]:
+        """The EV model's figure of every action code (134, in points) for the player
+        to act."""
+    def read(self, state: HkState) -> tuple[int, int, float]:
+        """The network's first choice and the EV model's best legal move (action
+        codes), and the lead of the second over the first in points."""
+    def choice(self, state: HkState) -> int:
+        """The action code the rule plays for the player to act."""

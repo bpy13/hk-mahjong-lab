@@ -71,8 +71,8 @@ pub const OUTPUT_LEN: usize = POLICY_LEN + TARGET_LEN + VALUE_LEN;
 pub const UNUSED_TARGET: f32 = -1.0e4;
 /// Outputs of the honour-and-global policy layer: discard, concealed kong and
 /// added kong of each honour, then self-drawn win, pass, win, pung, kong.
-const HONOUR_POLICY: usize = 3 * HONOUR_KINDS + 5;
-const GLOBAL_CODES: [usize; 5] = [34, 103, 104, 105, 106];
+pub(crate) const HONOUR_POLICY: usize = 3 * HONOUR_KINDS + 5;
+pub(crate) const GLOBAL_CODES: [usize; 5] = [34, 103, 104, 105, 106];
 
 use crate::net::dot;
 
@@ -110,15 +110,15 @@ struct Tensor {
 
 /// A dense layer, row-major `[out][inp]`.
 #[derive(Debug)]
-struct Dense {
-    out: usize,
-    inp: usize,
-    w: Vec<f32>,
-    b: Vec<f32>,
+pub(crate) struct Dense {
+    pub(crate) out: usize,
+    pub(crate) inp: usize,
+    pub(crate) w: Vec<f32>,
+    pub(crate) b: Vec<f32>,
 }
 
 impl Dense {
-    fn apply(&self, x: &[f32], y: &mut [f32], relu: bool) {
+    pub(crate) fn apply(&self, x: &[f32], y: &mut [f32], relu: bool) {
         debug_assert_eq!(x.len(), self.inp);
         for (o, yo) in y.iter_mut().enumerate().take(self.out) {
             let v = self.b[o] + dot(&self.w[o * self.inp..(o + 1) * self.inp], x);
@@ -131,7 +131,7 @@ impl Dense {
 /// `[out][tap][inp]` so each output is one dot product with a contiguous
 /// window of a position-major input.
 #[derive(Debug)]
-struct Conv {
+pub(crate) struct Conv {
     out: usize,
     inp: usize,
     k: usize,
@@ -142,7 +142,7 @@ struct Conv {
 impl Conv {
     /// `padded`: `(len + k - 1) × inp`, position-major, zeros at both ends;
     /// `y`: `len × out`.
-    fn apply(&self, padded: &[f32], len: usize, y: &mut [f32]) {
+    pub(crate) fn apply(&self, padded: &[f32], len: usize, y: &mut [f32]) {
         let win = self.k * self.inp;
         for i in 0..len {
             let x = &padded[i * self.inp..i * self.inp + win];
@@ -457,10 +457,21 @@ pub struct SuitCnn {
     value2: Dense,
 }
 
-struct Tensors(HashMap<String, Tensor>);
+/// The tensors of a file that no layer has read yet.
+pub(crate) struct Tensors(HashMap<String, Tensor>);
 
 impl Tensors {
-    fn take(&mut self, name: &str, dims: &[usize]) -> Result<Vec<f32>, String> {
+    /// A tensor nothing has read, other than the training-only oracle critic's.
+    pub(crate) fn unread(&self) -> Option<&String> {
+        self.0.keys().find(|k| !k.starts_with("oracle"))
+    }
+
+    /// A tensor nothing has read, the oracle critic's included: the first by name.
+    pub(crate) fn left(&self) -> Option<&String> {
+        self.0.keys().min()
+    }
+
+    pub(crate) fn take(&mut self, name: &str, dims: &[usize]) -> Result<Vec<f32>, String> {
         let t = self
             .0
             .remove(name)
@@ -471,7 +482,7 @@ impl Tensors {
         Ok(t.data)
     }
 
-    fn dense(&mut self, name: &str, out: usize, inp: usize) -> Result<Dense, String> {
+    pub(crate) fn dense(&mut self, name: &str, out: usize, inp: usize) -> Result<Dense, String> {
         Ok(Dense {
             out,
             inp,
@@ -480,7 +491,13 @@ impl Tensors {
         })
     }
 
-    fn conv(&mut self, name: &str, out: usize, inp: usize, k: usize) -> Result<Conv, String> {
+    pub(crate) fn conv(
+        &mut self,
+        name: &str,
+        out: usize,
+        inp: usize,
+        k: usize,
+    ) -> Result<Conv, String> {
         let torch = self.take(&format!("{name}.weight"), &[out, inp, k])?;
         // PyTorch's [out][inp][tap] → [out][tap][inp].
         let mut w = vec![0.0; out * k * inp];
@@ -504,9 +521,25 @@ impl Tensors {
 impl SuitCnn {
     /// Reads the part of an MJNN v3 file after the named slices.
     pub(crate) fn read(r: &mut impl Read) -> Result<SuitCnn, String> {
-        let arch = read_name(r)?;
-        if arch != ARCH {
-            return Err(format!("unknown MJNN v3 architecture {arch:?}"));
+        let (net, t, _) = Self::read_parts(r, ARCH)?;
+        // Training-only tensors (the oracle critic) may follow; anything else is
+        // a file this code does not understand.
+        if let Some(extra) = t.unread() {
+            return Err(format!("unexpected tensor {extra}"));
+        }
+        Ok(net)
+    }
+
+    /// [`Self::read`] for a file whose architecture name is `arch`: the network,
+    /// the tensors it did not read and the hyper-parameters. For a file that adds
+    /// layers to this network ([`crate::evnet`]); the caller checks what is left.
+    pub(crate) fn read_parts(
+        r: &mut impl Read,
+        arch: &str,
+    ) -> Result<(SuitCnn, Tensors, HashMap<String, usize>), String> {
+        let name = read_name(r)?;
+        if name != arch {
+            return Err(format!("unknown MJNN v3 architecture {name:?}"));
         }
         let n = read_u32(r)? as usize;
         let mut hp = HashMap::new();
@@ -617,12 +650,12 @@ impl SuitCnn {
             value1: t.dense("value1", vh, m)?,
             value2: t.dense("value2", VALUE_LEN, vh)?,
         };
-        // Training-only tensors (the oracle critic) may follow; anything else is
-        // a file this code does not understand.
-        if let Some(extra) = t.0.keys().find(|k| !k.starts_with("oracle")) {
-            return Err(format!("unexpected tensor {extra}"));
-        }
-        Ok(net)
+        Ok((net, t, hp))
+    }
+
+    /// Channels of the suit tower.
+    pub(crate) fn channels(&self) -> usize {
+        self.channels
     }
 
     /// Whether the network reads the passed block after the features.
@@ -749,7 +782,7 @@ impl SuitCnn {
     }
 
     /// The suit tower's output per suit, the pooled suits and the merged output `z`.
-    fn trunk(&self, input: &[f32]) -> ([Vec<f32>; 3], [Vec<f32>; 3], Vec<f32>) {
+    pub(crate) fn trunk(&self, input: &[f32]) -> ([Vec<f32>; 3], [Vec<f32>; 3], Vec<f32>) {
         let (c, k) = (self.channels, self.kernel);
         let pad = k / 2;
         let planes = self.planes;

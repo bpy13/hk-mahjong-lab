@@ -1,5 +1,6 @@
 //! Timing of the network's batched forward pass against one input at a time
-//! (plan 2026-11-16 Task 61), shared by `evbatch` (native) and the WebAssembly
+//! (answer key study, `docs/study-results/2026-12-15-answer-key.md`), shared by
+//! `evbatch` (native) and the WebAssembly
 //! timer in `crates/search-wasm` (Node), so both time the same inputs.
 
 use mahjong_games::{Game, Policy};

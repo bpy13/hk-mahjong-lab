@@ -516,3 +516,59 @@ impl NetSearcher {
         self.analyse(py, state, Some(legal), seed)
     }
 }
+
+/// The EV rule (plan 2026-11-16 Task 61, `mahjong_search::evnet`): the playing
+/// network's first choice, unless the per-move EV model's best legal move leads it
+/// by the margin. Built once from an `evrule:` spec, e.g.
+/// `EvRule("evrule:path=net.mjnn,ev=ev.mjnn,margin=2")`, so both files load once.
+#[pyclass(name = "EvRule", module = "mahjong._core")]
+pub(crate) struct PyEvRule {
+    rule: mahjong_search::EvRule,
+}
+
+#[pymethods]
+impl PyEvRule {
+    #[new]
+    fn new(spec: &str) -> PyResult<Self> {
+        match Agent::parse(spec).map_err(value_error)? {
+            Agent::EvRule(rule) => Ok(PyEvRule { rule }),
+            _ => Err(value_error("EvRule takes an evrule:... spec")),
+        }
+    }
+
+    /// The lead the EV model's move needs over the first choice, in points.
+    #[getter]
+    fn margin(&self) -> f64 {
+        self.rule.margin()
+    }
+
+    /// The inputs the EV model does not read (the drawn-tile marks), in rising
+    /// order.
+    #[getter]
+    fn blind_inputs(&self) -> Vec<usize> {
+        self.rule.blind_inputs()
+    }
+
+    /// The EV model's figure of every action code (134, in points) for the
+    /// player to act.
+    fn figures(&self, state: &Bound<'_, PyState>) -> PyResult<Vec<f32>> {
+        Ok(self.rule.figures(&snapshot(state)?))
+    }
+
+    /// The network's first choice and the EV model's best legal move (action
+    /// codes), and the lead of the second over the first in points.
+    fn read(&self, state: &Bound<'_, PyState>) -> PyResult<(u16, u16, f64)> {
+        let s = snapshot(state)?;
+        let legal = s.legal_actions_vec();
+        let (first, top, lead) = self.rule.read(&s, &legal);
+        Ok((legal[first].code(), legal[top].code(), lead))
+    }
+
+    /// The action code the rule plays for the player to act.
+    fn choice(&self, state: &Bound<'_, PyState>) -> PyResult<u16> {
+        let s = snapshot(state)?;
+        let legal = s.legal_actions_vec();
+        // The rule draws no random number.
+        Ok(self.rule.choose(&s, &legal, &mut rng_from(Some(0))).code())
+    }
+}

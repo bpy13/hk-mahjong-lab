@@ -5,9 +5,11 @@
 //!
 //! `cargo run --release -p mahjong-search --example budget_time -- <net.mjnn> <belief.mjnn|none>
 //!  <setting> [count=330] [warmup=30] [seed=7]`
-//! where `<setting>` is `raw` or `candidates=3,samples=64,rollout=fast[,leaf=value,depth=8]`.
+//! where `<setting>` is `raw` or `candidates=3,samples=64,rollout=fast[,leaf=value,depth=8]`,
+//! or a whole agent spec (any text with a `:`, as `evrule:path=..,ev=..,margin=2` of plan
+//! Task 61), timed on the same positions.
 use mahjong_search::budget::{time_agent, timing_json, timing_positions, Setting};
-use mahjong_search::{BeliefModel, Mlp};
+use mahjong_search::{Agent, BeliefModel, Mlp};
 use std::sync::Arc;
 
 fn main() {
@@ -23,7 +25,7 @@ fn main() {
         "none" | "" => None,
         p => Some(Arc::new(BeliefModel::load(p).expect("belief model"))),
     };
-    let setting = Setting::parse(&args[2]).expect("setting");
+    let spec = args[2].contains(':');
     let count: usize = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(330);
     let warmup: usize = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(30);
     let seed: u64 = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(7);
@@ -31,7 +33,12 @@ fn main() {
     if std::env::var_os("BUDGET_DEBUG").is_some() {
         debug_forward(&net, &positions);
     }
-    let agent = setting.agent(net, belief).expect("agent");
+    let agent = if spec {
+        Agent::parse(&args[2]).expect("agent spec")
+    } else {
+        let setting = Setting::parse(&args[2]).expect("setting");
+        setting.agent(net, belief).expect("agent")
+    };
     let rows = time_agent(&agent, &positions, seed);
     let kept = &rows[warmup.min(rows.len())..];
     let mut ms: Vec<f64> = kept.iter().map(|r| r.ms).collect();

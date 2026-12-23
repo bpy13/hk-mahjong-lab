@@ -1,6 +1,7 @@
 //! Times the network's batched forward pass against one input at a time, on one
-//! thread, and checks that both give the same outputs bit for bit (plan
-//! 2026-11-16 Task 61; the same timing in Node WebAssembly is
+//! thread, and checks that both give the same outputs bit for bit (answer key
+//! study, `docs/study-results/2026-12-15-answer-key.md`; the same timing in Node
+//! WebAssembly is
 //! `experiments/batch_timing.mjs`).
 //!
 //! ```text

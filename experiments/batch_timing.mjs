@@ -1,5 +1,6 @@
 // The network's batched forward pass against one input at a time, timed in Node
-// WebAssembly on one thread (plan 2026-11-16 Task 61; natively: the `evbatch` binary).
+// WebAssembly on one thread (answer key study, docs/study-results/2026-12-15-answer-key.md;
+// natively: the `evbatch` binary).
 //
 //   wasm-pack build crates/search-wasm --target nodejs --release --out-dir <pkg>
 //   (SIMD: the same with RUSTFLAGS="-C target-feature=+simd128", its own CARGO_TARGET_DIR)

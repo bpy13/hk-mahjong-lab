@@ -119,7 +119,7 @@ fn read_f32s(r: &mut impl Read, n: usize) -> std::io::Result<Vec<f32>> {
         .collect())
 }
 
-fn read_slices(r: &mut impl Read) -> Result<Vec<Slice>, String> {
+pub(crate) fn read_slices(r: &mut impl Read) -> Result<Vec<Slice>, String> {
     let err = |e: std::io::Error| e.to_string();
     let n = read_u32(r).map_err(err)? as usize;
     if n > 1024 {
@@ -139,6 +139,29 @@ fn read_slices(r: &mut impl Read) -> Result<Vec<Slice>, String> {
         });
     }
     Ok(out)
+}
+
+/// The input slices an MJNN v3 file names for `cnn`: `features`, then `passed`
+/// and `history` as its hyper-parameters say.
+pub(crate) fn cnn_inputs(cnn: &SuitCnn) -> Vec<Slice> {
+    let mut want = vec![Slice {
+        name: "features".into(),
+        range: 0..STATE_LEN,
+    }];
+    if cnn.reads_passed() {
+        want.push(Slice {
+            name: "passed".into(),
+            range: STATE_LEN..STATE_LEN + PASSED_LEN,
+        });
+    }
+    if cnn.reads_history() {
+        let at = want.last().map_or(0, |s| s.range.end);
+        want.push(Slice {
+            name: "history".into(),
+            range: at..at + HISTORY_LEN,
+        });
+    }
+    want
 }
 
 /// Each opponent's last [`DISCARD_HISTORY`] discards as one-hot tiles into `out`
@@ -208,24 +231,7 @@ impl Mlp {
         };
         if version == 3 {
             let cnn = SuitCnn::read(&mut r)?;
-            let mut want = vec![Slice {
-                name: "features".into(),
-                range: 0..STATE_LEN,
-            }];
-            if cnn.reads_passed() {
-                want.push(Slice {
-                    name: "passed".into(),
-                    range: STATE_LEN..STATE_LEN + PASSED_LEN,
-                });
-            }
-            if cnn.reads_history() {
-                let at = want.last().map_or(0, |s| s.range.end);
-                want.push(Slice {
-                    name: "history".into(),
-                    range: at..at + HISTORY_LEN,
-                });
-            }
-            if inputs != want {
+            if inputs != cnn_inputs(&cnn) {
                 return Err(format!(
                     "an MJNN v3 network reads exactly `features` 0..{STATE_LEN}, then \
                      `passed` ({PASSED_LEN} values) when its passed hyper-parameter is 1, \

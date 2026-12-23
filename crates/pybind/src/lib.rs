@@ -550,5 +550,6 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<rl::VecEnv>()?;
     m.add_class::<PyState>()?;
     m.add_class::<search::NetSearcher>()?;
+    m.add_class::<search::PyEvRule>()?;
     Ok(())
 }

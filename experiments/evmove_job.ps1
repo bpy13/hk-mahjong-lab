@@ -9,8 +9,11 @@
 # in <Pkg>\runs\luckless48), so the play is the benchmark's. -Stage `generate` runs
 # evmove_gen.py (hands played on the graphics card in lockstep, chunks resumable: queue the
 # job again to go on); -Stage `play` runs evmove_play.py (the match test, rounds resumable
-# the same way); every other stage is a stage of evmove.py. -Extra holds the stage's other
-# arguments as one string; -Log the log's name (default job-<Stage>.log, in <Out>).
+# the same way); -Stage `engine-parity`, `engine-match`, `engine-time` or `engine-report`
+# runs that stage of evmove_engine.py (the rule in the engine, plan 2026-11-16 Task 61; its
+# chunks, blocks and runs are resumable the same way); every other stage is a stage of
+# evmove.py. -Extra holds the stage's other arguments as one string; -Log the log's name
+# (default job-<Stage>.log, in <Out>).
 param(
     [Parameter(Mandatory = $true)][string]$Pkg,
     [Parameter(Mandatory = $true)][string]$Out,
@@ -47,6 +50,9 @@ if ($Stage -eq 'generate') {
 } elseif ($Stage -eq 'play') {
     $script = Join-Path $PSScriptRoot 'evmove_play.py'
     $stageArgs = @('--out', $Out, '--threads', $threads)
+} elseif ($Stage -like 'engine-*') {
+    $script = Join-Path $PSScriptRoot 'evmove_engine.py'
+    $stageArgs = @($Stage.Substring(7), '--out', $Out, '--threads', $threads)
 } else {
     $script = Join-Path $PSScriptRoot 'evmove.py'
     $stageArgs = @($Stage, '--out', $Out, '--threads', $threads)

@@ -294,3 +294,22 @@ only, not these model errors. Measured strength is in
 For each discard: how often a legal self-drawn win is reached within the
 remaining draws if no one else did anything, with the mean faan. This is pure
 offense, shown in study mode beside the solver's full numbers.
+
+## 6. The EV rule (plan 2026-11-16 Task 61)
+
+Spec `evrule:path=runs/luckless48/final.mjnn,ev=<ev.mjnn>[,margin=2]` (Rust
+`crates/search/src/evnet.rs`, Python `mahjong._core.EvRule(spec)`). No search: two passes of
+a network a decision. `path` is the playing network; `ev` is the per-move EV model, a second
+network that gives a figure in points for every action code
+(`docs/study-results/2026-12-23-move-ev.md`; trained by `experiments/evmove.py`, written as
+an MJNN version 3 file with the architecture name `suitcnn-1+moves` by
+`experiments/evmove_export.py`). The rule:
+
+* declares a legal win and plays a single legal move, as the network's own policy does;
+* otherwise plays the playing network's first choice, unless the EV model's best legal move
+  stands `margin` points or more above the first choice's figure.
+
+The EV model reads the playing network's input row with the other seats' drawn-tile marks
+zeroed; the file carries that mask, and `EvRule.blind_inputs` names the inputs it hides.
+`experiments/evmove_engine.py` checks the engine against the study's PyTorch code, plays the
+rule against the app's expert search and times a decision.

@@ -50,10 +50,14 @@
 //!   ([`crate::netsearch`]); `weights=`, `draws=` and `tilt=` as for `pimc`;
 //!   `threads=1` never touches rayon, `threads=0` (the default) uses its pool.
 //!   As an agent its search seed is drawn from the game's generator.
+//! * `evrule:path=x.mjnn,ev=ev.mjnn,margin=2`: the network's first choice, unless
+//!   the per-move EV model `ev=` puts another legal move `margin` points or more
+//!   above it ([`crate::evnet`]; the default margin is 2).
 
 use crate::belief::BeliefModel;
 use crate::bots::{Bot, Fast, Value};
 use crate::ev::{load_belief, Belief, EvBot, EvConfig, HeuristicBelief};
+use crate::evnet::{EvNet, EvRule};
 use crate::net::{top_actions, Mlp, NetAtTemperature, NetPolicy};
 use crate::netsearch::{NetSearch, RolloutKind, SearchSettings};
 use crate::pimc::{pimc, pimc_anchored, pimc_sampled, pimc_with_leaf, Analysis, PimcConfig};
@@ -104,6 +108,8 @@ pub enum Agent {
     },
     /// `netsearch:...` ([`crate::netsearch`]).
     NetSearch(NetSearch),
+    /// `evrule:...` ([`crate::evnet`]).
+    EvRule(EvRule),
 }
 
 /// Default `depth=` for `netpimc:...,leaf=value` (plan Task 16).
@@ -434,6 +440,25 @@ impl Agent {
                 };
                 Ok(Agent::NetSearch(NetSearch::new(net.0, settings)?))
             }
+            "evrule" => {
+                let (mut path, mut ev, mut margin) = (None, None, 2.0f64);
+                options(opts, |k, v| {
+                    match k {
+                        "path" => path = Some(v.to_string()),
+                        "ev" => ev = Some(v.to_string()),
+                        "margin" => {
+                            margin = v
+                                .parse()
+                                .map_err(|_| format!("bad margin {v:?} (a number >= 0)"))?
+                        }
+                        _ => return Err(format!("unknown evrule option {k:?}")),
+                    }
+                    Ok(())
+                })?;
+                let net = load_net(path)?;
+                let ev = EvNet::load(ev.ok_or("the evrule agent needs ev=...")?)?;
+                Ok(Agent::EvRule(EvRule::new(net.0, Arc::new(ev), margin)?))
+            }
             "ev" => {
                 let mut config = EvConfig::default();
                 let mut belief: Option<String> = None;
@@ -535,7 +560,7 @@ impl Agent {
             ..c.clone()
         };
         match self {
-            Agent::Bot(_) | Agent::Net(_) | Agent::NetSampled { .. } => None,
+            Agent::Bot(_) | Agent::Net(_) | Agent::NetSampled { .. } | Agent::EvRule(_) => None,
             Agent::Pimc(c) => {
                 let config = seeded(c, rng);
                 Some((pimc(state, &config), config.z))
@@ -614,6 +639,7 @@ impl Policy<State> for Agent {
             }
             .choose(state, legal, rng),
             Agent::NetSearch(s) => s.choose_with_seed(state, legal, rng.gen()),
+            Agent::EvRule(r) => r.choose(state, legal, rng),
             Agent::NetPimc { .. } => {
                 if let Some(&w) = legal
                     .iter()

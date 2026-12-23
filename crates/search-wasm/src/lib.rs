@@ -3,7 +3,8 @@
 //! [`mahjong_search::budget::Setting`]'s text form, and the fixed positions'
 //! `count` and `seed`; returns the JSON rows of `budget::timing_json` (one per
 //! decision, warm-up rows included: the caller drops them, as the native example
-//! does). The app's engine is `crates/app-api`.
+//! does). [`time_rule`] times the EV rule (plan 2026-11-16 Task 61) the same way.
+//! The app's engine is `crates/app-api`.
 //!
 //! [`review`] (plan 2026-11-16 Task 53): the app engine's review reference split
 //! into parts for worker threads, each thread its own instance of this module
@@ -14,7 +15,7 @@
 //! run: `node experiments/search_budget_timing.mjs <dir> <net.mjnn> <belief.mjnn|none>
 //! <setting> <count> <seed>`.
 use mahjong_search::budget::{time_agent, timing_json, timing_positions, Setting};
-use mahjong_search::{BeliefModel, Mlp};
+use mahjong_search::{Agent, BeliefModel, EvNet, EvRule, Mlp};
 use std::sync::Arc;
 
 pub mod review;
@@ -52,7 +53,32 @@ pub fn time_setting(net: &[u8], belief: &[u8], setting: &str, count: usize, seed
     time_setting_impl(net, belief, setting, count, seed)
 }
 
-/// Times the network's single and batched passes (plan 2026-11-16 Task 61) on
+/// Times the EV rule (`mahjong_search::evnet`, plan 2026-11-16 Task 61) on the
+/// positions [`time_setting_impl`] uses: the playing network and the EV model as
+/// bytes, and the rule's margin in points. Returns the JSON rows, or a JSON object
+/// with an `error` key.
+pub fn time_rule_impl(net: &[u8], ev: &[u8], margin: f64, count: usize, seed: u64) -> String {
+    let run = || -> Result<String, String> {
+        let net = Arc::new(Mlp::from_bytes(net)?);
+        let ev = Arc::new(EvNet::from_bytes(ev)?);
+        let positions = timing_positions(Arc::clone(&net), count, seed);
+        let agent = Agent::EvRule(EvRule::new(net, ev, margin)?);
+        Ok(timing_json(&time_agent(&agent, &positions, seed)))
+    };
+    match run() {
+        Ok(s) => s,
+        Err(e) => format!("{{\"error\":{:?}}}", e),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn time_rule(net: &[u8], ev: &[u8], margin: f64, count: usize, seed: u64) -> String {
+    time_rule_impl(net, ev, margin, count, seed)
+}
+
+/// Times the network's single and batched passes (answer key study,
+/// `docs/study-results/2026-12-15-answer-key.md`) on
 /// `count` inputs, the batched pass at each size in `batches` (comma-separated):
 /// [`mahjong_evcheck::batch::timing_json`]'s JSON, or an object with an `error` key.
 #[cfg(target_arch = "wasm32")]

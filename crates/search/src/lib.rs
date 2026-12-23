@@ -8,6 +8,8 @@
 //! * [`danger`]: a deal-in danger model fitted to simulated games ([`danger_tables`]).
 //! * [`ev`]: the owner's explicit EV bot (B15, `docs/ev-bot.md`) and the [`ev::Belief`]
 //!   interface for opponent models.
+//! * [`evnet`]: the per-move EV model and the rule that plays by it (plan
+//!   2026-11-16 Task 61).
 //! * [`features`]: the observation encoding for learning.
 //! * [`labels`]: search-labelled decisions for distillation (plan Task 13).
 //! * [`log`]: self-play logs with hidden hands (belief-model training data).
@@ -40,6 +42,7 @@ pub mod danger;
 pub mod danger_tables;
 pub mod defence;
 pub mod ev;
+pub mod evnet;
 pub mod exact_wait;
 pub mod false_alarm;
 pub mod features;
@@ -75,6 +78,7 @@ pub use danger::Danger;
 pub use ev::{
     Belief, Beliefs, EvBot, EvConfig, EvDecision, EvReason, EvTerms, HeuristicBelief, SeatBelief,
 };
+pub use evnet::{EvNet, EvRule};
 pub use hand_model::HandModel;
 pub use net::{Mlp, NetAtTemperature, NetPolicy, ValueHead};
 pub use netsearch::{NetAnalysis, NetSearch, OptionScore, RolloutKind, SearchSettings};
