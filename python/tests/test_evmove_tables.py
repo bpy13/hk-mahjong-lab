@@ -48,10 +48,16 @@ def _round(seed0: int, n: int, rng: np.random.Generator) -> dict[str, np.ndarray
     }
 
 
-def _match(folder: Path, rounds: list[dict[str, np.ndarray]], size: int) -> None:
-    d = folder / "rounds-t"
+def _match(
+    folder: Path,
+    rounds: list[dict[str, np.ndarray]],
+    size: int,
+    tag: str = "t",
+    others: str = "first",
+) -> None:
+    d = folder / f"rounds-{tag}"
     d.mkdir(parents=True)
-    note = {"ways": WAYS, "others": "first", "seed0": 0, "round": size}
+    note = {"ways": WAYS, "others": others, "seed0": 0, "round": size}
     (d / "meta.json").write_text(json.dumps(note), encoding="utf-8")
     for r, got in enumerate(rounds):
         np.savez_compressed(d / f"round-{r:04d}.npz", **got)  # type: ignore[arg-type]
@@ -129,3 +135,42 @@ def test_the_report_has_every_table() -> None:
     assert len(stage) == 1 and stage[0].endswith(" / -")
     m, lo, hi, se, _ = tb.pair(d["points"][:, 1], d["points"][:, 0])
     assert f"ev>2         {m:+.2f} ({lo:+.2f} to {hi:+.2f}), se {se:.2f}" in text
+
+
+def test_two_matches_are_compared_on_the_deals_both_hold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rng = np.random.default_rng(9)
+    one = _round(100, 40, rng)
+    two = _round(120, 40, rng)
+    # Deals 120 to 139 are in both matches, and the first choice's games there are the same.
+    two["points"][:20, 0] = one["points"][20:, 0]
+    _match(tmp_path, [one], 40)
+    _match(tmp_path, [two], 40, tag="u")
+    names, _, d, _ = tb.load(tmp_path, "t")
+    other_names, _, e, _ = tb.load(tmp_path, "u")
+    n, (m, lo, hi, se, same) = tb.across(d, 0, e, 0)
+    assert (n, m, lo, hi, se, same) == (20, 0.0, 0.0, 0.0, 0.0, 1.0)
+    n, got = tb.across(d, 1, e, 2)
+    assert n == 20
+    assert got == pytest.approx(tb.pair(one["points"][20:, 1], two["points"][:20, 2]))
+    lines = tb.across_lines("t", names, d, "u", other_names, e, [("first", "first")])
+    assert lines[1] == "t first less u first, 20 deals: +0.00 (+0.00 to +0.00), se 0.00 | 100.0 %"
+    # The command prints the match's tables and then the lines across the two matches.
+    argv = ["evmove_tables.py", str(tmp_path), "t", "--across", "u", "first:first", "ev>2:ev>2"]
+    monkeypatch.setattr(sys, "argv", argv)
+    tb.main()
+    text = capsys.readouterr().out
+    assert (
+        "t first less u first, 20 deals: +0.00" in text and "t ev>2 less u ev>2, 20 deals: " in text
+    )
+    # Refused: another tested seat on a shared deal, too few shared deals, other players.
+    spoilt = dict(e, seat=(e["seat"] + 1) % 4)
+    with pytest.raises(SystemExit, match="tested seat"):
+        tb.across(d, 0, spoilt, 0)
+    with pytest.raises(SystemExit, match="fewer than two"):
+        tb.across(d, 0, _round(500, 10, rng), 0)
+    _match(tmp_path, [two], 40, tag="v", others="sample")
+    monkeypatch.setattr(sys, "argv", [*argv[:4], "v", "first:first"])
+    with pytest.raises(SystemExit, match="other seats play sample"):
+        tb.main()

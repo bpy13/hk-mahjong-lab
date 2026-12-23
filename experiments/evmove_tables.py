@@ -2,6 +2,7 @@
 `docs/study-results/2026-12-23-move-ev.md`, "The match test").
 
     python evmove_tables.py <match folder> <tag> [--base first] [--pairs ev:ev>2 ...] [--stages]
+        [--across <other tag> search:search ...]
 
 The ways are read from the rounds' own note (`rounds-<tag>/meta.json`); a summary
 (`match-<tag>.json`) that names other ways is refused, and round files beyond the deals the
@@ -21,7 +22,10 @@ summary covers are left out. Printed:
   changed in each stage (early, middle, late), and on the sum of the leads it stated there,
   with 90 % ranges from redraws of the deals. A deal with no change is exactly zero, hence no
   constant. It describes and does not test: a later change follows the earlier ones. A stage
-  in which the way never departs prints as "-".
+  in which the way never departs prints as "-";
+* `--across <tag> a:b`: the way `a` of this match less the way `b` of the match `<tag>` in
+  the same folder, on the deals both matches hold (two matches made to share their deals).
+  The other seats must play alike in both, and a shared deal must have the same tested seat.
 
 The round files hold results only: no hidden tile is read.
 """
@@ -104,6 +108,44 @@ def by_stage(
     lo, hi = np.percentile(boots, [5, 95], axis=0)
     for j, s in enumerate(live):
         out[s] = (float(beta[j]), float(lo[j]), float(hi[j]))
+    return out
+
+
+def across(
+    d: dict[str, np.ndarray], k: int, e: dict[str, np.ndarray], j: int
+) -> tuple[int, tuple[float, float, float, float, float]]:
+    """The way `k` of one match less the way `j` of another on the deals both hold (the same
+    seed): how many those are, and `pair` of them. A shared deal must have the same tested
+    seat in both matches."""
+    _, at, bt = np.intersect1d(d["seed"], e["seed"], return_indices=True)
+    if len(at) < 2:
+        raise SystemExit("the two matches share fewer than two deals")
+    if not np.array_equal(d["seat"][at], e["seat"][bt]):
+        raise SystemExit("a shared deal has another tested seat in the other match")
+    return len(at), pair(d["points"][at, k], e["points"][bt, j])
+
+
+def across_lines(
+    tag: str,
+    names: list[str],
+    d: dict[str, np.ndarray],
+    other: str,
+    other_names: list[str],
+    e: dict[str, np.ndarray],
+    pairs: list[tuple[str, str]],
+) -> list[str]:
+    """The lines of `--across`: each pair (a way of the match `tag`, a way of the match
+    `other`) on the deals both hold."""
+    out = [
+        "across two matches, on the deals both hold: points a hand (90 % range), se | "
+        "deals that end the same"
+    ]
+    for one, two in pairs:
+        n, (m, lo, hi, se, same) = across(d, names.index(one), e, other_names.index(two))
+        out.append(
+            f"{tag} {one} less {other} {two}, {n} deals: {_ranged(m, lo, hi)}, se {se:.2f} | "
+            f"{100 * same:5.1f} %"
+        )
     return out
 
 
@@ -222,12 +264,28 @@ def main() -> None:
     ap.add_argument("--base", default="first")
     ap.add_argument("--pairs", nargs="*", default=[], help="more pairs, as `ev:ev>2`")
     ap.add_argument("--stages", action="store_true")
+    ap.add_argument(
+        "--across", nargs="+", default=[], help="another tag of the folder, then pairs `a:b`"
+    )
     args = ap.parse_args()
     names, others, d, remark = load(args.folder, args.tag)
     if remark:
         print(f"NOTE: {remark}")
     pairs = [tuple(p.split(":")) for p in args.pairs]
     print(report(names, others, d, args.base, pairs, args.stages))  # type: ignore[arg-type]
+    if args.across:
+        other, *specs = args.across
+        other_names, other_seats, e, remark = load(args.folder, other)
+        if other_seats != others:
+            raise SystemExit(
+                f"the other seats play {other_seats} in the match {other} and {others} in "
+                f"{args.tag}"
+            )
+        if remark:
+            print(f"NOTE ({other}): {remark}")
+        both = [(one, two) for one, _, two in (p.partition(":") for p in specs)]
+        print("")
+        print("\n".join(across_lines(args.tag, names, d, other, other_names, e, both)))
 
 
 if __name__ == "__main__":
