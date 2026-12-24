@@ -22,7 +22,24 @@ pub use shapes::API_VERSION;
 /// `mahjong_app_api.MahjongApi`.
 #[cfg(feature = "python")]
 pub mod python {
+    use mahjong_search::EvNet;
+    use pyo3::exceptions::PyValueError;
     use pyo3::prelude::*;
+    use std::sync::Arc;
+
+    /// The per-move EV model, loaded once from the bytes of its `.mjnn` file.
+    #[pyclass(name = "EvModel", module = "mahjong_app_api", frozen)]
+    pub struct EvModel(Arc<EvNet>);
+
+    #[pymethods]
+    impl EvModel {
+        #[new]
+        pub fn new(bytes: &[u8]) -> PyResult<EvModel> {
+            EvNet::from_bytes(bytes)
+                .map(|m| EvModel(Arc::new(m)))
+                .map_err(PyValueError::new_err)
+        }
+    }
 
     /// The engine as Python sees it. Methods mirror [`crate::Api`] one to one.
     #[pyclass(name = "MahjongApi", module = "mahjong_app_api")]
@@ -52,6 +69,12 @@ pub mod python {
         /// Sets the policy network (bytes of a `.mjnn` file) the `selfplay` bot plays.
         pub fn set_net(&mut self, bytes: &[u8]) -> String {
             self.inner.set_net(bytes)
+        }
+
+        /// Sets the per-move EV model the `expert` bot plays by. One [`EvModel`] serves
+        /// every `MahjongApi` of the process.
+        pub fn set_ev(&mut self, model: &EvModel) -> String {
+            self.inner.set_ev_model(Arc::clone(&model.0))
         }
 
         pub fn new_game(&mut self, config: &str) -> String {
@@ -185,6 +208,7 @@ pub mod python {
     #[pymodule]
     fn mahjong_app_api(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_class::<MahjongApi>()?;
+        m.add_class::<EvModel>()?;
         m.add("API_VERSION", crate::API_VERSION)?;
         Ok(())
     }
@@ -223,6 +247,11 @@ pub mod wasm {
         /// Sets the policy network (bytes of a `.mjnn` file) the `selfplay` bot plays.
         pub fn set_net(&mut self, bytes: &[u8]) -> String {
             self.inner.set_net(bytes)
+        }
+
+        /// Sets the per-move EV model (bytes of a `.mjnn` file) the `expert` bot plays by.
+        pub fn set_ev(&mut self, bytes: &[u8]) -> String {
+            self.inner.set_ev(bytes)
         }
 
         pub fn new_game(&mut self, config: &str) -> String {

@@ -1,0 +1,6 @@
+- The app engine's `expert` level can play the EV rule (for hk-games Task R224): `set_ev(bytes)` gives `crates/app-api` the per-move EV model, and from then on `expert` plays the lab agent `evrule` at margin 2 (`ev_margin` in `engine-settings.json`). Without the model it plays its search as before; `bot_action` at `expert-search` plays that search whether or not the model is set. In Python one `EvModel` serves every `MahjongApi` of a process.
+- Hint, review, grade and the other levels do not read the model. A test plays a hand with and without it and compares them, and compares `expert` with the agent at every decision.
+- `crates/app-api/examples/ev_rule_moves.rs` writes the agent's moves on a fixed set of positions; hk-games checks its browser and server builds against them. The self-play network at hour 72 and the app's file (the same policy with the distilled value head) give the same 40 hands.
+- Since 88d3b39, the commit the app used, only b2a0084 (the EV rule itself) had changed engine code.
+- The expert's rating (3,044) is still the search's; the rule has not been on the ladder.
+- No paid calls.

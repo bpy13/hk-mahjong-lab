@@ -313,3 +313,6 @@ The EV model reads the playing network's input row with the other seats' drawn-t
 zeroed; the file carries that mask, and `EvRule.blind_inputs` names the inputs it hides.
 `experiments/evmove_engine.py` checks the engine against the study's PyTorch code, plays the
 rule against the app's expert search and times a decision.
+
+The app's `expert` level plays this rule at margin 2 once it is given the EV model (`set_ev`,
+`crates/app-api/README.md`, "Bot levels"); no hint, review or grade reads the model.

@@ -19,7 +19,9 @@ use crate::solver::{
 };
 use mahjong_games::{Game, Policy};
 use mahjong_hk::{Action, RuleSet, SeatSpec, State, NUM_ACTION_CODES};
-use mahjong_search::{ActionStats, Agent, Analysis, BeliefModel, Bot, Mlp, NetPolicy};
+use mahjong_search::{
+    ActionStats, Agent, Analysis, BeliefModel, Bot, EvNet, EvRule, Mlp, NetPolicy,
+};
 use mahjong_tiles::{Tile, TileCounts, NUM_KINDS};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
@@ -42,6 +44,15 @@ pub const BOT_LEVELS: [&str; 12] = [
 /// The level that plays the network given to `set_net`. The other levels'
 /// bots are in `engine-settings.json` (see `README.md`, "Bot levels").
 const NET_LEVEL: &str = "selfplay";
+
+/// The level whose settings name an `ev_margin`: it plays the EV rule once `set_ev` gave the
+/// EV model.
+const EXPERT_LEVEL: &str = "expert";
+
+/// The `expert` level as it plays without the EV model, whether or not one is set: the same
+/// settings and the same random numbers. Not in [`BOT_LEVELS`]: no table offers it. The server
+/// checks with it a deal from a phone that had no EV model (hk-games D28).
+const EXPERT_WITHOUT_EV: &str = "expert-search";
 
 /// How many hint moves are returned.
 const HINT_MOVES: usize = 3;
@@ -203,6 +214,9 @@ pub struct Api {
     /// The policy network the `selfplay` level plays (`set_net`); `None` until set.
     /// With it, `expert`, `hint`, `review` and `grade` run the network search.
     net: Option<NetPolicy>,
+    /// The per-move EV model (`set_ev`). Only the `expert` level's own moves read it;
+    /// hint, review and grade never do. `None`: the level plays its search.
+    ev: Option<Arc<EvNet>>,
     /// Set by `cancel`: the running hint, review or grade stops and returns what
     /// it has. Each of those calls clears it when it starts.
     cancel: Arc<AtomicBool>,
@@ -214,6 +228,7 @@ impl std::fmt::Debug for Api {
             .field("games", &self.games.len())
             .field("belief", &self.belief.is_some())
             .field("net", &self.net.is_some())
+            .field("ev", &self.ev.is_some())
             .finish()
     }
 }
@@ -308,6 +323,24 @@ impl Api {
                     json!({"net": true})
                 }),
         )
+    }
+
+    /// Sets the per-move EV model (the bytes of its `.mjnn` file, [`EvNet`]): from now on the
+    /// `expert` level plays the EV rule with `set_net`'s network (the lab agent
+    /// `evrule:path=..,ev=..,margin=<ev_margin>`). Nothing else changes: hint, review, grade
+    /// and the other levels never read it. A bad blob returns an error and leaves the earlier
+    /// setting. A game may load it at any time, also in the middle of a hand.
+    pub fn set_ev(&mut self, bytes: &[u8]) -> String {
+        match EvNet::from_bytes(bytes) {
+            Ok(m) => self.set_ev_model(Arc::new(m)),
+            Err(e) => respond(Err(ApiError::new("error.bad_ev", e))),
+        }
+    }
+
+    /// [`Api::set_ev`] with a loaded model, so many `Api`s of one process share its memory.
+    pub fn set_ev_model(&mut self, model: Arc<EvNet>) -> String {
+        self.ev = Some(model);
+        respond(Ok(json!({"ev": true})))
     }
 
     /// Stops the running `hint`, `review` or `grade` after the batch of samples in
@@ -460,6 +493,8 @@ impl Api {
         if legal.is_empty() {
             return Err(ApiError::new("error.game_over", "the hand is already over"));
         }
+        let use_ev = level != EXPERT_WITHOUT_EV;
+        let level = if use_ev { level } else { EXPERT_LEVEL };
         let level_index = BOT_LEVELS.iter().position(|l| *l == level).ok_or_else(|| {
             ApiError::new(
                 "error.unknown_level",
@@ -526,16 +561,22 @@ impl Api {
                             .choose(&g.state, &legal, &mut g.rng(level_index))
                     }
                 }
-                LevelKind::Search { search } => match &self.net {
-                    Some(net) => expert_move(
-                        &net.0,
-                        search_spec(search),
-                        self.belief.as_ref(),
-                        &g.state,
-                        &legal,
-                        g.decision_seed(level_index),
-                        search_budget(budget_ms),
-                    ),
+                LevelKind::Search { search, ev_margin } => match &self.net {
+                    Some(net) => match ev_margin
+                        .filter(|_| use_ev)
+                        .and_then(|margin| self.ev_rule(net, margin))
+                    {
+                        Some(rule) => rule.choose(&g.state, &legal, &mut g.rng(level_index)),
+                        None => expert_move(
+                            &net.0,
+                            search_spec(search),
+                            self.belief.as_ref(),
+                            &g.state,
+                            &legal,
+                            g.decision_seed(level_index),
+                            search_budget(budget_ms),
+                        ),
+                    },
                     // No network: the PIMC expert of before.
                     None => {
                         let (samples, candidates) = if self.belief.is_some() {
@@ -560,6 +601,12 @@ impl Api {
         let mut v = to_value(&action_to_json(action));
         v["budget_used_ms"] = json!(elapsed_ms(start));
         Ok(v)
+    }
+
+    /// The EV rule of `net` and the EV model; `None` without a model, or when the model does
+    /// not read `net`'s input row.
+    fn ev_rule(&self, net: &NetPolicy, margin: f64) -> Option<EvRule> {
+        EvRule::new(Arc::clone(&net.0), Arc::clone(self.ev.as_ref()?), margin).ok()
     }
 
     /// `Hint` (§5) for `seat`, who must be the player to act.
