@@ -62,6 +62,7 @@ numbers. Native Rust uses `mahjong_app_api::Api` with the same methods.
 | `cancel()` | — | `{cancelled: true}`; the running `hint`, `review` or `grade` stops after its current batch of samples and returns what it has, with `complete: false` (natively from another thread; in the browser a call runs to its budget) |
 | `set_belief(bytes)` | a belief `.mjnn` | `{belief: true}`; hint, review, the expert and (with `set_net`) grade deal their guesses with it. Load it lazily, before the first analysis; until then the best-of-K sampler deals |
 | `set_net(bytes)` | a policy `.mjnn` | `{net: true}`; the `selfplay` level plays it, and `expert`, `hint`, `review` and `grade` switch to the network search (below) |
+| `set_ev(bytes)` | the per-move EV model, a `suitcnn-1+moves` `.mjnn` | `{ev: true}`; with `set_net` the `expert` level then plays the EV rule ("Bot levels"). Nothing else reads it: hint, review, grade and the other levels answer as before. It may come at any time, also in the middle of a hand. In Python the argument is an `EvModel(bytes)`, which every `MahjongApi` of the process can share |
 
 Two shapes differ from the contract's table because every response must be an object with
 `api`: `legal_actions` wraps the list in `{actions}` and `review` wraps it in `{items}`.
@@ -417,7 +418,7 @@ scale (random shown as 0; `docs/study-results/elo-ladder.md` §7).
 | `easy` | 315 | `set_net` network at temperature 6.91; else `efficiency` | with a network: its move sampled at that temperature; without: any complete hand as fast as possible, ignoring the faan minimum (the lab UI's 初級) |
 | `medium` | 1,063 | network at temperature 4.94; else `defensive` | with a network: sampled as above; without: hands that meet the minimum, folding to the safest tile when far from ready against a threat (the lab UI's 中級) |
 | `hard` | 2,264 | network at temperature 3.41; else `value` | with a network: sampled as above; without: hands that meet the minimum, never folding (the strongest rule-based bot in `docs/study-results/phase1-solver.md`) |
-| `expert` | 3,019 (`k2-n64-fast-full` on the ladder) | `netsearch` `k2-n64-fast-full` with `set_net`; else `pimc:samples=96,candidates=4` | with a network: the network's move unless its second choice beats it by 2 standard errors over 64 play-outs; without: the PIMC solver as the lab UI's 高級 bot, which leaves the `value` baseline only when a candidate beats it by 2 standard errors. Both stop early at the budget |
+| `expert` | 3,019 (`k2-n64-fast-full` on the ladder) | `netsearch` `k2-n64-fast-full` with `set_net`; else `pimc:samples=96,candidates=4` | with a network: the network's move unless its second choice beats it by 2 standard errors over 64 play-outs; without: the PIMC solver as the lab UI's 高級 bot, which leaves the `value` baseline only when a candidate beats it by 2 standard errors. Both stop early at the budget. With `set_net` and `set_ev`: the EV rule at 2 points, below |
 | `selfplay` | — | `net:` with the network given to `set_net` | the legal move the network scores highest (a legal win always); not graded against the others; `error.no_net` until `set_net` (hk-games D135 plays the Task 29 self-play network) |
 
 Task 48 (Brian, 2026-12-08) adds six levels between those, so a level sits about every 250 to
@@ -444,6 +445,17 @@ rule-based bot `without_net` until `set_net`, or `error.no_net` if none is named
 network search; without a network, the PIMC expert). The ratings hold for the hour-72 network
 (`runs/p13_ladder`); another network moves them. Phone times for the temperature levels were not
 measured (one network pass a move).
+
+**The expert by the EV model** (the owner, 2026-12-24; `docs/study-results/2026-12-23-move-ev.md`,
+plan 2026-11-16 Task 61). Once `set_ev` has given the model, `expert` plays the lab agent
+`evrule:path=<set_net>,ev=<set_ev>,margin=2` (`docs/solver.md` section 6; the margin is `ev_margin`
+in `engine-settings.json`): two network passes, no search, no random number, no clock, so the
+budget does not matter. Until then it plays its search as before. `bot_action` also takes the
+level `expert-search`: the `expert` level's search whether or not the model is set, with the same
+random numbers. `bot_levels` does not list it, since no table offers it; the server uses it to
+check a deal from a phone that had no model. The rating 3,044 is the search's.
+`examples/ev_rule_moves.rs` writes the lab agent's moves on a fixed set of positions, which
+hk-games checks its builds against.
 
 The rule-based bots take well under a millisecond per decision. Levels are ordered by points
 per hand against the `value` field (`docs/study-results/phase1-solver.md`): random −13.1,
@@ -497,6 +509,7 @@ guessed. Shanten counts exchanges to a ready hand; "faan path" means the faan-aw
 | `error.unknown_level` | a bot level not in `bot_levels` |
 | `error.no_net` | `bot_action` at `selfplay`, `hint_net` or `grade_net` before `set_net` |
 | `error.bad_net` | `set_net` bytes that are not a policy network |
+| `error.bad_ev` | `set_ev` bytes that are not a per-move EV model |
 | `error.bad_belief` | `set_belief` bytes that are not a belief model |
 | `error.bad_tile` | a malformed tile id |
 | `error.bad_action` | an unknown `type`, a missing tile, or an invalid `code` |

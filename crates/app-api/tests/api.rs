@@ -1358,3 +1358,108 @@ fn a_grade_from_the_seats_view_is_the_grade_from_the_whole_hand() {
         "error.bad_json"
     );
 }
+
+// -- the expert level by the EV rule (plan 2026-11-16 Task 61) -----------------------
+
+fn search_data(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../search/tests/data")
+        .join(name)
+}
+
+fn code_of(api: &Api, id: &str, level: &str) -> Value {
+    ok(&api.bot_action(id, level, 0))["code"].clone()
+}
+
+#[test]
+fn with_the_ev_model_expert_plays_the_lab_agent_and_nothing_else_changes() {
+    use mahjong_games::{Game, Policy};
+    use mahjong_hk::{Action, State};
+    use rand::{rngs::SmallRng, SeedableRng};
+    use rand_chacha::ChaCha8Rng;
+
+    let (_cpu, mut old) = shared();
+    let mut api = Api::new();
+    let net = std::fs::read(search_data("ev-tiny-net.mjnn")).unwrap();
+    for a in [&mut old, &mut api] {
+        ok(&a.set_net(&net));
+    }
+    let ev = std::fs::read(search_data("ev-tiny.mjnn")).unwrap();
+    assert_eq!(ok(&api.set_ev(&ev))["ev"], true);
+    let agent = mahjong_search::Agent::parse(&format!(
+        "evrule:path={},ev={},margin=2",
+        search_data("ev-tiny-net.mjnn").display(),
+        search_data("ev-tiny.mjnn").display()
+    ))
+    .unwrap();
+
+    let rules = mahjong_app_api::shapes::rules_from_json(None).unwrap();
+    let mut rng = SmallRng::seed_from_u64(1);
+    let (mut decisions, mut not_the_search) = (0, 0);
+    for seed in 0..1 {
+        let (id, id_old) = (new_game(&mut api, seed), new_game(&mut old, seed));
+        let mut state = State::new_deal(rules, &mut ChaCha8Rng::seed_from_u64(seed));
+        while state.current_player().is_some() {
+            let legal = state.legal_actions_vec();
+            let want: Action = agent.choose(&state, &legal, &mut rng);
+            assert_eq!(code_of(&api, &id, "expert"), want.code(), "seed {seed}");
+            if decisions % 10 == 0 {
+                // The search plays on under its own name, move for move as without the model.
+                let search = code_of(&old, &id_old, "expert");
+                assert_eq!(code_of(&api, &id, "expert-search"), search);
+                assert_eq!(code_of(&old, &id_old, "expert-search"), search);
+                not_the_search += usize::from(search != want.code());
+                for level in mahjong_app_api::BOT_LEVELS
+                    .iter()
+                    .filter(|l| **l != "expert")
+                {
+                    assert_eq!(
+                        code_of(&api, &id, level),
+                        code_of(&old, &id_old, level),
+                        "{level}"
+                    );
+                }
+            }
+            if decisions % 40 == 0 {
+                let seat = state.current_player().unwrap();
+                let hint = |a: &Api, id: &str| untimed(&a.hint_with_samples(id, seat, 0, 8));
+                assert_eq!(hint(&api, &id), hint(&old, &id_old));
+                let pos = ok(&old.snapshot(&id_old)).to_string();
+                let last = ok(&old.legal_actions(&id_old))["actions"]
+                    .as_array()
+                    .unwrap()
+                    .last()
+                    .unwrap()
+                    .to_string();
+                let grade = |a: &Api| untimed(&a.grade(&pos, &last, 0));
+                assert_eq!(grade(&api), grade(&old));
+            }
+            let mv = json!(want.code());
+            for (a, i) in [(&mut api, &id), (&mut old, &id_old)] {
+                let legal = ok(&a.legal_actions(i));
+                let action = legal["actions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|x| x["code"] == mv)
+                    .unwrap()
+                    .to_string();
+                ok(&a.apply(i, &action));
+            }
+            state.apply(want);
+            decisions += 1;
+        }
+    }
+    assert!(decisions > 40 && not_the_search > 0);
+}
+
+#[test]
+fn a_bad_ev_model_is_an_error_and_expert_keeps_its_search() {
+    let (_cpu, mut api) = shared();
+    let id = mid_hand(&mut api, 5, 20);
+    ok(&api.set_net(&test_net_bytes()));
+    let search = code_of(&api, &id, "expert");
+    assert_eq!(error_code(&api.set_ev(b"not a network")), "error.bad_ev");
+    assert_eq!(error_code(&api.set_ev(&test_net_bytes())), "error.bad_ev");
+    assert_eq!(code_of(&api, &id, "expert"), search);
+}
