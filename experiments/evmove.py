@@ -12,6 +12,7 @@ decision, no play-outs and no guessed hands.
     python experiments/evmove.py read --out <dir> --tag a-e2 --positions <file> --to <file>
     python experiments/evmove.py train ... --tag b --layout --start <dir>/ev-a-e3.pt
     python experiments/evmove.py read ... --tag b-e3 --layouts <dir>[,<dir>] [--block 128]
+    python experiments/evmove.py train ... --tag c --teacher <dir>/ev-b-e3.pt
 
 Run from a frozen package as `evmove_gen.py`. `--data` is the generator's folder (its
 `data/chunk-*.npz`). No input row is stored: worker processes replay each chunk's hands and
@@ -51,6 +52,17 @@ hand model's), and writes the mean over a position's layouts as `ev` and, with `
 the mean of each run of that many layouts as `b0`, `b1`, and so on. `--start` begins a fit
 from a saved model; one fitted without `--layout` may start one with it.
 
+`--teacher`: a fit of a model that does not see the hands, taught by a saved one that does.
+At every row the teacher reads the real hands and states a figure for every legal move; the
+model is fitted to those figures from what the mover sees. A row's real hands are one fair
+draw of what the mover cannot see, so the fit learns the teacher's figure averaged over the
+hidden hands, for every legal move. The figures carry the luck of the hand's later draws
+only as far as the teacher has learned its own practice rows by heart, so the data, `--hold`
+and `--held-from` must be the teacher's: the held-out chunks then show how far that goes.
+`--lambdas`, `--ema`, `--branch-weight` and `--pair-weight` have no part in it, but a restart
+must repeat them. A taught fit that goes on reads its teacher's file again, and refuses one
+with other contents.
+
 A stopped `train` goes on from its last saved state (`ev-<tag>.state.pt`, written every
 `--save-minutes` and at each epoch's end) when the same command is run again; a state saved
 under other arguments or other chunks is refused. `--seed` fixes the head's first weights,
@@ -71,8 +83,9 @@ hand's move compare with the real gaps, in ten bins. `read` writes a figures fil
 positions file: `{"id", "moves": [{"move", "ev"}]}`, every legal move, for
 `evclose_rows.py`, `evkey_score.py rows=` and `evclose_pick.py figures=`.
 
-Reads real hidden tiles only as the practice hands' final points and, with `--layout`, as
-the fitted rows' other hands, which stay in memory and are never stored or shown. A
+Reads real hidden tiles only as the practice hands' final points and, with `--layout` or
+`--teacher`, as the other hands of the practice rows (fitted and held out), which stay in
+memory and are never stored or shown; with `--teacher` only the teacher reads them. A
 positions file's `wall` and `actions` are used to replay the position to the mover's input
 row and are never shown. Of a position's real hidden hands `read --layouts` uses only each
 seat's count of tiles, which every player sees: a layout's hands must have those sizes.
@@ -82,6 +95,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
 import importlib.util
 import json
 import math
@@ -159,6 +173,12 @@ class Group:
         self.disc, self.kind = cat("disc").long(), cat("kind").long()
         self.e_row, self.e_nxt = cat("e_row", rows), cat("e_nxt", rows)
         self.e_move, self.e_g = cat("e_move").long(), cat("e_g")
+        #: A taught fit's rows: which of the 134 action codes are legal at each row.
+        self.legal: torch.Tensor | None = None
+        if chunks and "legal" in chunks[0]:
+            bits = np.concatenate([c["legal"] for c in chunks])
+            codes = np.unpackbits(bits, axis=1, bitorder="little")[:, :134]
+            self.legal = torch.from_numpy(codes.astype(bool)).to(device)
 
     def dense(self, rows: torch.Tensor) -> torch.Tensor:
         """The input rows `rows` (indices on the device) as a dense batch."""
@@ -302,6 +322,11 @@ def half_pass(device: torch.device, on: bool) -> torch.autocast:
     return torch.autocast(device.type, dtype=kind, enabled=on)
 
 
+def seen_by(model: nn.Module, x: torch.Tensor) -> torch.Tensor:
+    """What `model` reads of rows `x`: a model without `layout` gets no other seat's hand."""
+    return x if getattr(model, "layout", False) else x[:, :INPUTS]
+
+
 def own_figures(
     model: nn.Module, grp: Group, batch: int = 8192, half: bool = False
 ) -> torch.Tensor:
@@ -311,7 +336,7 @@ def own_figures(
         for lo in range(0, grp.n, batch):
             rows = torch.arange(lo, min(lo + batch, grp.n), device=grp.device)
             with half_pass(grp.device, half):
-                q = model(grp.dense(rows))
+                q = model(seen_by(model, grp.dense(rows)))
             out.append(q.float())
     return torch.cat(out) if out else torch.zeros((0, 134), device=grp.device)
 
@@ -429,14 +454,77 @@ def fit_group(
     }
 
 
+def fit_taught(
+    model: nn.Module,
+    teacher: nn.Module,
+    opt: torch.optim.Optimizer,
+    grp: Group,
+    *,
+    batch: int = 4096,
+    clip: float = 5.0,
+    seed: int = 0,
+    scaler: torch.amp.GradScaler | None = None,
+) -> Rec:
+    """One pass over a group's rows in batches drawn without return: `model`, which does not
+    see the hands, is fitted to the figures `teacher` states for every legal move from the
+    same rows with their real hands. A row counts once: the squared error is averaged over
+    its legal moves. Returns that error in points squared, and the spread of the teacher's
+    figures over every legal move (a move counts once there, where the error counts a row
+    once)."""
+    device = grp.device
+    half = scaler is not None
+    assert grp.legal is not None
+    gen = torch.Generator(device="cpu").manual_seed(seed)
+    perm = torch.randperm(grp.n, generator=gen).to(device)
+    learned = [p for g in opt.param_groups for p in g["params"]]
+    sums = torch.zeros(4, dtype=torch.float64, device=device)
+    model.train()
+    for lo in range(0, len(perm), batch):
+        at = perm[lo : lo + batch]
+        x, legal = grp.dense(at), grp.legal[at]
+        with torch.no_grad(), half_pass(device, half):
+            want = teacher(x)
+        want = want.float()
+        with half_pass(device, half):
+            out = model(seen_by(model, x))
+        err = (out.float() - want) / SCALE * legal
+        moves = legal.sum(1).clamp(min=1)
+        loss = ((err * err).sum(1) / moves).mean()
+        opt.zero_grad(set_to_none=True)
+        if scaler is None:
+            loss.backward()
+            nn.utils.clip_grad_norm_(learned, clip)
+            opt.step()
+        else:
+            scaler.scale(loss).backward()
+            scaler.unscale_(opt)
+            nn.utils.clip_grad_norm_(learned, clip)
+            scaler.step(opt)
+            scaler.update()
+        with torch.no_grad():
+            told = want[legal].double()
+            sums += torch.stack(
+                [loss.double() * len(at), told.sum(), (told * told).sum(), legal.sum().double()]
+            )
+    s = sums.tolist()
+    n = max(s[3], 1.0)
+    return {
+        "rows": grp.n,
+        "loss": round(s[0] / max(grp.n, 1) * SCALE * SCALE, 2),
+        "target_spread": round(math.sqrt(max(s[2] / n - (s[1] / n) ** 2, 0.0)), 2),
+    }
+
+
 # ----- the held-out chunks ---------------------------------------------------------------
 
 
-def held_sums(model: nn.Module, grp: Group) -> Rec:
+def held_sums(model: nn.Module, grp: Group, teacher: nn.Module | None = None) -> Rec:
     """Sums of one held-out group, by stage: for the hands' rows `n, g, gg, e, ee` (results
     `g`, residuals `e = g - q`); for the branch samples the same and, of the gaps (branch
     less hand), `d, dd, p, pp, dp, r, rr` (real, stated, residual). `gap` holds every
-    sample's stated gap, real gap and stage."""
+    sample's stated gap, real gap and stage. With `teacher`, `taught` holds by stage the
+    rows and the sum of their squared distances to the teacher's figures (a row's mean over
+    its legal moves)."""
     q = own_figures(model, grp)
     own = q[torch.arange(grp.n, device=grp.device), grp.move]
     stage = torch.bucketize(grp.disc, torch.tensor(STAGES, device=grp.device), right=True)
@@ -459,6 +547,13 @@ def held_sums(model: nn.Module, grp: Group) -> Rec:
         sums += (r.sum(), (r * r).sum())
         out["branches"].append([float(v) for v in sums])
     out["gap"] = (said.cpu().numpy(), real.cpu().numpy(), e_stage.cpu().numpy())
+    if teacher is not None:
+        assert grp.legal is not None
+        off = (q - own_figures(teacher, grp)) * grp.legal
+        far = (off * off).sum(1) / grp.legal.sum(1).clamp(min=1)
+        out["taught"] = [
+            [float((stage == k).sum()), float(far[stage == k].double().sum())] for k in range(3)
+        ]
     return out
 
 
@@ -470,7 +565,9 @@ def held_table(sums: list[Rec]) -> Rec:
     figure. `branch_*`: the same on the branches' other moves. `gap_real`, `gap_said`: the
     mean real and stated gap, branch less hand; `gap_slope`: the real gap a point of stated
     gap stands for (least squares through 0; 1 when the stated gaps are neither too wide nor
-    too narrow); `gap_bins`: the mean stated and real gap in ten bins by stated gap."""
+    too narrow); `gap_bins`: the mean stated and real gap in ten bins by stated gap.
+    `to_teacher` (a taught fit): the typical distance in points between a figure and the
+    teacher's (the root of the rows' mean squared distance, the branches' rows included)."""
     table: Rec = {}
     for k, name in enumerate(STAGE_NAMES):
         n, g, gg, e, ee = np.sum([s["rows"][k] for s in sums], axis=0)
@@ -493,6 +590,10 @@ def held_table(sums: list[Rec]) -> Rec:
                 gap_said=round(b[7] / m, 3),
                 gap_slope=round(b[9] / b[8], 3) if b[8] > 0 else None,
             )
+        if sums and "taught" in sums[0]:
+            rows, far = np.sum([s["taught"][k] for s in sums], axis=0)
+            if rows > 0:
+                row["to_teacher"] = round(math.sqrt(far / rows), 2)
         table[name] = row
     said = np.concatenate([s["gap"][0] for s in sums])
     real = np.concatenate([s["gap"][1] for s in sums])
@@ -580,8 +681,11 @@ PLAN_KEYS = (
 
 
 def fit_plan(args: argparse.Namespace, fit: list[Path], held: list[Path]) -> Rec:
-    """What defines a fit: its arguments and the chunks it fits on and holds out."""
+    """What defines a fit: its arguments, its teacher (by the file's contents, whatever its
+    name) and the chunks it fits on and holds out."""
     plan: Rec = {k: getattr(args, k) for k in PLAN_KEYS}
+    told = Path(args.teacher).read_bytes() if args.teacher else None
+    plan["teacher"] = hashlib.sha256(told).hexdigest()[:16] if told else None
     plan.update(fit=[p.name for p in fit], held=[p.name for p in held])
     return plan
 
@@ -616,7 +720,17 @@ def train(args: argparse.Namespace) -> None:
     if model.frozen and args.layout:
         raise SystemExit("--layout needs --trunk tuned: a frozen trunk never reads the hands")
     model.to(device)
-    rows_of = partial(chunk_rows, layout=args.layout)
+    teacher = None
+    if args.teacher:
+        if args.layout:
+            raise SystemExit("--teacher fits a model without the hands: not with --layout")
+        teacher = EvNet.load(Path(args.teacher))
+        if not teacher.layout:
+            raise SystemExit(f"{args.teacher}: a teacher is a model fitted with --layout")
+        teacher.requires_grad_(False).to(device)
+    # A taught fit's rows carry the real hands for the teacher, and each row's legal moves.
+    taught = teacher is not None
+    rows_of = partial(chunk_rows, layout=args.layout or taught, legal=taught)
     groups_of = [fit[i : i + args.pool] for i in range(0, len(fit), args.pool)]
     # The layers that read the other seats' hands are new, as the head is: its step size.
     head = list(model.head.parameters()) + model.layout_parameters()
@@ -626,7 +740,7 @@ def train(args: argparse.Namespace) -> None:
     base = [p["lr"] for p in params]
     opt = torch.optim.AdamW(params, weight_decay=args.decay)
     judge = None
-    if any(v < 1.0 for v in lambdas):
+    if not taught and any(v < 1.0 for v in lambdas):
         judge = copy.deepcopy(model).requires_grad_(False).eval()
     scaler = torch.amp.GradScaler(device.type) if args.half else None
     plan = fit_plan(args, fit, held)
@@ -634,9 +748,9 @@ def train(args: argparse.Namespace) -> None:
     held_due = False
     if state_path.exists():
         saved = torch.load(state_path, map_location=device, weights_only=False)
-        # A state saved before `--half`, `--keep`, `--layout` and `--start` existed is a
-        # plain fit of every blind row from the network's trunk.
-        first = {"half": False, "keep": 1.0, "layout": False, "start": None}
+        # A state saved before `--half`, `--keep`, `--layout`, `--start` and `--teacher`
+        # existed is a plain fit of every blind row from the network's trunk.
+        first = {"half": False, "keep": 1.0, "layout": False, "start": None, "teacher": None}
         old = {**first, **(saved.get("plan") or {})}
         if old != plan:
             differs = sorted(k for k in plan if k not in old or old[k] != plan[k])
@@ -691,7 +805,7 @@ def train(args: argparse.Namespace) -> None:
             sums = []
             for lo in range(0, len(held), args.pool):
                 chunks = list(pool.map(rows_of, [str(p) for p in held[lo : lo + args.pool]]))
-                sums.append(held_sums(model, Group(chunks, device)))
+                sums.append(held_sums(model, Group(chunks, device), teacher))
                 spare(device)
             log({"epoch": epoch, "held_out": held_table(sums)})
 
@@ -717,24 +831,40 @@ def train(args: argparse.Namespace) -> None:
                 share = rate_at((epoch * len(groups_of) + k + 0.5) / total)
                 for p, lr in zip(opt.param_groups, base, strict=True):
                     p["lr"] = lr * share
-                rec = fit_group(
-                    model,
-                    judge,
-                    opt,
-                    grp,
-                    lam,
-                    batch=args.batch,
-                    branch_weight=args.branch_weight,
-                    pair_weight=args.pair_weight,
-                    clip=args.clip,
-                    ema=args.ema,
-                    seed=args.seed * 1000003 + epoch * 1009 + k,
-                    scaler=scaler,
-                )
+                seed = args.seed * 1000003 + epoch * 1009 + k
+                if teacher is not None:
+                    rec = fit_taught(
+                        model,
+                        teacher,
+                        opt,
+                        grp,
+                        batch=args.batch,
+                        clip=args.clip,
+                        seed=seed,
+                        scaler=scaler,
+                    )
+                else:
+                    rec = fit_group(
+                        model,
+                        judge,
+                        opt,
+                        grp,
+                        lam,
+                        batch=args.batch,
+                        branch_weight=args.branch_weight,
+                        pair_weight=args.pair_weight,
+                        clip=args.clip,
+                        ema=args.ema,
+                        seed=seed,
+                        scaler=scaler,
+                    )
                 if device.type == "cuda":
                     torch.cuda.synchronize()
                 t2 = time.perf_counter()
-                rec = {"epoch": epoch + 1, "group": k + 1, "of": len(order), "lambda": lam, **rec}
+                head: Rec = {"epoch": epoch + 1, "group": k + 1, "of": len(order)}
+                if teacher is None:
+                    head["lambda"] = lam
+                rec = {**head, **rec}
                 rec.update(
                     rate_share=round(share, 4),
                     wait_s=round(t1 - t0, 1),
@@ -918,6 +1048,7 @@ def main() -> None:
     ap.add_argument("--groups", type=int, default=0, help="train: stop after this many (a trial)")
     ap.add_argument("--layout", action="store_true", help="rows with the other seats' hands")
     ap.add_argument("--start", help="train: a saved model to begin from")
+    ap.add_argument("--teacher", help="train: a saved model with the hands to be taught by")
     ap.add_argument("--positions", type=Path)
     ap.add_argument("--to", type=Path)
     ap.add_argument("--layouts", help="read: folders of layout files, comma-separated")

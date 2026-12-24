@@ -438,9 +438,10 @@ def test_a_chunk_that_does_not_replay_is_refused(
 # ----- the whole fit: restarts, the seed, another fit's state -------------------------------
 
 
-def _toy(seed: int, n: int = 60, layout: bool = False) -> dict:
+def _toy(seed: int, n: int = 60, layout: bool = False, legal: bool = False) -> dict:
     """A chunk of `n` rows in five lines (a line's rows follow each other and end with one
-    result) and twelve branch samples. With `layout` every row ends with other seats' hands."""
+    result) and twelve branch samples. With `layout` every row ends with other seats' hands;
+    with `legal` it carries legal moves, its own move among them."""
     rng = np.random.default_rng(seed)
     x = np.zeros((n, ev.INPUTS + (ev.OPP if layout else 0)), dtype=np.float32)
     for row in x:
@@ -456,7 +457,7 @@ def _toy(seed: int, n: int = 60, layout: bool = False) -> dict:
         if line in last:
             nxt[last[line]] = i
         last[line] = i
-    return _chunk(
+    c = _chunk(
         x,
         rng.integers(0, 134, n).tolist(),
         g,
@@ -467,10 +468,27 @@ def _toy(seed: int, n: int = 60, layout: bool = False) -> dict:
         e_g=rng.normal(0, 20, 12),
         e_nxt=np.full(12, -1),
     )
+    if legal:
+        c["legal"] = _bits(_some_legal(rng, c["move"]))
+    return c
 
 
-#: What the last `fit` fixture's `train` asked of `chunk_rows` beyond the path: (keep, salt).
+def _some_legal(rng: np.random.Generator, move: np.ndarray) -> np.ndarray:
+    """Legal moves for rows that played `move`: about one code in twelve, and the move."""
+    codes = rng.random((len(move), 134)) < 0.08
+    codes[np.arange(len(move)), move] = True
+    return codes
+
+
+def _bits(codes: np.ndarray) -> np.ndarray:
+    """Rows of legal moves as `chunk_rows` stores them."""
+    return np.packbits(np.pad(codes, ((0, 0), (0, 2))), axis=1, bitorder="little")
+
+
+#: What the last `fit` fixture's `train` asked of `chunk_rows` beyond the path: (keep, salt),
+#: and the kinds of rows: (with the hands, with the legal moves).
 asked: list[tuple[Any, ...]] = []
+kinds: list[tuple[bool, bool]] = []
 
 
 class _Pool:
@@ -505,11 +523,13 @@ def fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Callable[..., 
         (tmp_path / "data" / f"chunk-{k:05d}.npz").write_bytes(b"")
     made: list[str] = []
     asked.clear()
+    kinds.clear()
 
-    def rows(path: str, *more: Any, layout: bool = False) -> dict:
+    def rows(path: str, *more: Any, layout: bool = False, legal: bool = False) -> dict:
         made.append(Path(path).name)
         asked.append(more[2:])
-        return _toy(int(Path(path).stem[-5:]) + 10, layout=layout)
+        kinds.append((layout, legal))
+        return _toy(int(Path(path).stem[-5:]) + 10, layout=layout, legal=legal)
 
     def fresh(ckpt: Path, hidden: int = 256, layout: bool = False) -> Any:
         return ev.EvNet(TINY, 16, layout)
@@ -551,6 +571,7 @@ def fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Callable[..., 
             "groups": 0,
             "layout": False,
             "start": None,
+            "teacher": None,
         }
         return argparse.Namespace(**{**base, **more})
 
@@ -714,11 +735,12 @@ def test_a_fit_in_16_bits_goes_on_after_a_stop_and_is_another_fit(
         ev.train(args("p", half=True))
     with pytest.raises(SystemExit, match="another fit.*half"):
         ev.train(args("cut"))
-    # A state saved before `--half`, `--layout` and `--start` existed is a plain fit's.
+    # A state saved before `--half`, `--keep`, `--layout`, `--start` and `--teacher`
+    # existed is a plain fit's.
     path = plain.out / "ev-p.state.pt"
     saved = torch.load(path, weights_only=False)
     del saved["scaler"]
-    for key in ("half", "layout", "start"):
+    for key in ("half", "keep", "layout", "start", "teacher"):
         del saved["plan"][key]
     torch.save(saved, path)
     ev.train(plain)
@@ -943,6 +965,168 @@ def test_a_fit_with_the_hands_starts_from_one_without_and_is_another_fit(
     # A frozen trunk would never read the hands.
     with pytest.raises(SystemExit, match="--trunk tuned"):
         ev.train(args("d", layout=True, trunk="frozen"))
+
+
+# ----- a model that does not see the hands, taught by one that does -------------------------
+
+
+def test_a_chunks_rows_can_carry_their_legal_moves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, path = _played(tmp_path, monkeypatch)
+    plain = ev.chunk_rows(str(path), batch=64, encode=_fake_rows)
+    c = ev.chunk_rows(str(path), batch=64, encode=_fake_rows, legal=True)
+    # The other keys are as without them.
+    assert sorted(c) == sorted([*plain, "legal"])
+    assert all(np.array_equal(plain[k], c[k]) for k in plain)
+    assert ev.Group([plain], CPU).legal is None
+    grp = ev.Group([c, c], CPU)
+    n = len(c["move"])
+    legal = grp.legal.numpy()
+    assert legal.shape == (2 * n, 134) and np.array_equal(legal[:n], legal[n:])
+    # The encoder's stand-in wrote the number of legal moves into input 1.
+    x = grp.dense(torch.arange(n)).numpy()
+    assert np.array_equal(legal[:n].sum(1), x[:, 1])
+    # The move played is legal, and so is a branch's other move at its hand's row.
+    assert legal[np.arange(n), c["move"]].all()
+    assert legal[c["e_row"], c["e_move"]].all()
+
+
+class ByHands(nn.Module):
+    """A stand-in teacher: a fixed figure for every row and code, by the first input of the
+    other seats' hands."""
+
+    def __init__(self, table: torch.Tensor) -> None:
+        super().__init__()
+        self.layout = True
+        self.table = nn.Parameter(table.clone())
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.table[x[:, ev.INPUTS].long() - 1]
+
+
+def test_a_taught_pass_fits_the_teachers_mean_over_the_hands_on_the_legal_moves() -> None:
+    rng = np.random.default_rng(3)
+    n = 40
+    # Rows 2k and 2k + 1 look alike to the mover and differ in the other seats' hands.
+    x = np.zeros((n, WIDE), dtype=np.float32)
+    x[:, 0] = 1 + np.arange(n) // 2
+    x[:, ev.INPUTS] = 1 + np.arange(n)
+    legal = np.repeat(_some_legal(rng, np.zeros(n // 2, dtype=np.int64)), 2, axis=0)
+    grp = ev.Group([{**_chunk(x, [0] * n, [0.0] * n, [-1] * n), "legal": _bits(legal)}], CPU)
+    assert np.array_equal(grp.legal.numpy(), legal)
+    told = torch.from_numpy(rng.normal(0, 20, (n, 134))).float()
+    teacher, model = ByHands(told), Table(torch.zeros(n // 2, 134))
+    mask = torch.from_numpy(legal)
+    # A pass with steps of no size: the error of a model that states 0, a row counting once.
+    still = torch.optim.SGD(model.parameters(), lr=0.0)
+    first = ev.fit_taught(model, teacher, still, grp, batch=16, seed=1)
+    want = ((told**2 * mask).sum(1) / mask.sum(1)).mean()
+    assert first["rows"] == n and first["loss"] == pytest.approx(float(want), abs=0.01)
+    assert first["target_spread"] == pytest.approx(float(told[mask].std(unbiased=False)), abs=0.01)
+    # Whole passes as one batch, with a step that brings the pair with the fewest legal
+    # moves to its end at once and the others there in a few passes.
+    opt = torch.optim.SGD(model.parameters(), lr=n * ev.SCALE**2 / 4 * int(mask.sum(1).min()))
+    for k in range(60):
+        last = ev.fit_taught(model, teacher, opt, grp, batch=n, seed=2 + k)
+    # The model cannot tell a pair's rows apart: it ends at the mean of the teacher's two
+    # figures, and what is left is half the pair's gap.
+    mean = (told[0::2] + told[1::2]) / 2
+    pair = mask[0::2]
+    assert torch.allclose(model.table[pair], mean[pair], atol=0.01)
+    left = ((((told[0::2] - told[1::2]) / 2) ** 2 * pair).sum(1) / pair.sum(1)).mean()
+    assert last["loss"] == pytest.approx(float(left), rel=0.02)
+    # Codes that are not legal are never fitted, and the teacher is not.
+    assert (model.table[~pair] == 0).all()
+    assert torch.equal(teacher.table, told)
+
+
+def test_the_held_out_table_of_a_taught_fit_states_the_distance_to_the_teacher() -> None:
+    rng = np.random.default_rng(4)
+    n = 12
+    x = np.zeros((n, WIDE), dtype=np.float32)
+    x[:, 0] = x[:, ev.INPUTS] = 1 + np.arange(n)
+    # Two groups of six rows, two a stage in each; the second row is a branch's.
+    disc = np.array([3, 3, 30, 30, 60, 60] * 2)
+    kind = np.array([0, 1] + [0] * (n - 2))
+    g = np.arange(1.0, n + 1)
+    legal = _some_legal(rng, np.zeros(n, dtype=np.int64))
+    told = torch.from_numpy(rng.normal(0, 20, (n, 134))).float()
+    mine = torch.from_numpy(rng.normal(0, 20, (n, 134))).float()
+    model, teacher = Table(mine), ByHands(told)
+    groups = []
+    for part in (slice(0, 6), slice(6, 12)):
+        more = {"disc": disc[part], "kind": kind[part]}
+        chunk = _chunk(x[part], [0] * 6, g[part].tolist(), [-1] * 6, **more)
+        groups.append(ev.Group([{**chunk, "legal": _bits(legal[part])}], CPU))
+    table = ev.held_table([ev.held_sums(model, grp, teacher) for grp in groups])
+    mask = torch.from_numpy(legal)
+    far = ((mine - told) ** 2 * mask).sum(1) / mask.sum(1)
+    for k, name in enumerate(ev.STAGE_NAMES):
+        want = float(far[torch.from_numpy(disc // 24 == k)].mean().sqrt())
+        assert table[name]["to_teacher"] == pytest.approx(want, abs=0.01)
+    # The distance counts the branch's row; the table's `rows` are the hands' rows.
+    assert table["early"]["rows"] == 3
+    assert "to_teacher" not in ev.held_table([ev.held_sums(model, groups[0])])["early"]
+
+
+def test_a_taught_fit_follows_its_teacher_and_is_another_fit(
+    fit: tuple[Callable[..., Any], list[str]], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    args, _ = fit
+    torch.manual_seed(7)
+    told = ev.EvNet(TINY, 16, layout=True)
+    for p in told.layout_parameters():
+        nn.init.normal_(p, std=0.3)
+    path = tmp_path / "told.pt"
+    told.save(path)
+    before = path.read_bytes()
+    whole = args("s", teacher=str(path))
+    ev.train(whole)
+    # Its rows carry the real hands and the legal moves. The model fitted does not see the
+    # hands, and the teacher's file is as it was.
+    assert set(kinds) == {(True, True)}
+    assert not ev.EvNet.load(whole.out / "ev-s-e2.pt").layout
+    assert path.read_bytes() == before
+    log = _log(whole)
+    passes = [r for r in log if "group" in r]
+    assert len(passes) == 6 and all(r["loss"] > 0 for r in passes)
+    assert not any(key in r for r in passes for key in ("gap_loss", "lambda"))
+    tables = [r["held_out"] for r in log if "held_out" in r]
+    assert len(tables) == 2
+    assert all(t[name]["to_teacher"] > 0 for t in tables for name in ev.STAGE_NAMES)
+    # A stopped taught fit goes on as if never stopped, in 16 bits too (another fit).
+    whole16 = args("h", teacher=str(path), half=True)
+    ev.train(whole16)
+    assert not _same(_weights(whole16), _weights(whole))
+    for tag, full in (("s2", whole), ("h2", whole16)):
+        cut = args(tag, teacher=str(path), half=full.half)
+        back = _stop_at(monkeypatch, "fit_taught", 3)
+        with pytest.raises(KeyboardInterrupt):
+            ev.train(cut)
+        back()
+        ev.train(cut)
+        assert _same(_weights(cut), _weights(full))
+    # It is another fit than one on the results, and than one of another teacher, which
+    # teaches other weights.
+    with pytest.raises(SystemExit, match="another fit.*teacher"):
+        ev.train(args("s"))
+    nn.init.normal_(told.opp_stem.weight, std=0.3)
+    told.save(tmp_path / "other.pt")
+    with pytest.raises(SystemExit, match="another fit.*teacher"):
+        ev.train(args("s", teacher=str(tmp_path / "other.pt")))
+    led = args("o", teacher=str(tmp_path / "other.pt"))
+    ev.train(led)
+    assert not _same(_weights(led), _weights(whole))
+    # The same teacher under another name is the same fit: nothing is fitted again.
+    shutil.copy(path, tmp_path / "twin.pt")
+    ev.train(args("s", teacher=str(tmp_path / "twin.pt")))
+    assert _log(whole) == log
+    # A teacher sees the hands, and the model it teaches does not.
+    with pytest.raises(SystemExit, match="fitted with --layout"):
+        ev.train(args("x", teacher=str(whole.out / "ev-s-e2.pt")))
+    with pytest.raises(SystemExit, match="not with --layout"):
+        ev.train(args("y", layout=True, teacher=str(path)))
 
 
 class _Seen:

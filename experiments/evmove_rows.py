@@ -34,6 +34,8 @@ MARK_INPUTS = sorted(
 )
 PHASES = {"turn": 0, "claim": 1, "rob": 2, "flower": 3}
 ROW_KEYS = ("move", "g", "nxt", "seat", "disc", "phase", "kind")
+#: A row's legal moves as bits (the 134 action codes, the lowest first) take this many bytes.
+LEGAL_BYTES = 17
 EXTRA_KEYS = ("e_row", "e_move", "e_g", "e_nxt")
 Chunk = dict[str, np.ndarray]
 
@@ -83,6 +85,7 @@ def chunk_rows(
     share: float = 1.0,
     salt: int = 0,
     layout: bool = False,
+    legal: bool = False,
 ) -> Chunk:
     """The rows and branch samples of one chunk file, replayed and encoded.
 
@@ -96,7 +99,8 @@ def chunk_rows(
     move's place and `salt`); `nxt` is then the mover's next row that was made. A branch's
     rows are all made. With `layout` every row ends with the real concealed tiles of the
     three other seats (`OPP` more inputs; `width` is the rows' width): they live in this
-    process's and the fit's memory only.
+    process's and the fit's memory only. With `legal` every row also carries its legal moves
+    (`legal`: `LEGAL_BYTES` bytes of bits).
     """
     from mahjong._core import HkState
 
@@ -120,6 +124,7 @@ def chunk_rows(
     val: list[np.ndarray] = []
     cols: dict[str, list[int]] = {k: [] for k in ROW_KEYS}
     extra: dict[str, list[int]] = {k: [] for k in EXTRA_KEYS}
+    legals: list[np.ndarray] = []
 
     def flush() -> None:
         if not pending:
@@ -135,6 +140,10 @@ def chunk_rows(
         pending.append(state.copy())
         for k, v in zip(ROW_KEYS, (move, g, -1, seat, min(disc, 255), phase, kind), strict=True):
             cols[k].append(v)
+        if legal:
+            codes = np.zeros(8 * LEGAL_BYTES, dtype=bool)
+            codes[state.legal_actions()] = True
+            legals.append(np.packbits(codes, bitorder="little"))
         if len(pending) >= batch:
             flush()
         return len(cols["move"]) - 1
@@ -193,7 +202,7 @@ def chunk_rows(
     ptr = np.zeros(n + 1, dtype=np.int64)
     if counts:
         np.cumsum(np.concatenate(counts), out=ptr[1:])
-    return {
+    out = {
         "x_ptr": ptr,
         "x_idx": np.concatenate(idx) if idx else np.zeros(0, dtype=np.int16),
         "x_val": np.concatenate(val) if val else np.zeros(0, dtype=np.float16),
@@ -211,3 +220,6 @@ def chunk_rows(
         "e_nxt": np.asarray(extra["e_nxt"], dtype=np.int32),
         "width": np.asarray(width, dtype=np.int32),
     }
+    if legal:
+        out["legal"] = np.stack(legals) if legals else np.zeros((0, LEGAL_BYTES), dtype=np.uint8)
+    return out
