@@ -143,8 +143,13 @@ pub enum LevelKind {
         #[serde(default)]
         without_net: Option<String>,
     },
-    /// A network search from `searches`; without `set_net`, the old PIMC expert.
-    Search { search: String },
+    /// A network search from `searches`; without `set_net`, the old PIMC expert. With
+    /// `ev_margin` and the EV model (`set_ev`), the EV rule at that margin (points) instead.
+    Search {
+        search: String,
+        #[serde(default)]
+        ev_margin: Option<f64>,
+    },
 }
 
 /// One network search (`engine-settings.json`, `searches`): Task 39's names
@@ -1089,8 +1094,10 @@ mod tests {
                 .unwrap_or_else(|| panic!("no level {level}"));
             match kind {
                 LevelKind::Bot { bot } => assert!(mahjong_search::Bot::by_name(bot).is_some()),
-                LevelKind::Search { search } => {
+                LevelKind::Search { search, ev_margin } => {
                     search_spec(search);
+                    // The margin that played the match (plan Task 61).
+                    assert_eq!(*ev_margin, Some(2.0));
                 }
                 LevelKind::Net {
                     temperature,
@@ -1736,7 +1743,12 @@ mod tests {
         // decisions missed the phone's 127 s (job 2261); from the 32nd it fits
         // (job 2286). The rest of the test reads from the 24th.
         assert_eq!(
-            (shipped.on, shipped.from, shipped.layouts, shipped.late_layouts),
+            (
+                shipped.on,
+                shipped.from,
+                shipped.layouts,
+                shipped.late_layouts
+            ),
             (true, 32, 64, Some(64))
         );
         assert!(!shipped.cap_first_choice);
