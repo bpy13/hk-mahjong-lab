@@ -7,7 +7,8 @@ the graphics card's libraries before it does anything. `evmove.py` takes the nam
 its own; `evmove_run.py` starts it so that its workers load this module and nothing more.
 
 Reads real hidden tiles as `evmove.py` says: the practice hands' final points and, with
-`layout`, the rows' other hands, which stay in memory and are never stored or shown.
+`layout`, the rows' other hands (with `deal` also what those hands decide at once), which
+stay in memory and are never stored or shown.
 """
 
 from __future__ import annotations
@@ -25,6 +26,12 @@ INPUTS = 4881
 #: next seat, the one across, the one before), for each the count of each of the 34 kinds
 #: over 4. The network's oracle block starts with them, and a layout file's digits are them.
 OPP = 102
+#: With `--deal`, the inputs after the hands: for each of the 34 kinds the mover's points over
+#: `DEAL_SCALE` if it discards one now and every seat that may win on it does (0 where none
+#: may, and off the mover's own turn); then for the next seat, the one across and the one
+#: before, its shanten and its faan-aware shanten over 8.
+DEAL = 40
+DEAL_SCALE = 64.0
 #: The inputs that carry another seat's drawn-tile mark (`hand_model.MARK_INPUTS`): the model
 #: reads none of them.
 MARK_INPUTS = sorted(
@@ -69,6 +76,38 @@ def _layout_rows(states: list[Any]) -> np.ndarray:
     return np.concatenate([x, hands], axis=1)
 
 
+def _deal_row(state: Any) -> np.ndarray:
+    """The `DEAL` inputs of `state` for the player to act: what the other seats' real hands
+    decide at once (which discard is won, and for how much) and how far each is from ready."""
+    from mahjong._core import hand_progress
+
+    out = np.zeros(DEAL, dtype=np.float32)
+    me = state.current_player()
+    if state.phase() == "turn":
+        for tile in state.legal_actions():
+            if tile >= 34:
+                continue
+            after = state.copy()
+            after.apply(tile)
+            won = False
+            for _ in range(3):
+                if after.is_terminal() or after.phase() != "claim":
+                    break
+                moves = after.legal_actions()
+                if 104 in moves:
+                    won = True
+                elif 103 not in moves:
+                    break
+                after.apply(104 if 104 in moves else 103)
+            if won and after.is_terminal():
+                out[tile] = after.result()["deltas"][me] / DEAL_SCALE
+    for j in (1, 2, 3):
+        far = hand_progress(state, (me + j) % 4)
+        out[34 + 2 * (j - 1)] = min(far["shanten"], 8) / 8
+        out[35 + 2 * (j - 1)] = min(far["faan_shanten"], 8) / 8
+    return out
+
+
 def _draw(seed: int, t: int, salt: int) -> float:
     """A fixed draw in [0, 1) for move `t` of the hand `seed` (SplitMix64's finaliser)."""
     full = 0xFFFFFFFFFFFFFFFF
@@ -86,6 +125,7 @@ def chunk_rows(
     salt: int = 0,
     layout: bool = False,
     legal: bool = False,
+    deal: bool = False,
 ) -> Chunk:
     """The rows and branch samples of one chunk file, replayed and encoded.
 
@@ -93,19 +133,23 @@ def chunk_rows(
     final points in the row's line), `nxt` (the mover's next row in that line, -1 at its
     end), `depth` (rows after this one in the line), `seat`, `disc`, `phase`, `kind` (0 a
     hand's row, 1 a branch's). Branch samples: `e_row` (the hand's row where the branch
-    left), `e_move`, `e_g`, `e_nxt` (the branch's first row, -1 when it has none).
+    left), `e_move`, `e_g`, `e_nxt` (the branch's first row, -1 when it has none). `won`
+    marks a hand's row whose discard another seat won on.
     `encode` stands in for the network's encoder (tests). With `share` below 1 a hand's row
     that no branch leaves is made with that chance only (a fixed draw of the hand's seed, the
     move's place and `salt`); `nxt` is then the mover's next row that was made. A branch's
     rows are all made. With `layout` every row ends with the real concealed tiles of the
     three other seats (`OPP` more inputs; `width` is the rows' width): they live in this
     process's and the fit's memory only. With `legal` every row also carries its legal moves
-    (`legal`: `LEGAL_BYTES` bytes of bits).
+    (`legal`: `LEGAL_BYTES` bytes of bits). With `deal` (and `layout`) a row ends with
+    `_deal_row`'s `DEAL` inputs, kept in memory only as the hands are.
     """
     from mahjong._core import HkState
 
     encode = encode or (_layout_rows if layout else _net_rows)
-    width = INPUTS + (OPP if layout else 0)
+    if deal and not layout:
+        raise ValueError("`deal` rows come after the hands: with `layout` only")
+    width = INPUTS + (OPP if layout else 0) + (DEAL if deal else 0)
     c = np.load(path)
     seed, deltas, a_ptr = c["seed"], c["deltas"], c["a_ptr"]
     a_code, a_seat, a_phase = c["a_code"], c["a_seat"], c["a_phase"]
@@ -125,11 +169,17 @@ def chunk_rows(
     cols: dict[str, list[int]] = {k: [] for k in ROW_KEYS}
     extra: dict[str, list[int]] = {k: [] for k in EXTRA_KEYS}
     legals: list[np.ndarray] = []
+    deals: list[np.ndarray] = []
+    won_rows: list[int] = []
 
     def flush() -> None:
         if not pending:
             return
-        x = encode(pending) * keep
+        x = encode(pending)
+        if deal:
+            x = np.concatenate([x, np.stack(deals)], axis=1)
+            deals.clear()
+        x = x * keep
         r, col = np.nonzero(x)
         counts.append(np.bincount(r, minlength=len(x)))
         idx.append(col.astype(np.int16))
@@ -138,6 +188,8 @@ def chunk_rows(
 
     def add(state: Any, move: int, g: int, seat: int, disc: int, phase: int, kind: int) -> int:
         pending.append(state.copy())
+        if deal:
+            deals.append(_deal_row(state))
         for k, v in zip(ROW_KEYS, (move, g, -1, seat, min(disc, 255), phase, kind), strict=True):
             cols[k].append(v)
         if legal:
@@ -153,6 +205,13 @@ def chunk_rows(
         lo, hi = int(a_ptr[h]), int(a_ptr[h + 1])
         last = [-1, -1, -1, -1]
         disc = 0
+        last_turn = max((t for t in range(hi - lo) if a_phase[lo + t] == 0), default=-1)
+        # A win was declared on the hand's last discard (a flower win after a discard is no
+        # such end, though the discarder pays there too).
+        dealt = any(
+            int(a_code[lo + t]) == 104 and a_phase[lo + t] == PHASES["claim"]
+            for t in range(last_turn + 1, hi - lo)
+        )
         for t in range(hi - lo):
             a, turn = int(a_code[lo + t]), a_phase[lo + t] == 0
             if min(disc, 255) != int(a_disc[lo + t]):
@@ -162,6 +221,8 @@ def chunk_rows(
             if a_legal[lo + t] > 1 and use:
                 seat = int(a_seat[lo + t])
                 r = add(s, a, int(deltas[h][seat]), seat, disc, int(a_phase[lo + t]), 0)
+                if dealt and turn and a < 34 and t == last_turn:
+                    won_rows.append(r)
                 if last[seat] >= 0:
                     cols["nxt"][last[seat]] = r
                 last[seat] = r
@@ -220,6 +281,10 @@ def chunk_rows(
         "e_nxt": np.asarray(extra["e_nxt"], dtype=np.int32),
         "width": np.asarray(width, dtype=np.int32),
     }
+    # The discard of a hand's last turn, when the hand ended with a win declared on it.
+    won = np.zeros(n, dtype=bool)
+    won[won_rows] = True
+    out["won"] = won
     if legal:
         out["legal"] = np.stack(legals) if legals else np.zeros((0, LEGAL_BYTES), dtype=np.uint8)
     return out

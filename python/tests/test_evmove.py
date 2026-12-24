@@ -341,16 +341,21 @@ def test_the_last_chunks_are_held_out(tmp_path: Path) -> None:
     assert held2 == held
 
 
-def _played(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[dict, Path]:
+def _played(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    choose: Callable[..., list[int]] | None = None,
+) -> tuple[dict, Path]:
     """A chunk file as the generator writes it: three hands played with a uniform draw over
-    the legal moves in place of the network, a branch at three decisions in ten."""
+    the legal moves in place of the network (or with `choose`), a branch at three decisions
+    in ten."""
     monkeypatch.syspath_prepend(str(ROOT / "experiments"))
     gen = _load("evmove_gen")
 
     def uniform(net: Any, device: Any, states: list, legal: list, u: np.ndarray) -> list[int]:
         return [a[min(int(x * len(a)), len(a) - 1)] for a, x in zip(legal, u, strict=True)]
 
-    monkeypatch.setattr(gen, "choose", uniform)
+    monkeypatch.setattr(gen, "choose", choose or uniform)
     hands, branches = gen.play_round([40000001, 40000002, 40000003], None, None, (0.3,) * 3, False)
     arrays = gen.chunk_arrays(hands, branches)
     path = tmp_path / "chunk-00000.npz"
@@ -438,16 +443,23 @@ def test_a_chunk_that_does_not_replay_is_refused(
 # ----- the whole fit: restarts, the seed, another fit's state -------------------------------
 
 
-def _toy(seed: int, n: int = 60, layout: bool = False, legal: bool = False) -> dict:
+def _toy(
+    seed: int, n: int = 60, layout: bool = False, legal: bool = False, deal: bool = False
+) -> dict:
     """A chunk of `n` rows in five lines (a line's rows follow each other and end with one
     result) and twelve branch samples. With `layout` every row ends with other seats' hands;
-    with `legal` it carries legal moves, its own move among them."""
+    with `legal` it carries legal moves, its own move among them; with `deal` it ends with a
+    deal-in table of two discards and the seats' distances from ready."""
     rng = np.random.default_rng(seed)
-    x = np.zeros((n, ev.INPUTS + (ev.OPP if layout else 0)), dtype=np.float32)
+    width = ev.INPUTS + (ev.OPP if layout else 0) + (ev.DEAL if deal else 0)
+    x = np.zeros((n, width), dtype=np.float32)
     for row in x:
         row[rng.choice(ev.INPUTS, 30, replace=False)] = 1.0
         if layout:
             row[ev.INPUTS + rng.choice(ev.OPP, 12, replace=False)] = 0.25 * rng.integers(1, 5, 12)
+        if deal:
+            row[WIDE + rng.choice(34, 2, replace=False)] = -0.5
+            row[WIDE + 34 :] = rng.integers(0, 8, 6) / 8
     last: dict[int, int] = {}
     nxt = [-1] * n
     g = [0.0] * n
@@ -486,9 +498,11 @@ def _bits(codes: np.ndarray) -> np.ndarray:
 
 
 #: What the last `fit` fixture's `train` asked of `chunk_rows` beyond the path: (keep, salt),
-#: and the kinds of rows: (with the hands, with the legal moves).
+#: the kinds of rows: (with the hands, with the legal moves), and whether with the table
+#: of the discards another seat wins on.
 asked: list[tuple[Any, ...]] = []
 kinds: list[tuple[bool, bool]] = []
+tabled: list[bool] = []
 
 
 class _Pool:
@@ -524,15 +538,19 @@ def fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Callable[..., 
     made: list[str] = []
     asked.clear()
     kinds.clear()
+    tabled.clear()
 
-    def rows(path: str, *more: Any, layout: bool = False, legal: bool = False) -> dict:
+    def rows(
+        path: str, *more: Any, layout: bool = False, legal: bool = False, deal: bool = False
+    ) -> dict:
         made.append(Path(path).name)
         asked.append(more[2:])
         kinds.append((layout, legal))
-        return _toy(int(Path(path).stem[-5:]) + 10, layout=layout, legal=legal)
+        tabled.append(deal)
+        return _toy(int(Path(path).stem[-5:]) + 10, layout=layout, legal=legal, deal=deal)
 
-    def fresh(ckpt: Path, hidden: int = 256, layout: bool = False) -> Any:
-        return ev.EvNet(TINY, 16, layout)
+    def fresh(ckpt: Path, hidden: int = 256, layout: bool = False, deal: bool = False) -> Any:
+        return ev.EvNet(TINY, 16, layout, deal)
 
     monkeypatch.setattr(ev, "chunk_rows", rows)
     monkeypatch.setattr(ev, "ProcessPoolExecutor", _Pool)
@@ -572,6 +590,7 @@ def fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Callable[..., 
             "layout": False,
             "start": None,
             "teacher": None,
+            "deal": False,
         }
         return argparse.Namespace(**{**base, **more})
 
@@ -735,12 +754,12 @@ def test_a_fit_in_16_bits_goes_on_after_a_stop_and_is_another_fit(
         ev.train(args("p", half=True))
     with pytest.raises(SystemExit, match="another fit.*half"):
         ev.train(args("cut"))
-    # A state saved before `--half`, `--keep`, `--layout`, `--start` and `--teacher`
-    # existed is a plain fit's.
+    # A state saved before `--half`, `--keep`, `--layout`, `--start`, `--teacher` and
+    # `--deal` existed is a plain fit's.
     path = plain.out / "ev-p.state.pt"
     saved = torch.load(path, weights_only=False)
     del saved["scaler"]
-    for key in ("half", "keep", "layout", "start", "teacher"):
+    for key in ("half", "keep", "layout", "start", "teacher", "deal"):
         del saved["plan"][key]
     torch.save(saved, path)
     ev.train(plain)
@@ -955,6 +974,11 @@ def test_a_fit_with_the_hands_starts_from_one_without_and_is_another_fit(
         ev.train(cut)
     back()
     copy.unlink()
+    # Its state as one saved before `--deal` existed: a fit without the table all the same.
+    path = cut.out / "ev-e.state.pt"
+    saved = torch.load(path, weights_only=False)
+    del saved["plan"]["deal"]
+    torch.save(saved, path)
     ev.train(cut)
     assert _same(_weights(cut), _weights(full))
     # Neither kind of fit goes on from the other's state, nor a fit from another start.
@@ -1288,3 +1312,247 @@ def test_the_starter_runs_the_trainer() -> None:
         check=True,
     )
     assert "{check,train,read}" in out.stdout
+
+
+def _towards_ready(net: Any, device: Any, states: list, legal: list, u: np.ndarray) -> list[int]:
+    """In place of the network: a seat throws the discard that leaves it nearest to ready and
+    claims nothing. The generator itself declares every win, so such hands end as real ones
+    do: often with a discard another seat wins on."""
+    from mahjong import _core
+
+    out = []
+    for s, moves in zip(states, legal, strict=True):
+        if s.phase() == "turn" and any(m < 34 for m in moves):
+            near = min(_core.discard_table(s), key=lambda r: r["shanten"])["tile"]
+            out.append(near if near in moves else min(moves))
+        else:
+            out.append(103 if 103 in moves else moves[0])
+    return out
+
+
+def _a_discard_another_seat_wins_on() -> tuple[Any, int]:
+    """A turn of a hand played towards ready hands (every seat throws its nearest discard and
+    claims nothing) at which the table names a discard, and that discard."""
+    from mahjong import _core
+    from mahjong._core import HkState
+
+    s = HkState(50000001)
+    while not s.is_terminal():
+        moves = s.legal_actions()
+        if s.phase() == "turn" and any(m < 34 for m in moves):
+            table = ev._deal_row(s)[:34]
+            if table.any():
+                return s, int(np.flatnonzero(table)[0])
+            near = min(_core.discard_table(s), key=lambda r: r["shanten"])["tile"]
+            s.apply(near if near in moves else min(moves))
+        else:
+            s.apply(103 if 103 in moves else moves[0])
+    raise AssertionError("the hand ended with no discard another seat wins on")
+
+
+def test_the_deal_in_table_names_the_discards_another_seat_wins_on_and_their_price() -> None:
+    from mahjong._core import hand_progress
+
+    s, tile = _a_discard_another_seat_wins_on()
+    me = s.current_player()
+    row = ev._deal_row(s)
+    table, far = row[:34] * ev._rows.DEAL_SCALE, row[34:] * 8
+    legal = [m for m in s.legal_actions() if m < 34]
+    assert table[tile] < 0 and not table[[t for t in range(34) if t not in legal]].any()
+    for t in legal:
+        after = s.copy()
+        after.apply(t)
+        able = []
+        while not after.is_terminal() and after.phase() == "claim":
+            moves = after.legal_actions()
+            if 104 in moves:
+                able.append(after.current_player())
+            after.apply(104 if 104 in moves else 103)
+        # A discard is in the table exactly when a seat may win on it; the entry is what the
+        # mover then gets when every such seat declares.
+        assert bool(table[t]) == bool(able) and me not in able
+        if able:
+            assert after.is_terminal() and table[t] == after.result()["deltas"][me]
+    # Each other seat's distance from ready, plain and faan-aware, the next seat first.
+    seats = [hand_progress(s, (me + j) % 4) for j in (1, 2, 3)]
+    want = [seat[k] for seat in seats for k in ("shanten", "faan_shanten")]
+    assert far.tolist() == [float(min(v, 8)) for v in want]
+    # Off the mover's own turn there is no table.
+    s.apply(tile)
+    assert s.phase() == "claim" and not ev._deal_row(s)[:34].any()
+
+
+def test_a_chunks_rows_can_end_with_the_deal_in_table(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, path = _played(tmp_path, monkeypatch, _towards_ready)
+    told = ev.chunk_rows(str(path), batch=7, encode=_fake_layout_rows, layout=True)
+    seen: list[tuple[int, int, np.ndarray]] = []
+    real = ev._rows._deal_row
+
+    def noted(state: Any) -> np.ndarray:
+        seen.append((state.current_player() + 1, len(state.legal_actions()), real(state)))
+        return seen[-1][2]
+
+    monkeypatch.setattr(ev._rows, "_deal_row", noted)
+    c = ev.chunk_rows(str(path), batch=7, encode=_fake_layout_rows, layout=True, deal=True)
+    assert int(c["width"]) == WIDE + ev.DEAL
+    for key in (*ev.ROW_KEYS, *ev.EXTRA_KEYS, "depth"):
+        assert np.array_equal(c[key], told[key])
+    every = torch.arange(len(c["move"]))
+    x = ev.Group([c], CPU).dense(every).numpy()
+    assert np.array_equal(x[:, :WIDE], ev.Group([told], CPU).dense(every).numpy())
+    # Every row ends with the table of its own state, whatever the encoder's batches: the
+    # seat to act and its number of legal moves are the row's, the figures the table's.
+    assert len(seen) == len(x) > 7 * 20
+    assert np.array_equal(x[:, 0], [s[0] for s in seen])
+    assert np.array_equal(x[:, 1], [s[1] for s in seen])
+    assert np.array_equal(x[:, WIDE:], np.stack([s[2] for s in seen]))
+    table, far = x[:, WIDE : WIDE + 34], x[:, WIDE + 34 :] * 8
+    assert table.any() and not table[c["phase"] != 0].any() and (table <= 0).all()
+    assert np.array_equal(far, np.round(far)) and far.min() >= 0 and far.max() <= 8
+    with pytest.raises(ValueError, match="with `layout` only"):
+        ev.chunk_rows(str(path), batch=64, encode=_fake_rows, deal=True)
+
+
+def test_a_model_told_the_table_starts_as_one_told_the_hands_and_then_reads_the_table(
+    tmp_path: Path,
+) -> None:
+    torch.manual_seed(4)
+    rng = np.random.default_rng(4)
+    told = ev.EvNet(TINY, hidden=16, layout=True).eval()
+    for p in told.layout_parameters():
+        nn.init.normal_(p, std=0.5)
+    told.save(tmp_path / "told.pt")
+    full = ev.EvNet(TINY, hidden=16, layout=True, deal=True).eval()
+    full.start_from(tmp_path / "told.pt")
+    x = torch.rand(5, ev.INPUTS)
+    hands = torch.from_numpy(np.stack([_hands(rng, [13, 10, 7]) for _ in range(5)]) / 4.0)
+    table = torch.zeros(5, ev.DEAL)
+    table[torch.arange(5), torch.tensor([0, 9, 20, 27, 33])] = -0.75
+    table[:, 34:] = torch.rand(5, 6)
+    wide = torch.cat([x, hands.float()], 1)
+    rows = torch.cat([wide, table], 1)
+    # Its two new layers are zero: the figures of the model it starts from, whatever the table.
+    assert len(full.layout_parameters()) == 4
+    assert torch.equal(full(rows), told(wide))
+    for p in full.layout_parameters()[2:]:
+        nn.init.normal_(p, std=0.5)
+    out = full(rows)
+    assert not torch.equal(out, told(wide))
+    # A suited kind's entry, an honour's, and a seat's distance from ready all count.
+    for cell in (0, 27, 34):
+        other = rows.clone()
+        other[:, WIDE + cell] += 0.5
+        assert not torch.equal(out, full(other))
+    # Each model reads its own part of a row, and no more.
+    blind = ev.EvNet(TINY, hidden=16)
+    widths = [ev.seen_by(m, rows).shape[1] for m in (blind, told, full)]
+    assert widths == [ev.INPUTS, WIDE, WIDE + ev.DEAL]
+    full.save(tmp_path / "full.pt")
+    again = ev.EvNet.load(tmp_path / "full.pt")
+    assert again.deal and again.layout and torch.equal(again(rows), out)
+    assert not ev.EvNet.load(tmp_path / "told.pt").deal
+    with pytest.raises(ValueError, match="not this model's"):
+        full(wide)
+    with pytest.raises(ValueError, match="told the hands too"):
+        ev.EvNet(TINY, hidden=16, deal=True)
+    with pytest.raises(SystemExit, match="fitted with --deal"):
+        ev.EvNet(TINY, hidden=16, layout=True).start_from(tmp_path / "full.pt")
+
+
+def test_a_fit_told_the_table_is_another_fit_and_can_teach(
+    fit: tuple[Callable[..., Any], list[str]], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    args, _ = fit
+    # The table comes after the hands: not without them.
+    with pytest.raises(SystemExit, match="--deal goes with --layout"):
+        ev.train(args("x", deal=True))
+    whole = args("d", layout=True, deal=True)
+    ev.train(whole)
+    assert set(kinds) == {(True, False)} and tabled and all(tabled)
+    saved = ev.EvNet.load(whole.out / "ev-d-e2.pt")
+    assert saved.deal and saved.layout
+    # A stopped fit goes on as if never stopped; one without the table is another fit.
+    cut = args("d2", layout=True, deal=True)
+    back = _stop_at(monkeypatch, "fit_group", 3)
+    with pytest.raises(KeyboardInterrupt):
+        ev.train(cut)
+    back()
+    ev.train(cut)
+    assert _same(_weights(cut), _weights(whole))
+    with pytest.raises(SystemExit, match="another fit.*deal"):
+        ev.train(args("d", layout=True))
+    # It reads practice rows only: no position has a table for a guessed layout.
+    with pytest.raises(SystemExit, match="practice rows only"):
+        ev.read(whole.out, "d-e2", tmp_path / "none.jsonl", tmp_path / "out.jsonl", "cpu")
+    # It may start from a model told the hands alone: with steps of no size the fit ends at
+    # that model's weights, its two new layers zero.
+    tabled.clear()
+    told = args("b", layout=True)
+    ev.train(told)
+    assert tabled and not any(tabled)
+    start = str(told.out / "ev-b-e2.pt")
+    still = args("s", layout=True, deal=True, start=start, rate=0.0, head_rate=0.0)
+    ev.train(still)
+    began, kept = _weights(told), _weights(still)
+    assert all(torch.equal(kept[k], v) for k, v in began.items())
+    assert sorted(k for k in kept if k not in began) == ["deal_honour.weight", "deal_stem.weight"]
+    assert not any(bool(kept[k].any()) for k in kept if k not in began)
+    # It can teach a model that sees neither the hands nor the table: the rows the teacher
+    # reads carry both.
+    kinds.clear()
+    tabled.clear()
+    taught = args("t", teacher=str(whole.out / "ev-d-e2.pt"))
+    ev.train(taught)
+    assert set(kinds) == {(True, True)} and tabled and all(tabled)
+    blind = ev.EvNet.load(taught.out / "ev-t-e2.pt")
+    assert not blind.layout and not blind.deal
+    tables = [r["held_out"] for r in _log(taught) if "held_out" in r]
+    assert all(t[name]["to_teacher"] > 0 for t in tables for name in ev.STAGE_NAMES)
+
+
+def test_the_held_out_table_states_the_discards_another_seat_won_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A chunk marks the discard a hand ended on when another seat won on it. Every win is
+    # declared in a practice hand, so these are the hands' own discards that the table of the
+    # row names, and the table states their result. Of the three hands one ends so; the two
+    # others end on a discard nobody wins on. (No hand here ends with a flower win after a
+    # discard, which is no such end either.)
+    a, path = _played(tmp_path, monkeypatch, _towards_ready)
+    c = ev.chunk_rows(str(path), batch=64, encode=_fake_layout_rows, layout=True, deal=True)
+    x = ev.Group([c], CPU).dense(torch.arange(len(c["move"]))).numpy()
+    won, move = c["won"], c["move"].astype(np.int64)
+    thrown = (c["kind"] == 0) & (c["phase"] == 0) & (move < 34)
+    named = np.zeros(len(won), dtype=bool)
+    named[thrown] = x[thrown, WIDE + move[thrown]] != 0
+    assert won.dtype == bool and np.array_equal(won, named)
+    ends = [int(a["a_code"][p - 1]) for p in a["a_ptr"][1:]]
+    assert won.sum() == sum(e == 104 for e in ends) == 1 and len(ends) == 3
+    assert np.array_equal(x[won, WIDE + move[won]] * ev._rows.DEAL_SCALE, c["g"][won])
+    assert (c["g"][won] < 0).all() and (c["nxt"][won] < 0).all()
+    # The table: their number, mean result and mean figure, by stage.
+    n = 6
+    x = np.zeros((n, ev.INPUTS), dtype=np.float32)
+    x[:, 0] = 1 + np.arange(n)
+    disc = [3, 3, 30, 30, 60, 60]
+    g = [-40.0, 5.0, -64.0, -32.0, 7.0, -8.0]
+    chunk = _chunk(x, [0] * n, g, [-1] * n, disc=disc)
+    chunk["won"] = np.array([True, False, True, True, False, False])
+    grp = ev.Group([chunk], CPU)
+    mine = torch.zeros(n, 134)
+    mine[:, 0] = torch.tensor([-30.0, 0.0, -60.0, -20.0, 0.0, 0.0])
+    table = ev.held_table([ev.held_sums(Table(mine), grp)])
+    assert (table["early"]["won_rows"], table["early"]["won_real"], table["early"]["won_said"]) == (
+        1,
+        -40.0,
+        -30.0,
+    )
+    assert (table["middle"]["won_rows"], table["middle"]["won_real"]) == (2, -48.0)
+    assert table["middle"]["won_said"] == -40.0
+    assert table["late"]["won_rows"] == 0 and "won_real" not in table["late"]
+    # A chunk without the mark has no such figures.
+    del chunk["won"]
+    plain = ev.held_table([ev.held_sums(Table(mine), ev.Group([chunk], CPU))])
+    assert "won_rows" not in plain["early"]

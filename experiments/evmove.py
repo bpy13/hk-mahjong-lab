@@ -11,6 +11,7 @@ decision, no play-outs and no guessed hands.
     python experiments/evmove.py train --data <dir> --out <dir> --tag a [--lambdas 1,0.8]
     python experiments/evmove.py read --out <dir> --tag a-e2 --positions <file> --to <file>
     python experiments/evmove.py train ... --tag b --layout --start <dir>/ev-a-e3.pt
+    python experiments/evmove.py train ... --tag d --layout --deal --start <dir>/ev-b-e3.pt
     python experiments/evmove.py read ... --tag b-e3 --layouts <dir>[,<dir>] [--block 128]
     python experiments/evmove.py train ... --tag c --teacher <dir>/ev-b-e3.pt
 
@@ -52,6 +53,13 @@ hand model's), and writes the mean over a position's layouts as `ev` and, with `
 the mean of each run of that many layouts as `b0`, `b1`, and so on. `--start` begins a fit
 from a saved model; one fitted without `--layout` may start one with it.
 
+`--deal` (with `--layout`): the model is also told what the other seats' hands decide at
+once (`DEAL` more inputs, `evmove_rows._deal_row`): for each discard the mover may make, its
+points if every seat that may win on it does, and each seat's distance from ready. A fit
+on the hands alone stated about a sixth of such a loss (the study note); the table states
+it whole. No position has a table for a guessed layout, so `read` refuses such a model: it
+is a teacher for `--teacher`, judged on the held-out practice hands.
+
 `--teacher`: a fit of a model that does not see the hands, taught by a saved one that does.
 At every row the teacher reads the real hands and states a figure for every legal move; the
 model is fitted to those figures from what the mover sees. A row's real hands are one fair
@@ -85,7 +93,8 @@ positions file: `{"id", "moves": [{"move", "ev"}]}`, every legal move, for
 
 Reads real hidden tiles only as the practice hands' final points and, with `--layout` or
 `--teacher`, as the other hands of the practice rows (fitted and held out), which stay in
-memory and are never stored or shown; with `--teacher` only the teacher reads them. A
+memory and are never stored or shown; with `--teacher` only the teacher reads them. With
+`--deal` the rows also hold what those hands decide at once, kept and read the same way. A
 positions file's `wall` and `actions` are used to replay the position to the mover's input
 row and are never shown. Of a position's real hidden hands `read --layouts` uses only each
 seat's count of tiles, which every player sees: a layout's hands must have those sizes.
@@ -141,6 +150,7 @@ _rows = _sibling("evmove_rows")
 INPUTS, OPP, MARK_INPUTS = _rows.INPUTS, _rows.OPP, _rows.MARK_INPUTS
 ROW_KEYS, EXTRA_KEYS = _rows.ROW_KEYS, _rows.EXTRA_KEYS
 chunk_rows, _net_rows, _layout_rows = _rows.chunk_rows, _rows._net_rows, _rows._layout_rows
+DEAL, _deal_row = _rows.DEAL, _rows._deal_row
 _worker_init = _rows._worker_init
 
 
@@ -173,6 +183,8 @@ class Group:
         self.disc, self.kind = cat("disc").long(), cat("kind").long()
         self.e_row, self.e_nxt = cat("e_row", rows), cat("e_nxt", rows)
         self.e_move, self.e_g = cat("e_move").long(), cat("e_g")
+        #: The rows whose discard another seat won on (a chunk made before the mark has none).
+        self.won = cat("won") if chunks and "won" in chunks[0] else None
         #: A taught fit's rows: which of the 134 action codes are legal at each row.
         self.legal: torch.Tensor | None = None
         if chunks and "legal" in chunks[0]:
@@ -202,42 +214,60 @@ class EvNet(nn.Module):
     With `layout` a row holds `OPP` more inputs, the other seats' concealed tiles. They enter
     the trunk as `OPP_PLANES` planes beside the mover's own, through a convolution added to
     the stem's output and a layer added to the honours' first layer. Both start at zero, so
-    a new model answers as one without them."""
+    a new model answers as one without them.
 
-    def __init__(self, cfg: dict[str, Any], hidden: int = 256, layout: bool = False) -> None:
+    With `deal` (and `layout`) a row holds `DEAL` more inputs after the hands: what those
+    hands decide at once (`evmove_rows._deal_row`). The table of the discards another seat
+    wins on enters as one more plane, its honours and the seats' distances from ready
+    through one more layer; both start at zero too."""
+
+    def __init__(
+        self, cfg: dict[str, Any], hidden: int = 256, layout: bool = False, deal: bool = False
+    ) -> None:
         super().__init__()
         from mahjong.rl.cnn import HONOURS, CnnConfig, SuitCNN
 
-        self.config = {"cfg": dict(cfg), "hidden": hidden, "layout": layout}
+        if deal and not layout:
+            raise ValueError("a model told the deal-in table is told the hands too")
+        self.config = {"cfg": dict(cfg), "hidden": hidden, "layout": layout, "deal": deal}
         self.body = SuitCNN(CnnConfig(**cfg))
         self.head = mr.MoveNet(["ev"], "tile", cfg["channels"], cfg["merge"], hidden)
         keep = torch.ones(INPUTS)
         keep[MARK_INPUTS] = 0.0
         self.register_buffer("keep", keep)
         self.frozen = False
-        self.layout = layout
+        self.layout, self.deal = layout, deal
+        self.width = INPUTS + (OPP if layout else 0) + (DEAL if deal else 0)
         if layout:
             c, k, hh = (getattr(self.body.cfg, n) for n in ("channels", "kernel", "honour_hidden"))
             self.opp_stem = nn.Conv1d(OPP_PLANES, c, k, padding=k // 2, bias=False)
             self.opp_honour = nn.Linear(OPP_PLANES * HONOURS, hh, bias=False)
             nn.init.zeros_(self.opp_stem.weight)
             nn.init.zeros_(self.opp_honour.weight)
+        if deal:
+            # One plane (the deal-in table) beside the hands'; the honours' layer also takes
+            # the three seats' distances from ready.
+            self.deal_stem = nn.Conv1d(1, c, k, padding=k // 2, bias=False)
+            self.deal_honour = nn.Linear(HONOURS + DEAL - 34, hh, bias=False)
+            nn.init.zeros_(self.deal_stem.weight)
+            nn.init.zeros_(self.deal_honour.weight)
 
     @staticmethod
-    def fresh(ckpt: Path, hidden: int = 256, layout: bool = False) -> EvNet:
+    def fresh(ckpt: Path, hidden: int = 256, layout: bool = False, deal: bool = False) -> EvNet:
         """The trunk of the trainer checkpoint `ckpt` and a new head."""
         from dataclasses import asdict
 
         from mahjong.rl.cnn import SuitCNN
 
         net = SuitCNN.load(ckpt)
-        model = EvNet(asdict(net.cfg), hidden, layout)
+        model = EvNet(asdict(net.cfg), hidden, layout, deal)
         model.body.load_state_dict(net.state_dict())
         return model
 
     def start_from(self, path: Path) -> None:
         """Takes the weights of the saved model `path`, of the same trunk and head. One
-        fitted without `layout` may start one with it, whose added layers stay zero."""
+        fitted without `layout` may start one with it, whose added layers stay zero; so
+        may one fitted without `deal` start one with it."""
         saved = torch.load(path, map_location="cpu", weights_only=True)
         theirs = saved["config"]
         if (theirs["cfg"], theirs["hidden"]) != (self.config["cfg"], self.config["hidden"]):
@@ -245,7 +275,9 @@ class EvNet(nn.Module):
         if theirs.get("layout", False) and not self.layout:
             raise SystemExit(f"{path}: fitted with --layout, and this fit is not")
         missing, extra = self.load_state_dict(saved["state"], strict=False)
-        if extra or any(not k.startswith("opp_") for k in missing):
+        if theirs.get("deal", False) and not self.deal:
+            raise SystemExit(f"{path}: fitted with --deal, and this fit is not")
+        if extra or any(not k.startswith(("opp_", "deal_")) for k in missing):
             raise SystemExit(f"{path}: its weights are not this model's")
 
     def trunk_parameters(self) -> list[nn.Parameter]:
@@ -254,13 +286,15 @@ class EvNet(nn.Module):
         return [p for m in parts for p in m.parameters()]
 
     def layout_parameters(self) -> list[nn.Parameter]:
-        """The layers that read the other seats' hands (none without `layout`)."""
-        return [self.opp_stem.weight, self.opp_honour.weight] if self.layout else []
+        """The layers that read the other seats' hands and, with `deal`, the table (none
+        without `layout`)."""
+        told = [self.opp_stem.weight, self.opp_honour.weight] if self.layout else []
+        return told + ([self.deal_stem.weight, self.deal_honour.weight] if self.deal else [])
 
     def _feats(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """`move_real.trunk_feats` of the blind row; with `layout` the hands' planes join
-        the stem's output and the honours' first layer's."""
-        if x.shape[1] != INPUTS + (OPP if self.layout else 0):
+        the stem's output and the honours' first layer's, and with `deal` so does the table."""
+        if x.shape[1] != self.width:
             raise ValueError(f"rows of {x.shape[1]} inputs are not this model's")
         own = x[:, :INPUTS] * self.keep
         if not self.layout:
@@ -271,13 +305,18 @@ class EvNet(nn.Module):
         suits, rest = split_planes(own, body.cfg.passed, body.cfg.history)
         # (B, seat, kind) to (B, seat x 4, kind): the seat holds at least 1, 2, 3, 4 of it.
         least = torch.arange(1, 5, device=x.device).reshape(1, 1, 4, 1) / 4 - 0.125
-        planes = (x[:, INPUTS:].reshape(b, 3, 1, 34) >= least).to(own.dtype)
+        planes = (x[:, INPUTS : INPUTS + OPP].reshape(b, 3, 1, 34) >= least).to(own.dtype)
         planes = planes.reshape(b, OPP_PLANES, 34)
         tiles = planes[:, :, : 3 * SUIT_LEN].reshape(b, OPP_PLANES, 3, SUIT_LEN).transpose(1, 2)
         h = body.honour1(rest) + self.opp_honour(planes[:, :, 3 * SUIT_LEN :].reshape(b, -1))
-        h = F.relu(body.honour2(F.relu(h)))
         y = body.stem(suits.reshape(b * 3, body.in_planes, SUIT_LEN))
-        y = F.relu(y + self.opp_stem(tiles.reshape(b * 3, OPP_PLANES, SUIT_LEN)))
+        y = y + self.opp_stem(tiles.reshape(b * 3, OPP_PLANES, SUIT_LEN))
+        if self.deal:
+            table = x[:, INPUTS + OPP :].to(own.dtype)
+            h = h + self.deal_honour(table[:, 3 * SUIT_LEN :])
+            y = y + self.deal_stem(table[:, : 3 * SUIT_LEN].reshape(b * 3, 1, SUIT_LEN))
+        h = F.relu(body.honour2(F.relu(h)))
+        y = F.relu(y)
         for blk in body.blocks:
             _, ctx_in = _pool(y, h)
             y = blk(y, ctx_in)
@@ -303,7 +342,8 @@ class EvNet(nn.Module):
     def load(path: Path) -> EvNet:
         saved = torch.load(path, map_location="cpu", weights_only=True)
         config = saved["config"]
-        model = EvNet(config["cfg"], config["hidden"], config.get("layout", False))
+        told = config.get("layout", False), config.get("deal", False)
+        model = EvNet(config["cfg"], config["hidden"], *told)
         model.load_state_dict(saved["state"])
         return model.eval()
 
@@ -323,8 +363,10 @@ def half_pass(device: torch.device, on: bool) -> torch.autocast:
 
 
 def seen_by(model: nn.Module, x: torch.Tensor) -> torch.Tensor:
-    """What `model` reads of rows `x`: a model without `layout` gets no other seat's hand."""
-    return x if getattr(model, "layout", False) else x[:, :INPUTS]
+    """What `model` reads of rows `x`: a model without `layout` gets no other seat's hand,
+    and one without `deal` no table."""
+    width = INPUTS + (OPP if getattr(model, "layout", False) else 0)
+    return x[:, : width + (DEAL if getattr(model, "deal", False) else 0)]
 
 
 def own_figures(
@@ -547,6 +589,12 @@ def held_sums(model: nn.Module, grp: Group, teacher: nn.Module | None = None) ->
         sums += (r.sum(), (r * r).sum())
         out["branches"].append([float(v) for v in sums])
     out["gap"] = (said.cpu().numpy(), real.cpu().numpy(), e_stage.cpu().numpy())
+    if grp.won is not None:
+        out["won"] = []
+        for k in range(3):
+            m = grp.won & (stage == k)
+            sums = (m.sum(), grp.g[m].double().sum(), own[m].double().sum())
+            out["won"].append([float(v) for v in sums])
     if teacher is not None:
         assert grp.legal is not None
         off = (q - own_figures(teacher, grp)) * grp.legal
@@ -566,6 +614,8 @@ def held_table(sums: list[Rec]) -> Rec:
     mean real and stated gap, branch less hand; `gap_slope`: the real gap a point of stated
     gap stands for (least squares through 0; 1 when the stated gaps are neither too wide nor
     too narrow); `gap_bins`: the mean stated and real gap in ten bins by stated gap.
+    `won_rows`, `won_real`, `won_said`: the rows whose discard another seat won on, their mean
+    result and the mean figure of that discard.
     `to_teacher` (a taught fit): the typical distance in points between a figure and the
     teacher's (the root of the rows' mean squared distance, the branches' rows included)."""
     table: Rec = {}
@@ -573,6 +623,11 @@ def held_table(sums: list[Rec]) -> Rec:
         n, g, gg, e, ee = np.sum([s["rows"][k] for s in sums], axis=0)
         b = np.sum([s["branches"][k] for s in sums], axis=0)
         row: Rec = {"rows": int(n), "branches": int(b[0])}
+        if all("won" in s for s in sums):
+            w = np.sum([s["won"][k] for s in sums], axis=0)
+            row["won_rows"] = int(w[0])
+            if w[0]:
+                row["won_real"], row["won_said"] = float(w[1] / w[0]), float(w[2] / w[0])
         if n > 1:
             var = gg / n - (g / n) ** 2
             row.update(
@@ -634,12 +689,12 @@ def chunk_files(
     return fit[: max(1, round(len(fit) * part))], files[lo : lo + hold]
 
 
-def check(data: Path, chunks: int, layout: bool = False) -> None:
+def check(data: Path, chunks: int, layout: bool = False, deal: bool = False) -> None:
     """Replays the first chunks in this process and prints their counts and the time."""
     _worker_init()
     for path in chunk_files(data, 0, 1.0)[0][:chunks]:
         t0 = time.perf_counter()
-        c = chunk_rows(str(path), layout=layout)
+        c = chunk_rows(str(path), layout=layout, deal=deal)
         n, e = len(c["move"]), len(c["e_row"])
         note = {
             "chunk": path.name,
@@ -676,6 +731,7 @@ PLAN_KEYS = (
     "half",
     "keep",
     "layout",
+    "deal",
     "start",
 )
 
@@ -712,7 +768,9 @@ def train(args: argparse.Namespace) -> None:
     state_path, log_path = out / f"ev-{args.tag}.state.pt", out / f"train-{args.tag}.jsonl"
     # The new head's first weights follow `--seed` too.
     torch.manual_seed(args.seed)
-    model = EvNet.fresh(Path(drawluck.CKPT), args.hidden, args.layout)
+    if args.deal and not args.layout:
+        raise SystemExit("--deal goes with --layout: the table comes after the hands")
+    model = EvNet.fresh(Path(drawluck.CKPT), args.hidden, args.layout, args.deal)
     # A fit that goes on takes its weights from its own state: the start is not read again.
     if args.start and not state_path.exists():
         model.start_from(Path(args.start))
@@ -730,7 +788,8 @@ def train(args: argparse.Namespace) -> None:
         teacher.requires_grad_(False).to(device)
     # A taught fit's rows carry the real hands for the teacher, and each row's legal moves.
     taught = teacher is not None
-    rows_of = partial(chunk_rows, layout=args.layout or taught, legal=taught)
+    deal = args.deal or (taught and bool(getattr(teacher, "deal", False)))
+    rows_of = partial(chunk_rows, layout=args.layout or taught, legal=taught, deal=deal)
     groups_of = [fit[i : i + args.pool] for i in range(0, len(fit), args.pool)]
     # The layers that read the other seats' hands are new, as the head is: its step size.
     head = list(model.head.parameters()) + model.layout_parameters()
@@ -748,9 +807,10 @@ def train(args: argparse.Namespace) -> None:
     held_due = False
     if state_path.exists():
         saved = torch.load(state_path, map_location=device, weights_only=False)
-        # A state saved before `--half`, `--keep`, `--layout`, `--start` and `--teacher`
-        # existed is a plain fit of every blind row from the network's trunk.
+        # A state saved before `--half`, `--keep`, `--layout`, `--start`, `--teacher` and
+        # `--deal` existed is a plain fit of every blind row from the network's trunk.
         first = {"half": False, "keep": 1.0, "layout": False, "start": None, "teacher": None}
+        first["deal"] = False
         old = {**first, **(saved.get("plan") or {})}
         if old != plan:
             differs = sorted(k for k in plan if k not in old or old[k] != plan[k])
@@ -976,6 +1036,8 @@ def read(
     (`read_layouts`)."""
     device = torch.device(device_name)
     model = EvNet.load(out / f"ev-{tag}.pt").to(device)
+    if getattr(model, "deal", False):
+        raise SystemExit("a model fitted with --deal reads practice rows only: no position")
     if model.layout != bool(layouts):
         raise SystemExit("--layouts goes with a model fitted with --layout, and only with one")
     lines = mr.read_lines(positions)
@@ -1047,6 +1109,7 @@ def main() -> None:
     ap.add_argument("--save-minutes", type=float, default=20.0)
     ap.add_argument("--groups", type=int, default=0, help="train: stop after this many (a trial)")
     ap.add_argument("--layout", action="store_true", help="rows with the other seats' hands")
+    ap.add_argument("--deal", action="store_true", help="--layout rows with the deal-in table")
     ap.add_argument("--start", help="train: a saved model to begin from")
     ap.add_argument("--teacher", help="train: a saved model with the hands to be taught by")
     ap.add_argument("--positions", type=Path)
@@ -1058,7 +1121,7 @@ def main() -> None:
     if args.stage == "check":
         if args.data is None:
             raise SystemExit("check needs --data")
-        check(args.data, args.chunks, args.layout)
+        check(args.data, args.chunks, args.layout, args.deal)
     elif args.stage == "train":
         if args.data is None or args.out is None:
             raise SystemExit("train needs --data and --out")
