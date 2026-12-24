@@ -111,6 +111,13 @@ with their defaults.
 - `make` is not installed on this PC; run the Makefile lines directly (CLAUDE.md).
 - Two app-api wall-clock tests fail under outside CPU load; asked the app stream in bot-notes
   (hk-games 5342a50).
+- GitHub's Rust check runs close to its time limit (2026-12-24). `cargo test --workspace` takes
+  about 37 minutes of test time there in the debug build. A slower runner passed the limit of
+  45 minutes and the check was cancelled, so the limit is 75 minutes now
+  (`.github/workflows/ci.yml`); no test was dropped or skipped. Two groups take three quarters
+  of the time: `crates/app-api` (15 minutes: `tests/api.rs` 494 s, its unit tests 333 s) and
+  `crates/evcheck` (13 minutes: `tests/hands.rs` 373 s, `tests/sampler.rs` 175 s, the `evgrid`
+  unit tests 162 s). Making these two faster is left for later.
 
 ## From the review-fix and race-bot run (plan 2026-11-09)
 - **`faan_shanten` calls four pin pungs plus a lone Green "ready for a full flush"**; the true
