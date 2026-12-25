@@ -14,6 +14,7 @@ decision, no play-outs and no guessed hands.
     python experiments/evmove.py train ... --tag d --layout --deal --start <dir>/ev-b-e3.pt
     python experiments/evmove.py read ... --tag b-e3 --layouts <dir>[,<dir>] [--block 128]
     python experiments/evmove.py train ... --tag c --teacher <dir>/ev-b-e3.pt
+    python experiments/evmove.py train ... --tag m --more-blocks 6
 
 Run from a frozen package as `evmove_gen.py`. `--data` is the generator's folder (its
 `data/chunk-*.npz`). No input row is stored: worker processes replay each chunk's hands and
@@ -70,6 +71,13 @@ and `--held-from` must be the teacher's: the held-out chunks then show how far t
 `--lambdas`, `--ema`, `--branch-weight` and `--pair-weight` have no part in it, but a restart
 must repeat them. A taught fit that goes on reads its teacher's file again, and refuses one
 with other contents.
+
+`--more-blocks N`: the model's trunk gets N blocks after the network's own. A block adds
+its last layer's output to its input, and in an added block that layer starts at zero.
+So a fit without `--start` begins at the figures and the head of a fit without them. The
+added blocks are fitted at the head's step size, so the trunk is tuned, never frozen.
+`--start` takes only a model of the same depth. A saved model holds its whole trunk, and
+`read` takes it as any other.
 
 A stopped `train` goes on from its last saved state (`ev-<tag>.state.pt`, written every
 `--save-minutes` and at each epoch's end) when the same command is run again; a state saved
@@ -236,6 +244,8 @@ class EvNet(nn.Module):
         keep[MARK_INPUTS] = 0.0
         self.register_buffer("keep", keep)
         self.frozen = False
+        #: Blocks `deepen` added after the trunk's own: fitted at the head's step size.
+        self.more = 0
         self.layout, self.deal = layout, deal
         self.width = INPUTS + (OPP if layout else 0) + (DEAL if deal else 0)
         if layout:
@@ -253,8 +263,11 @@ class EvNet(nn.Module):
             nn.init.zeros_(self.deal_honour.weight)
 
     @staticmethod
-    def fresh(ckpt: Path, hidden: int = 256, layout: bool = False, deal: bool = False) -> EvNet:
-        """The trunk of the trainer checkpoint `ckpt` and a new head."""
+    def fresh(
+        ckpt: Path, hidden: int = 256, layout: bool = False, deal: bool = False, more: int = 0
+    ) -> EvNet:
+        """The trunk of the trainer checkpoint `ckpt` and a new head; with `more`, that
+        many blocks after the trunk's own (`deepen`)."""
         from dataclasses import asdict
 
         from mahjong.rl.cnn import SuitCNN
@@ -262,7 +275,29 @@ class EvNet(nn.Module):
         net = SuitCNN.load(ckpt)
         model = EvNet(asdict(net.cfg), hidden, layout, deal)
         model.body.load_state_dict(net.state_dict())
+        if more:
+            model.deepen(more)
         return model
+
+    def deepen(self, more: int) -> None:
+        """Adds `more` blocks after the trunk's last. A block adds its last layer's output
+        to its input, and that layer starts at zero here: the model answers as before
+        until the blocks learn. The head is made first, so a fit's head starts as that of
+        a fit without the blocks."""
+        from dataclasses import asdict
+
+        from mahjong.rl.cnn import Block
+
+        if more < 0:
+            raise SystemExit(f"--more-blocks {more}: blocks are added, never taken away")
+        cfg = self.body.cfg
+        for _ in range(more):
+            blk = Block(cfg.channels, 2 * cfg.channels + cfg.honour_hidden, cfg.kernel)
+            nn.init.zeros_(blk.conv2.weight)
+            self.body.blocks.append(blk)
+        cfg.blocks += more
+        self.config["cfg"] = asdict(cfg)
+        self.more += more
 
     def start_from(self, path: Path) -> None:
         """Takes the weights of the saved model `path`, of the same trunk and head. One
@@ -281,9 +316,16 @@ class EvNet(nn.Module):
             raise SystemExit(f"{path}: its weights are not this model's")
 
     def trunk_parameters(self) -> list[nn.Parameter]:
+        """The trunk's own layers, without the blocks `deepen` added."""
         b = self.body
-        parts = (b.honour1, b.honour2, b.stem, b.blocks, b.merge)
+        own = b.blocks[: len(b.blocks) - self.more]
+        parts = (b.honour1, b.honour2, b.stem, own, b.merge)
         return [p for m in parts for p in m.parameters()]
+
+    def more_parameters(self) -> list[nn.Parameter]:
+        """The blocks `deepen` added (none without)."""
+        b = self.body
+        return list(b.blocks[len(b.blocks) - self.more :].parameters())
 
     def layout_parameters(self) -> list[nn.Parameter]:
         """The layers that read the other seats' hands and, with `deal`, the table (none
@@ -733,6 +775,7 @@ PLAN_KEYS = (
     "layout",
     "deal",
     "start",
+    "more_blocks",
 )
 
 
@@ -770,13 +813,15 @@ def train(args: argparse.Namespace) -> None:
     torch.manual_seed(args.seed)
     if args.deal and not args.layout:
         raise SystemExit("--deal goes with --layout: the table comes after the hands")
-    model = EvNet.fresh(Path(drawluck.CKPT), args.hidden, args.layout, args.deal)
+    model = EvNet.fresh(Path(drawluck.CKPT), args.hidden, args.layout, args.deal, args.more_blocks)
     # A fit that goes on takes its weights from its own state: the start is not read again.
     if args.start and not state_path.exists():
         model.start_from(Path(args.start))
     model.frozen = args.trunk == "frozen"
     if model.frozen and args.layout:
         raise SystemExit("--layout needs --trunk tuned: a frozen trunk never reads the hands")
+    if model.frozen and args.more_blocks:
+        raise SystemExit("--more-blocks needs --trunk tuned: a frozen trunk is never fitted")
     model.to(device)
     teacher = None
     if args.teacher:
@@ -791,8 +836,9 @@ def train(args: argparse.Namespace) -> None:
     deal = args.deal or (taught and bool(getattr(teacher, "deal", False)))
     rows_of = partial(chunk_rows, layout=args.layout or taught, legal=taught, deal=deal)
     groups_of = [fit[i : i + args.pool] for i in range(0, len(fit), args.pool)]
-    # The layers that read the other seats' hands are new, as the head is: its step size.
-    head = list(model.head.parameters()) + model.layout_parameters()
+    # The layers that read the other seats' hands and the blocks `--more-blocks` adds are
+    # new, as the head is: its step size.
+    head = list(model.head.parameters()) + model.layout_parameters() + model.more_parameters()
     params = [{"params": head, "lr": args.head_rate}]
     if not model.frozen:
         params.append({"params": model.trunk_parameters(), "lr": args.rate})
@@ -807,10 +853,11 @@ def train(args: argparse.Namespace) -> None:
     held_due = False
     if state_path.exists():
         saved = torch.load(state_path, map_location=device, weights_only=False)
-        # A state saved before `--half`, `--keep`, `--layout`, `--start`, `--teacher` and
-        # `--deal` existed is a plain fit of every blind row from the network's trunk.
+        # A state saved before `--half`, `--keep`, `--layout`, `--start`, `--teacher`,
+        # `--deal` and `--more-blocks` existed is a plain fit of every blind row from the
+        # network's trunk.
         first = {"half": False, "keep": 1.0, "layout": False, "start": None, "teacher": None}
-        first["deal"] = False
+        first.update(deal=False, more_blocks=0)
         old = {**first, **(saved.get("plan") or {})}
         if old != plan:
             differs = sorted(k for k in plan if k not in old or old[k] != plan[k])
@@ -1111,6 +1158,7 @@ def main() -> None:
     ap.add_argument("--layout", action="store_true", help="rows with the other seats' hands")
     ap.add_argument("--deal", action="store_true", help="--layout rows with the deal-in table")
     ap.add_argument("--start", help="train: a saved model to begin from")
+    ap.add_argument("--more-blocks", type=int, default=0, help="train: blocks added to the trunk")
     ap.add_argument("--teacher", help="train: a saved model with the hands to be taught by")
     ap.add_argument("--positions", type=Path)
     ap.add_argument("--to", type=Path)

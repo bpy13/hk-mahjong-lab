@@ -549,8 +549,13 @@ def fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Callable[..., 
         tabled.append(deal)
         return _toy(int(Path(path).stem[-5:]) + 10, layout=layout, legal=legal, deal=deal)
 
-    def fresh(ckpt: Path, hidden: int = 256, layout: bool = False, deal: bool = False) -> Any:
-        return ev.EvNet(TINY, 16, layout, deal)
+    def fresh(
+        ckpt: Path, hidden: int = 256, layout: bool = False, deal: bool = False, more: int = 0
+    ) -> Any:
+        model = ev.EvNet(TINY, 16, layout, deal)
+        if more:
+            model.deepen(more)
+        return model
 
     monkeypatch.setattr(ev, "chunk_rows", rows)
     monkeypatch.setattr(ev, "ProcessPoolExecutor", _Pool)
@@ -591,6 +596,7 @@ def fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Callable[..., 
             "start": None,
             "teacher": None,
             "deal": False,
+            "more_blocks": 0,
         }
         return argparse.Namespace(**{**base, **more})
 
@@ -989,6 +995,137 @@ def test_a_fit_with_the_hands_starts_from_one_without_and_is_another_fit(
     # A frozen trunk would never read the hands.
     with pytest.raises(SystemExit, match="--trunk tuned"):
         ev.train(args("d", layout=True, trunk="frozen"))
+
+
+# ----- more blocks after the trunk's own ----------------------------------------------------
+
+
+def test_a_model_with_more_blocks_answers_as_one_without_until_they_learn(
+    tmp_path: Path,
+) -> None:
+    from mahjong.rl.cnn import CnnConfig, SuitCNN
+
+    torch.manual_seed(11)
+    SuitCNN(CnnConfig(**TINY)).save(tmp_path / "trunk.pt")
+    torch.manual_seed(12)
+    plain = ev.EvNet.fresh(tmp_path / "trunk.pt", hidden=16).eval()
+    torch.manual_seed(12)
+    deep = ev.EvNet.fresh(tmp_path / "trunk.pt", hidden=16, more=2).eval()
+    x = torch.rand(5, ev.INPUTS)
+    # Two blocks after the trunk's one, their last layer zero, and the plain model's head:
+    # its figures bit for bit.
+    assert (len(plain.body.blocks), len(deep.body.blocks)) == (1, 3)
+    assert (plain.more, deep.more, deep.body.cfg.blocks) == (0, 2, 3)
+    assert _same(plain.head.state_dict(), deep.head.state_dict())
+    assert torch.equal(deep(x), plain(x))
+    # The trunk's own layers and the added blocks are apart: each has its step size.
+    own, added = deep.trunk_parameters(), deep.more_parameters()
+    assert len(own) == len(plain.trunk_parameters()) and not plain.more_parameters()
+    assert len(added) == 2 * len(list(deep.body.blocks[0].parameters()))
+    assert not {id(p) for p in own} & {id(p) for p in added}
+    # Once their last layer is not zero, the figures are another model's.
+    for blk in deep.body.blocks[1:]:
+        nn.init.normal_(blk.conv2.weight, std=0.5)
+    out = deep(x)
+    assert not torch.equal(out, plain(x))
+    # A model told the other seats' hands, and one told the table too, pass the blocks
+    # in a loop of their own: the same figures bit for bit there.
+    for deal in (False, True):
+        told = ev.EvNet(TINY, 16, layout=True, deal=deal).eval()
+        for p in told.layout_parameters():
+            nn.init.normal_(p, std=0.5)
+        deeper = ev.EvNet(TINY, 16, layout=True, deal=deal)
+        deeper.load_state_dict(told.state_dict())
+        deeper.deepen(2)
+        wide = torch.rand(5, told.width)
+        other = wide.clone()
+        other[:, ev.INPUTS :] = wide[:, ev.INPUTS :].flip(0)
+        assert not torch.equal(told(wide), told(other))
+        assert len(deeper.body.blocks) == 3
+        assert torch.equal(deeper.eval()(wide), told(wide))
+        for blk in deeper.body.blocks[1:]:
+            nn.init.normal_(blk.conv2.weight, std=0.5)
+        assert not torch.equal(deeper(wide), told(wide))
+    # A saved model holds its whole trunk and comes back as it was.
+    deep.save(tmp_path / "deep.pt")
+    again = ev.EvNet.load(tmp_path / "deep.pt")
+    assert again.config["cfg"] == {**TINY, "blocks": 3}
+    assert torch.equal(again(x), out)
+    # A model of the trunk's own depth is no start for a deeper one.
+    plain.save(tmp_path / "plain.pt")
+    with pytest.raises(SystemExit, match="trunk and head"):
+        deep.start_from(tmp_path / "plain.pt")
+
+
+def test_a_fit_with_more_blocks_fits_them_at_the_heads_step_size_and_is_another_fit(
+    fit: tuple[Callable[..., Any], list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    args, _ = fit
+    deep = args("m", more_blocks=2)
+    ev.train(deep)
+    assert _tables(deep) == [1, 2]
+    model = ev.EvNet.load(deep.out / "ev-m-e2.pt")
+    assert len(model.body.blocks) == 3
+    assert all(bool(blk.conv2.weight.any()) for blk in model.body.blocks[1:])
+    # What a fit of seed 1 begins with: the tiny trunk, a new head, then the two blocks.
+    torch.manual_seed(1)
+    start = ev.EvNet(TINY, 16)
+    start.deepen(2)
+    began = start.state_dict()
+    own = [k for k in began if k.startswith("body.blocks.0.")]
+    added = [k for k in began if k.startswith(("body.blocks.1.", "body.blocks.2."))]
+    assert len(own) == 6 and len(added) == 12
+    # Every layer of the added blocks is fitted.
+    done = _weights(deep)
+    assert all(not torch.equal(done[k], began[k]) for k in added)
+    # A stopped fit with the blocks goes on as if never stopped.
+    halted = args("mh", more_blocks=2)
+    back = _stop_at(monkeypatch, "fit_group", 5)
+    with pytest.raises(KeyboardInterrupt):
+        ev.train(halted)
+    back()
+    assert len(_groups(halted)) == 4
+    ev.train(halted)
+    assert _same(_weights(halted), done)
+    assert _groups(halted) == _groups(deep) and _tables(halted) == [1, 2]
+    # With no step for the trunk only the added blocks and the head move; with no step
+    # for the head the added blocks stay as they began and the trunk's own block moves.
+    by_head = args("n", more_blocks=2, rate=0.0)
+    ev.train(by_head)
+    kept = _weights(by_head)
+    assert all(torch.equal(kept[k], began[k]) for k in own)
+    assert all(not torch.equal(kept[k], began[k]) for k in added)
+    by_trunk = args("o", more_blocks=2, head_rate=0.0)
+    ev.train(by_trunk)
+    kept = _weights(by_trunk)
+    assert all(torch.equal(kept[k], began[k]) for k in added)
+    assert all(torch.equal(kept[k], began[k]) for k in began if k.startswith("head."))
+    assert any(not torch.equal(kept[k], began[k]) for k in own)
+    # A stopped fit without the blocks, its state as one saved before `--more-blocks`
+    # existed, goes on as the plain fit it is.
+    plain, cut = args("a"), args("p")
+    ev.train(plain)
+    back = _stop_at(monkeypatch, "fit_group", 2)
+    with pytest.raises(KeyboardInterrupt):
+        ev.train(cut)
+    back()
+    path = cut.out / "ev-p.state.pt"
+    saved = torch.load(path, weights_only=False)
+    del saved["plan"]["more_blocks"]
+    torch.save(saved, path)
+    ev.train(cut)
+    assert _same(_weights(cut), _weights(plain))
+    # Neither kind of fit goes on from the other's state.
+    with pytest.raises(SystemExit, match="another fit.*more_blocks"):
+        ev.train(args("m"))
+    with pytest.raises(SystemExit, match="another fit.*more_blocks"):
+        ev.train(args("a", more_blocks=2))
+    # A frozen trunk's blocks would never be fitted.
+    with pytest.raises(SystemExit, match="--more-blocks needs --trunk tuned"):
+        ev.train(args("q", more_blocks=2, trunk="frozen"))
+    # Blocks are never taken away: such a model's file would not load.
+    with pytest.raises(SystemExit, match="never taken away"):
+        ev.train(args("r", more_blocks=-1))
 
 
 # ----- a model that does not see the hands, taught by one that does -------------------------
