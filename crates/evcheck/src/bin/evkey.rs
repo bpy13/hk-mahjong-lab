@@ -7,7 +7,7 @@
 //!       [old=<dir>[,<dir>]] [halves=2] [layouts=128] [islands=2] [checks=4] [late_first=0]
 //!       [list_max=1] [list_cap=1000000] [fills=8] [rescue=0] [rescue_n=n] [rescue_always=0]
 //!       [rescue_below=0] [rescue_seat=most] [reweigh=1] [play=1]
-//!       [look=8] [seat_net=<net.mjnn>] [seat_lines=0]
+//!       [look=8] [seat_net=<net.mjnn>] [seat_pair=<pair.mjnn>] [seat_lines=0]
 //!       [guide_draws=<dir>] [guide_point=0.75] [guide_eps=0.05]
 //! evkey cmd=diff  ... [halves=2] [layouts=128] [islands=1] [list_max=1] [fills=8]
 //! evkey cmd=rank  ... [halves=1] [layouts=256] [islands=2] [list_max=0]
@@ -17,7 +17,7 @@
 //! evkey cmd=walk  net=<net.mjnn> positions=<file> out=<dir> [halves=2] [layouts=128] [burn=5000] [thin=100]
 //! evkey cmd=carry net=<net.mjnn> positions=<file> out=<dir> [halves=1] [layouts=256] [checks=4]
 //!       [creplace=replace] [cretime=retime] [cswap=swap] [clast=0] [cess=ess] [play=0]
-//!       [seat_net=<net.mjnn>] [adapt=0]
+//!       [seat_net=<net.mjnn>] [seat_pair=<pair.mjnn>] [adapt=0]
 //! evkey cmd=weigh net=<net.mjnn> positions=<file> layouts=<dir> out=<dir> [fills=4]
 //!   every command: [n=128; probe 2000, pop 256] [replace=8] [retime=4] [swap=4]
 //!       [ess=0.5] [last=2] [steps=60] [eps=0.2] [shape=0.4] [seed=1] [from=0] [to=N]
@@ -41,6 +41,13 @@
 //! joined layouts are always drawn again by `net`'s whole weight, with the
 //! mark or without (`hands::reweigh_by`; `reweigh=0` keeps the smaller
 //! network's own weights, a stand-in).
+//! `seat_pair` (run and carry, in place of `seat_net`): the lines are priced by
+//! a network in two parts (`mahjong_search::pair`, written by
+//! `experiments/two_tower.py --export`; plan 2026-11-16 Task 83). Its public
+//! part runs once for a seen choice and its small hand part for every guessed
+//! hand; `net` still plays every move. A file then says `"seat_pair": true`
+//! (`run`: in each half), and the run's last line counts the guessed hands
+//! priced and the public part's runs.
 //! `run` makes the key. For each position and each of `halves` halves it draws
 //! every other seat's hands (`islands` runs of a population of `n`, each run
 //! counted by the whole weight it found), joins one hand of each seat as often
@@ -121,7 +128,7 @@ use mahjong_evcheck::positions::Position;
 use mahjong_evcheck::walk::record_walk_from;
 use mahjong_evcheck::{keyed, Model, Record, RecordTarget};
 use mahjong_hk::{Action, Event, RuleSet, State};
-use mahjong_search::Mlp;
+use mahjong_search::{Mlp, PairNet};
 use mahjong_tiles::{Tile, TileCounts, NUM_KINDS};
 use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
@@ -902,12 +909,33 @@ struct RunArgs {
     guide_eps: f64,
 }
 
-/// The seats' own network (`seat_net=`), if one is given.
-fn seat_model(args: &Args) -> Option<Model> {
-    args.0.get("seat_net").map(|p| {
+/// The seats' own pricer, if one is given: a smaller network (`seat_net=`),
+/// or a network in two parts (`seat_pair=`) beside `model`, which still plays.
+fn seat_model(args: &Args, model: &Model) -> Option<Model> {
+    let (net, pair) = (args.0.get("seat_net"), args.0.get("seat_pair"));
+    if net.is_some() && pair.is_some() {
+        fail("seat_net and seat_pair both price the lines: give one of them");
+    }
+    if let Some(p) = pair {
+        let pair = PairNet::load(p).unwrap_or_else(|e| fail(&format!("seat pair: {e}")));
+        return Some(model.with_pair(pair));
+    }
+    net.map(|p| {
         let net = Mlp::load(p).unwrap_or_else(|e| fail(&format!("seat network: {e}")));
         Model::new(Arc::new(net))
     })
+}
+
+/// Whether the seats price with a network in two parts (`seat_pair=`).
+fn pairs(seat: Option<&Model>) -> bool {
+    seat.is_some_and(|m| m.pair_counts().is_some())
+}
+
+/// The last line of a run whose seats priced with a network in two parts.
+fn pair_line(seat: Option<&Model>) {
+    if let Some((hands, publics)) = seat.and_then(Model::pair_counts) {
+        eprintln!("pair: {hands} guessed hands priced, {publics} runs of the public part");
+    }
 }
 
 /// What an earlier answer key's file states that is no part of the truth: the
@@ -1628,11 +1656,15 @@ fn run_position(p: &Position, model: &Model, tables: Option<&Tables>, cfg: &RunA
                 ok + bad
             ));
         }
-        halves.push(json!({
+        let mut half = json!({
             "points": points, "logw": logw, "hands": hands, "seats": seat_json,
             "joined": joined.len(), "triples": triples, "checked": ok, "reweigh": reweigh, "seat_net": cfg.seat_model.is_some(),
             "rescue": rescued,
-        }));
+        });
+        if pairs(cfg.seat_model.as_ref()) {
+            half["seat_pair"] = json!(true);
+        }
+        halves.push(half);
     }
 
     let mut out = json!({
@@ -1716,7 +1748,7 @@ fn cmd_run(args: &Args) {
         seat_lines: args.num("seat_lines", 0usize) == 1,
         play: args.num("play", 1usize) == 1,
         look: args.num("look", 8usize).max(1),
-        seat_model: seat_model(args),
+        seat_model: seat_model(args, &model),
         guide_draws: args.0.get("guide_draws").map(PathBuf::from),
         guide_point: args.num("guide_point", 0.75f64).clamp(0.0, 0.99),
         guide_eps: args.num("guide_eps", 0.05f64).clamp(1e-6, 1.0),
@@ -1760,6 +1792,7 @@ fn cmd_run(args: &Args) {
             );
         }
     });
+    pair_line(cfg.seat_model.as_ref());
 }
 
 // ----- walk: the old key's walk, started from the public facts ---------------------
@@ -2598,7 +2631,8 @@ struct CarryArgs {
     adapt: bool,
 }
 
-/// `seat` prices the lines where one is given (`seat_net=`); `model` then only plays.
+/// `seat` prices the lines where one is given (`seat_net=` or `seat_pair=`); `model`
+/// then only plays.
 fn carry_position(p: &Position, model: &Model, seat: Option<&Model>, cfg: &CarryArgs) -> Value {
     let rules = RuleSet::default();
     let fail_json = |why: String| json!({ "id": p.id, "discards": p.discards, "error": why });
@@ -2836,6 +2870,9 @@ fn carry_position(p: &Position, model: &Model, seat: Option<&Model>, cfg: &Carry
     if seat.is_some() {
         out["seat_net"] = json!(true);
     }
+    if pairs(seat) {
+        out["seat_pair"] = json!(true);
+    }
     if cfg.adapt {
         out["adapt"] = json!(true);
     }
@@ -2855,7 +2892,7 @@ fn cmd_carry(args: &Args) {
     let net =
         Arc::new(Mlp::load(args.text("net")).unwrap_or_else(|e| fail(&format!("network: {e}"))));
     let model = Model::new(net);
-    let seat = seat_model(args);
+    let seat = seat_model(args, &model);
     let mut positions = load_positions(&args.text("positions"));
     let (from, to) = (args.num("from", 0usize), args.num("to", usize::MAX));
     let (step, offset) = (args.num("step", 1usize).max(1), args.num("offset", 0usize));
@@ -2935,6 +2972,7 @@ fn cmd_carry(args: &Args) {
             );
         }
     });
+    pair_line(seat.as_ref());
 }
 
 // ----- weigh: whole layouts made elsewhere, weighed by the replay -----------------

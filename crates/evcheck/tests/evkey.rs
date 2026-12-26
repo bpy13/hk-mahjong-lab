@@ -2,8 +2,9 @@
 //! carried from one decision to the next, each legal move played to the end on
 //! every joined layout, in a file of the key's shape; and a network that prices
 //! the lines apart from the one that plays; and the option that prices the
-//! kinds of a kept draw (plan Task 81). A tiny network stands in for both and
-//! the populations are small, to keep the debug build quick. No figure is read
+//! kinds of a kept draw (plan Task 81); and a network in two parts that prices
+//! the lines (plan Task 83). A tiny network stands in for each and the
+//! populations are small, to keep the debug build quick. No figure is read
 //! against a key here.
 
 mod common;
@@ -67,6 +68,12 @@ fn carry_plays_its_layouts_in_the_keys_shape() {
         &["play=1".to_string(), format!("seat_net={}", s(&net))],
     );
     let priced = carry("priced", &["adapt=1".to_string()]);
+    // (the search crate's test data: a small pair with random weights)
+    let pair = root.join("../search/tests/data/pair-tiny-all.mjnn");
+    let paired = carry(
+        "paired",
+        &["play=1".to_string(), format!("seat_pair={}", s(&pair))],
+    );
     assert!(played.len() >= 3, "{} positions with hands", played.len());
 
     // (a hand's first decision has no seen choice to price: no call there)
@@ -79,6 +86,7 @@ fn carry_plays_its_layouts_in_the_keys_shape() {
         assert_eq!(v["win_legal"], false);
         assert_eq!(v["marks"], false);
         assert!(v.get("seat_net").is_none());
+        assert!(v.get("seat_pair").is_none());
         assert!(v.get("adapt").is_none());
         let halves = v["halves"].as_array().unwrap();
         assert_eq!(halves.len(), HALVES);
@@ -125,5 +133,32 @@ fn carry_plays_its_layouts_in_the_keys_shape() {
             assert_eq!(h["hands"].as_array().unwrap().len(), LAYOUTS);
         }
     }
+    // A network in two parts prices the lines and the file says so. The tiny
+    // network still plays: the file keeps the key's shape, and the odds it
+    // states for the position's own moves are that network's.
+    assert!(paired.len() >= 3, "{} positions with hands", paired.len());
+    let mut other_hands = false;
+    for v in &paired {
+        assert_eq!(v["seat_net"], true);
+        assert_eq!(v["seat_pair"], true);
+        let moves = v["legal"].as_array().unwrap().len();
+        let halves = v["halves"].as_array().unwrap();
+        assert_eq!(halves.len(), HALVES);
+        for h in halves {
+            let points = h["points"].as_array().unwrap();
+            assert_eq!(points.len(), LAYOUTS);
+            assert!(points.iter().all(|r| r.as_array().unwrap().len() == moves));
+            assert_eq!(h["hands"].as_array().unwrap().len(), LAYOUTS);
+        }
+        if let Some(p) = played.iter().find(|p| p["id"] == v["id"]) {
+            assert_eq!(v["legal"], p["legal"]);
+            assert_eq!(v["model_logp"], p["model_logp"]);
+            other_hands |= v["halves"][0]["hands"] != p["halves"][0]["hands"];
+        }
+    }
+    assert!(
+        other_hands,
+        "the pair's odds chose the same hands everywhere"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

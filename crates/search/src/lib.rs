@@ -14,6 +14,8 @@
 //! * [`labels`]: search-labelled decisions for distillation (plan Task 13).
 //! * [`log`]: self-play logs with hidden hands (belief-model training data).
 //! * [`net`]: running trained networks.
+//! * [`pair`]: a weighing network in two parts, for the answer key's sampler (plan
+//!   2026-11-16 Task 83).
 //! * [`passed`]: passed-tile safety and the risk-taking read (plan Tasks 14–15).
 //! * [`oracle`]: `stage-oracle`, a test-only bot that reads the true hands to
 //!   avoid dealing in (plan 2026-11-16 Task 23; it cheats, never a default).
@@ -53,6 +55,7 @@ pub mod log;
 pub mod net;
 pub mod netsearch;
 pub mod oracle;
+pub mod pair;
 pub mod passed;
 pub mod pimc;
 pub mod pushfold;
@@ -82,6 +85,7 @@ pub use evnet::{EvNet, EvRule};
 pub use hand_model::HandModel;
 pub use net::{Mlp, NetAtTemperature, NetPolicy, ValueHead};
 pub use netsearch::{NetAnalysis, NetSearch, OptionScore, RolloutKind, SearchSettings};
+pub use pair::{Handed, PairNet};
 pub use pimc::{
     pimc, pimc_anchored, pimc_with, pimc_with_leaf, shortlist, shortlist_anchored, ActionStats,
     Analysis, LeafValue, PimcConfig, Rollout,

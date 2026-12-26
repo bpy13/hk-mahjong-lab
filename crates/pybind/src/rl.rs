@@ -9,7 +9,7 @@ use crate::{value_error, PyState};
 use mahjong_games::{Game, Policy};
 use mahjong_hk::{Action, HandResult, Pattern, RuleSet, State, WinRecord, NUM_ACTION_CODES};
 use mahjong_search::features::{encode, encode_oracle, ORACLE_LEN, STATE_LEN};
-use mahjong_search::{Agent, Mlp};
+use mahjong_search::{Agent, Mlp, PairNet};
 use mahjong_tiles::Tile;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
@@ -65,6 +65,39 @@ pub(crate) fn net_forward<'py>(
             .collect()
     });
     Ok((f32_bytes(py, &y), (inp, out)))
+}
+
+/// Runs a two-part weighing network's file ([`PairNet`], plan 2026-11-16
+/// Task 83) in Rust on input rows (`features`: little-endian `float32` bytes,
+/// `n × input_len`); returns each row's move scores as `float32` bytes
+/// (`n × NUM_ACTION_CODES`) and `(input_len, NUM_ACTION_CODES)`. For checking
+/// an export against PyTorch.
+#[pyfunction]
+pub(crate) fn pair_forward<'py>(
+    py: Python<'py>,
+    path: &str,
+    features: &[u8],
+) -> PyResult<(Bound<'py, PyBytes>, (usize, usize))> {
+    let net = PairNet::load(path).map_err(value_error)?;
+    let inp = net.input_len();
+    if !features.len().is_multiple_of(4 * inp) {
+        return Err(value_error(format!(
+            "{} bytes is not a whole number of {inp}-float rows",
+            features.len()
+        )));
+    }
+    let x: Vec<f32> = features
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| f32::from_le_bytes(*c))
+        .collect();
+    let y: Vec<f32> = py.detach(|| {
+        x.par_chunks(inp)
+            .flat_map_iter(|row| net.forward(row))
+            .collect()
+    });
+    Ok((f32_bytes(py, &y), (inp, NUM_ACTION_CODES)))
 }
 
 /// Networks loaded by [`net_values`], by path (a 10 MB file is read once).

@@ -7,16 +7,25 @@
 //! `net:path=...,temperature=1` in `mahjong_search::agent`: a legal win is always
 //! declared, a single legal move is played, otherwise the move is drawn from the
 //! softmax of the network's scores over the legal moves.
+//!
+//! A model made with [`Model::with_pair`] prices with a two-part network
+//! instead (`mahjong_search::pair`, plan 2026-11-16 Task 83):
+//! [`Model::log_probs`] then gives that pair's odds, and the network still
+//! plays every move.
 
 use mahjong_hk::{Action, State};
-use mahjong_search::{Agent, Mlp, NetPolicy};
-use std::sync::Arc;
+use mahjong_search::{Agent, Handed, Mlp, NetPolicy, PairNet};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// The network at temperature 1 (see the module docs).
 #[derive(Clone)]
 pub struct Model {
     net: Arc<Mlp>,
     agent: Agent,
+    /// A two-part network that prices in the network's place.
+    pair: Option<Arc<Pricer>>,
 }
 
 impl Model {
@@ -26,7 +35,33 @@ impl Model {
             net: NetPolicy(Arc::clone(&net)),
             temperature: 1.0,
         };
-        Model { net, agent }
+        Model {
+            net,
+            agent,
+            pair: None,
+        }
+    }
+
+    /// This model with the two-part network `pair` pricing in the network's
+    /// place: [`Model::log_probs`] and [`Model::log_probs_batch`] then give
+    /// the pair's odds. The network still plays every move.
+    pub fn with_pair(&self, pair: PairNet) -> Model {
+        Model {
+            pair: Some(Arc::new(Pricer::new(pair))),
+            ..self.clone()
+        }
+    }
+
+    /// For a model that prices with a pair: how many guessed hands the pair's
+    /// hand part priced and how often its public part ran, so far. Copies of
+    /// the model count together.
+    pub fn pair_counts(&self) -> Option<(u64, u64)> {
+        self.pair.as_ref().map(|p| {
+            (
+                p.hands.load(Ordering::Relaxed),
+                p.publics.load(Ordering::Relaxed),
+            )
+        })
     }
 
     /// The network.
@@ -87,15 +122,22 @@ impl Model {
     /// The natural log of the model's probability of each move in `legal` (the
     /// legal moves of the player to act in `state`, in the same order): a legal
     /// win has probability 1 and every other move 0 (`-inf`); a single legal move
-    /// has probability 1; otherwise the softmax of the network's scores.
+    /// has probability 1; otherwise the softmax of the network's scores (of
+    /// the pair's, where one prices: [`Model::with_pair`]).
     pub fn log_probs(&self, state: &State, legal: &[Action]) -> Vec<f64> {
-        fixed(legal).unwrap_or_else(|| log_softmax(&self.net.scores(state, legal)))
+        fixed(legal).unwrap_or_else(|| {
+            log_softmax(&match &self.pair {
+                Some(p) => p.scores(state, legal),
+                None => self.net.scores(state, legal),
+            })
+        })
     }
 
     /// [`Model::log_probs`] of several positions with batched network passes
     /// ([`Mlp::scores_batch`], [`BATCH`] positions at a time): the same values,
     /// bit for bit. Also returns which positions went through the network (a
-    /// legal win or a single legal move needs none), in order.
+    /// legal win or a single legal move needs none), in order. A pair prices
+    /// them one by one.
     pub fn log_probs_batch(&self, items: &[(&State, &[Action])]) -> (Vec<Vec<f64>>, Vec<usize>) {
         let mut out: Vec<Vec<f64>> = vec![Vec::new(); items.len()];
         let mut asked = Vec::new();
@@ -107,11 +149,101 @@ impl Model {
         }
         for chunk in asked.chunks(BATCH) {
             let part: Vec<(&State, &[Action])> = chunk.iter().map(|&i| items[i]).collect();
-            for (&i, scores) in chunk.iter().zip(self.net.scores_batch(&part)) {
+            let scores = match &self.pair {
+                Some(p) => part.iter().map(|&(s, l)| p.scores(s, l)).collect(),
+                None => self.net.scores_batch(&part),
+            };
+            for (&i, scores) in chunk.iter().zip(scores) {
                 out[i] = log_softmax(&scores);
             }
         }
         (out, asked)
+    }
+}
+
+/// How many seen choices a [`Pricer`] keeps the public part's work for. One
+/// position's samplers ask about a few hundred; past the limit all are dropped.
+const KEPT: usize = 2048;
+
+/// What the public part handed over for one seen choice, with the bits of the
+/// inputs it read.
+type Kept = Arc<(Box<[u32]>, Handed)>;
+
+/// A two-part network that prices in a model's place. Its public part reads
+/// nothing of the seat's concealed tiles, so its work is kept by the inputs
+/// it read: it runs once for a seen choice, whatever the guessed hand.
+struct Pricer {
+    net: PairNet,
+    /// The inputs the public part reads.
+    open: Vec<usize>,
+    /// The kept work by a hash of those inputs. Each entry holds the inputs
+    /// too, so two seen choices never share one.
+    kept: Mutex<HashMap<u64, Vec<Kept>>>,
+    /// Guessed hands priced.
+    hands: AtomicU64,
+    /// Runs of the public part.
+    publics: AtomicU64,
+}
+
+impl Pricer {
+    fn new(net: PairNet) -> Pricer {
+        Pricer {
+            open: net.public_inputs(),
+            net,
+            kept: Mutex::new(HashMap::new()),
+            hands: AtomicU64::new(0),
+            publics: AtomicU64::new(0),
+        }
+    }
+
+    /// The pair's scores of the legal moves in `state`, as [`Mlp::scores`]
+    /// gives the network's.
+    fn scores(&self, state: &State, legal: &[Action]) -> Vec<f32> {
+        let row = self.net.encode(state);
+        let handed = self.handed(&row);
+        self.hands.fetch_add(1, Ordering::Relaxed);
+        let out = self.net.price(&row, &handed.1);
+        legal.iter().map(|a| out[a.code() as usize]).collect()
+    }
+
+    /// What the public part hands over for the input row `row`: the kept work
+    /// if a row with the same public inputs was asked before.
+    fn handed(&self, row: &[f32]) -> Kept {
+        let mut hash = 0u64;
+        for &i in &self.open {
+            hash = (hash.rotate_left(5) ^ u64::from(row[i].to_bits()))
+                .wrapping_mul(0x517C_C1B7_2722_0A95);
+        }
+        // The lock is held only to copy the hash's few entries: the inputs
+        // are compared outside it, and the public part runs outside it.
+        let listed: Vec<Kept> = {
+            let kept = self.kept.lock().expect("the pricer's store");
+            kept.get(&hash).cloned().unwrap_or_default()
+        };
+        let same = |e: &&Kept| {
+            self.open
+                .iter()
+                .zip(e.0.iter())
+                .all(|(&i, &b)| row[i].to_bits() == b)
+        };
+        if let Some(found) = listed.iter().find(same) {
+            return Arc::clone(found);
+        }
+        let bits: Box<[u32]> = self.open.iter().map(|&i| row[i].to_bits()).collect();
+        let made: Kept = Arc::new((bits, self.net.handed(row)));
+        self.publics.fetch_add(1, Ordering::Relaxed);
+        let mut kept = self.kept.lock().expect("the pricer's store");
+        if kept.len() >= KEPT {
+            kept.clear();
+        }
+        let slot = kept.entry(hash).or_default();
+        // Two threads may both have run a new choice. They got the same
+        // numbers, and the first one's work is kept.
+        if let Some(first) = slot.iter().find(|e| e.0 == made.0) {
+            return Arc::clone(first);
+        }
+        slot.push(Arc::clone(&made));
+        made
     }
 }
 

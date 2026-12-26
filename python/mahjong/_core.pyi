@@ -174,6 +174,11 @@ def net_forward(path: str, features: bytes) -> tuple[bytes, tuple[int, int]]:
     """Runs an MJNN file (v1-v3) in Rust on ``n x input_len`` float32 rows; returns the
     ``n x output_len`` float32 outputs and ``(input_len, output_len)``."""
 
+def pair_forward(path: str, features: bytes) -> tuple[bytes, tuple[int, int]]:
+    """Runs a two-part weighing network's file (``experiments/two_tower.py``) in Rust on
+    ``n x input_len`` float32 rows; returns the ``n x 134`` float32 move scores and
+    ``(input_len, 134)``."""
+
 def net_values(path: str, states: list[HkState]) -> list[list[float]]:
     """Each seat's expected final points (absolute seats) by an MJNN value head, read from
     the view of the player to act in each state."""
