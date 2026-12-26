@@ -16,7 +16,8 @@
 //! evkey cmd=probe ... [checks=20]
 //! evkey cmd=walk  net=<net.mjnn> positions=<file> out=<dir> [halves=2] [layouts=128] [burn=5000] [thin=100]
 //! evkey cmd=carry net=<net.mjnn> positions=<file> out=<dir> [halves=1] [layouts=256] [checks=4]
-//!       [creplace=replace] [cretime=retime] [cswap=swap] [clast=0] [cess=ess]
+//!       [creplace=replace] [cretime=retime] [cswap=swap] [clast=0] [cess=ess] [play=0]
+//!       [seat_net=<net.mjnn>]
 //! evkey cmd=weigh net=<net.mjnn> positions=<file> layouts=<dir> out=<dir> [fills=4]
 //!   every command: [n=128; probe 2000, pop 256] [replace=8] [retime=4] [swap=4]
 //!       [ess=0.5] [last=2] [steps=60] [eps=0.2] [shape=0.4] [seed=1] [from=0] [to=N]
@@ -34,7 +35,7 @@
 //! the log difference and how many different candidates were drawn). `marks=1` reads the mark, as the first key files of
 //! 15 December did (they state no `marks`); then the lines are exact and
 //! `checks` layouts a half are compared with the replay.
-//! `seat_net` (run only): the seats' samplers price their lines with this
+//! `seat_net` (run; for `carry` see there): the seats' samplers price their lines with this
 //! network in place of `net`, a smaller one that reads no mark
 //! (`experiments/sampler_student.py`). Its lines only propose, so the
 //! joined layouts are always drawn again by `net`'s whole weight, with the
@@ -90,7 +91,16 @@
 //! `cswap` tries a line in `1 + clast` rounds), with a new population only
 //! where every line died. A file holds the joined `hands` at the position
 //! itself, what each earlier choice cost and how its lines fared (`cuts`), and
-//! the network calls of the whole hand so far (`calls`).
+//! the network calls of the whole hand so far (`calls`). `play=1` also plays
+//! every legal move to the end on each joined layout as `run` does: the halves
+//! then hold `points`, and the file `legal` and `model_logp`, a file in `run`'s
+//! shape. `seat_net` names the network that prices the lines in place of `net`,
+//! which then only plays; `carry` weighs no layout again, so the lines' own
+//! weights stand (as `run` with `reweigh=0`). With `marks=1` the lines are
+//! exact, and `checks` layouts a half are compared with the replay. With
+//! `marks=0` a line's factors are priced on the base layout's marks, as in
+//! `run`; that goes for the seat's own marks too, which the smaller networks
+//! still read. The lines are proposals then and no layout is compared.
 //!
 //! `tables` is the guide's table file (`experiments/hand_model.py tables`); the
 //! guide only seeds the hands, its pull is taken off again. One file a position
@@ -2578,9 +2588,12 @@ struct CarryArgs {
     halves: usize,
     layouts: usize,
     checks: usize,
+    /// Whether every legal move is played to the end on each joined layout (`play=1`).
+    play: bool,
 }
 
-fn carry_position(p: &Position, model: &Model, cfg: &CarryArgs) -> Value {
+/// `seat` prices the lines where one is given (`seat_net=`); `model` then only plays.
+fn carry_position(p: &Position, model: &Model, seat: Option<&Model>, cfg: &CarryArgs) -> Value {
     let rules = RuleSet::default();
     let fail_json = |why: String| json!({ "id": p.id, "discards": p.discards, "error": why });
     let whole = match record_new(rules, &p.wall, &p.actions) {
@@ -2588,8 +2601,9 @@ fn carry_position(p: &Position, model: &Model, cfg: &CarryArgs) -> Value {
         Err(e) => return fail_json(format!("record: {e}")),
     };
     let obs = whole.observer;
-    if whole
-        .legal
+    let pricer = seat.unwrap_or(model);
+    let legal = whole.legal.clone();
+    if legal
         .iter()
         .any(|a| matches!(a, Action::Win | Action::SelfDrawnWin))
     {
@@ -2598,6 +2612,13 @@ fn carry_position(p: &Position, model: &Model, cfg: &CarryArgs) -> Value {
             "skipped": "a win is legal: no review is scored here",
         });
     }
+    if cfg.play && legal.len() < 2 {
+        return json!({
+            "id": p.id, "discards": p.discards, "key": "carry",
+            "skipped": "there is one move: no review is scored here",
+        });
+    }
+    let (mut sample_s, mut play_s) = (0.0f64, 0.0f64);
     // The player's earlier choices in the hand, then the position itself.
     let mut cuts = earlier_choices(rules, &p.wall, &p.actions, obs);
     cuts.push(p.actions.len());
@@ -2655,7 +2676,7 @@ fn carry_position(p: &Position, model: &Model, cfg: &CarryArgs) -> Value {
                 };
                 let mut seat = Seat::with_factors(
                     &rec,
-                    model,
+                    pricer,
                     &base,
                     s,
                     std::mem::take(&mut factors[rel - 1]),
@@ -2722,17 +2743,23 @@ fn carry_position(p: &Position, model: &Model, cfg: &CarryArgs) -> Value {
                 };
                 let mut hands: Vec<String> = Vec::with_capacity(cfg.layouts);
                 let mut logw: Vec<f64> = Vec::with_capacity(cfg.layouts);
+                let mut points: Vec<Vec<i32>> = Vec::new();
                 let (mut ok, mut bad, mut worst) = (0usize, 0usize, 0.0f64);
+                sample_s += t0.elapsed().as_secs_f64();
                 for (l, ix) in picks.iter().enumerate() {
                     let lines = [&pops[0][ix[0]], &pops[1][ix[1]], &pops[2][ix[2]]];
                     hands.push(hand_digits(lines));
                     let like: f64 = lines.iter().map(|x| x.log_like).sum();
                     logw.push(like);
-                    if l < cfg.checks {
+                    // (without the mark the lines only propose, as in `run`)
+                    let check = rec.marks && l < cfg.checks;
+                    if !check && !cfg.play {
+                        continue;
+                    }
+                    let wall = assemble(&rec, &base, &three, lines, &mut rng);
+                    if check {
                         // The whole layout's weight by the trusted replay.
-                        let v = assemble(&rec, &base, &three, lines, &mut rng)
-                            .and_then(|wall| rec.log_weight(model, &wall));
-                        match v {
+                        match wall.as_ref().and_then(|w| rec.log_weight(pricer, w)) {
                             Some(v) if (v - like).abs() < 1e-6 => ok += 1,
                             Some(v) => {
                                 bad += 1;
@@ -2744,6 +2771,25 @@ fn carry_position(p: &Position, model: &Model, cfg: &CarryArgs) -> Value {
                             }
                         }
                     }
+                    if cfg.play {
+                        // Every legal move played to the end on the layout, as in `run`.
+                        let Some(state) = wall.as_ref().and_then(|w| rec.state_in(w)) else {
+                            return fail_json(format!(
+                                "half {half} layout {l}: the layout does not replay"
+                            ));
+                        };
+                        let t = Instant::now();
+                        let seed = keyed(cfg.seed, p.id as u64, half as u64, 1000 + l as u64);
+                        points.push(
+                            legal
+                                .iter()
+                                .map(|&mv| {
+                                    play_move(&state, obs, mv, model, seed).expect("a legal move")
+                                })
+                                .collect(),
+                        );
+                        play_s += t.elapsed().as_secs_f64();
+                    }
                 }
                 if bad > 0 {
                     return fail_json(format!(
@@ -2751,10 +2797,14 @@ fn carry_position(p: &Position, model: &Model, cfg: &CarryArgs) -> Value {
                         ok + bad
                     ));
                 }
-                out = Some(json!({
+                let mut h = json!({
                     "hands": hands, "logw": logw, "joined": joined.len(), "triples": triples,
                     "checked": ok,
-                }));
+                });
+                if cfg.play {
+                    h["points"] = json!(points);
+                }
+                out = Some(h);
                 break;
             }
             for (rel, seat) in seats.into_iter().enumerate() {
@@ -2771,16 +2821,30 @@ fn carry_position(p: &Position, model: &Model, cfg: &CarryArgs) -> Value {
         h["seconds"] = json!(t0.elapsed().as_secs_f64());
         halves.push(h);
     }
-    json!({
+    let mut out = json!({
         "id": p.id, "hand": p.hand, "seat": p.seat, "discards": p.discards, "call": p.call,
         "key": "carry", "cuts": cuts.len(), "halves": halves,
-    })
+    });
+    if seat.is_some() {
+        out["seat_net"] = json!(true);
+    }
+    if cfg.play {
+        // What `run`'s files state beside the points, for the same scorers.
+        out["legal"] = json!(legal.iter().map(|a| a.code()).collect::<Vec<u16>>());
+        out["win_legal"] = json!(false);
+        out["model_logp"] = json!(model.log_probs(&whole.state, &legal));
+        out["wall_left"] = json!(whole.state.wall_remaining());
+        out["marks"] = json!(whole.marks);
+        out["seconds"] = json!({ "walk": sample_s, "play": play_s });
+    }
+    out
 }
 
 fn cmd_carry(args: &Args) {
     let net =
         Arc::new(Mlp::load(args.text("net")).unwrap_or_else(|e| fail(&format!("network: {e}"))));
     let model = Model::new(net);
+    let seat = seat_model(args);
     let mut positions = load_positions(&args.text("positions"));
     let (from, to) = (args.num("from", 0usize), args.num("to", usize::MAX));
     let (step, offset) = (args.num("step", 1usize).max(1), args.num("offset", 0usize));
@@ -2822,6 +2886,7 @@ fn cmd_carry(args: &Args) {
         halves: args.num("halves", 1usize),
         layouts: args.num("layouts", 256usize),
         checks: args.num("checks", 4usize),
+        play: args.num("play", 0usize) == 1,
     };
     let todo: Vec<&Position> = positions
         .iter()
@@ -2842,7 +2907,7 @@ fn cmd_carry(args: &Args) {
     let t0 = Instant::now();
     parallel(todo.len(), threads, |i| {
         let p = todo[i];
-        let v = carry_position(p, &model, &cfg);
+        let v = carry_position(p, &model, seat.as_ref(), &cfg);
         let name = if v.get("error").is_some() {
             "err"
         } else {

@@ -2562,7 +2562,13 @@ impl<'a> Seat<'a> {
     /// The seat's lines of an earlier decision of the same hand, brought up
     /// to this one (module docs, "From one decision to the next"). Each line
     /// is played forward through what the seat did since: a hidden draw takes
-    /// a kind by the copies still unseen, a tile given up leaves the hand. The
+    /// a kind by the copies still unseen, a tile given up leaves the hand. A
+    /// draw looks ahead to the tiles the seat gives up before it draws again:
+    /// where the hand is one tile short of them, the draw is that kind for
+    /// sure (no other kind would let the line live), and where it is two
+    /// short the line ends there. Without that a line seldom holds the tile a
+    /// seat draws and throws at once, and a record that does not say how a
+    /// discard was thrown would end nearly every line at each discard. The
     /// line then counts by what the new choices and the newly seen tiles make
     /// of it. While at least the share [`PopCfg::ess`] of `cfg.n` stays
     /// effective, the lines go on with their counts. Below that they are
@@ -2637,6 +2643,26 @@ impl<'a> Seat<'a> {
                 later[j][t.index() as usize] += 1;
             }
         }
+        // What the seat gives up after each hidden draw and before it draws
+        // again, by kind: the hand must hold all of it once the draw is in.
+        let mut soon: Vec<Vec<(usize, u8)>> = vec![Vec::new(); fresh.len()];
+        for (j, op) in fresh.iter().enumerate() {
+            if !matches!(op, Op::Draw { known: None, .. }) {
+                continue;
+            }
+            let mut need = [0u8; NUM_KINDS];
+            for op in &fresh[j + 1..] {
+                match *op {
+                    Op::Draw { .. } => break,
+                    Op::Give(t) => need[t.index() as usize] += 1,
+                    _ => {}
+                }
+            }
+            soon[j] = (0..NUM_KINDS)
+                .filter(|&kind| need[kind] > 0)
+                .map(|kind| (kind, need[kind]))
+                .collect();
+        }
 
         let mut ups: Vec<Up> = Vec::with_capacity(kept.len());
         for k in kept {
@@ -2664,21 +2690,43 @@ impl<'a> Seat<'a> {
                                 *x = (open - h.0[kind] as i32).max(0);
                             }
                         }
-                        let sum: i32 = w.iter().sum();
-                        if sum <= 0 {
+                        // The tiles the hand lacks of what it gives up next.
+                        let (mut short, mut forced) = (0u32, 0usize);
+                        for &(kind, c) in &soon[j] {
+                            if c > h.0[kind] {
+                                short += (c - h.0[kind]) as u32;
+                                forced = kind;
+                            }
+                        }
+                        if short > 1 {
                             alive = false;
                             break;
                         }
-                        let mut x = rng.gen_range(0..sum);
-                        let mut pick = 0usize;
-                        for (kind, &c) in w.iter().enumerate() {
-                            if x < c {
-                                pick = kind;
+                        let pick = if short == 1 {
+                            // Only this kind lets the line live: chance 1.
+                            if w[forced] <= 0 {
+                                alive = false;
                                 break;
                             }
-                            x -= c;
-                        }
-                        lq += (w[pick] as f64 / sum as f64).ln();
+                            forced
+                        } else {
+                            let sum: i32 = w.iter().sum();
+                            if sum <= 0 {
+                                alive = false;
+                                break;
+                            }
+                            let mut x = rng.gen_range(0..sum);
+                            let mut pick = 0usize;
+                            for (kind, &c) in w.iter().enumerate() {
+                                if x < c {
+                                    pick = kind;
+                                    break;
+                                }
+                                x -= c;
+                            }
+                            lq += (w[pick] as f64 / sum as f64).ln();
+                            pick
+                        };
                         h.add(Tile::from_index(pick as u8));
                         newest.push(pick as u8);
                     }

@@ -1473,6 +1473,19 @@ fn a_carried_line_weighs_what_the_replay_says() {
 
 #[test]
 fn a_carried_step_counts_a_hand_by_its_whole_weight() {
+    carried_step_counts();
+}
+
+#[test]
+fn a_carried_step_counts_a_hand_without_the_mark() {
+    // The same with records that do not say how a discard was thrown: every
+    // draw of another seat is hidden then, and most discards are the tile
+    // just drawn.
+    MARKS.with(|m| m.set(false));
+    carried_step_counts();
+}
+
+fn carried_step_counts() {
     // One step of `Seat::carry` with no drawing again and no moves. A hand of
     // the later choice weighs in full (`Seat::exact`) the sum, over the
     // earlier hands that lead to it, of what each weighed in full then times
@@ -1501,6 +1514,11 @@ fn a_carried_step_counts_a_hand_by_its_whole_weight() {
             .find_map(|&c| Record::new(RuleSet::default(), &p.wall, &p.actions[..c]).ok())
         else {
             continue;
+        };
+        let old = if MARKS.with(|m| m.get()) {
+            old
+        } else {
+            old.without_marks()
         };
         let mut rng = ChaCha8Rng::seed_from_u64(p.id as u64);
         let (Ok(base_old), Ok(base_new)) = (Base::new(&old, &mut rng), Base::new(&new, &mut rng))
@@ -1537,7 +1555,10 @@ fn a_carried_step_counts_a_hand_by_its_whole_weight() {
             };
             // The chance that the step draws `kind` for the hidden draw of the
             // earlier hand `h`: by the copies hidden now that the seat does
-            // not hold, those it gave up afterwards counted in.
+            // not hold, those it gave up afterwards counted in. Where the
+            // hand lacks one tile of what the seat gives up before it draws
+            // again, the step draws that kind for sure; where it lacks two,
+            // no kind.
             let chance = |h: &TileCounts, kind: usize| -> f64 {
                 let mut hand = *h;
                 let mut at = None;
@@ -1577,6 +1598,30 @@ fn a_carried_step_counts_a_hand_by_its_whole_weight() {
                         open[k].max(0)
                     }
                 };
+                let mut need = [0u8; NUM_KINDS];
+                for op in &fresh[j + 1..] {
+                    match *op {
+                        Op::Draw { .. } => break,
+                        Op::Give(x) => need[x.index() as usize] += 1,
+                        _ => {}
+                    }
+                }
+                let mut lacks: Vec<usize> = Vec::new();
+                for k in 0..NUM_KINDS {
+                    for _ in hand.0[k]..need[k] {
+                        lacks.push(k);
+                    }
+                }
+                if lacks.len() > 1 {
+                    return 0.0;
+                }
+                if let Some(&only) = lacks.first() {
+                    return if kind == only && copies(only) > 0 {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                }
                 let sum: i32 = (0..NUM_KINDS).map(copies).sum();
                 if sum == 0 {
                     0.0
