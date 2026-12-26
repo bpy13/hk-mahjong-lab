@@ -11,10 +11,13 @@
 //! A model made with [`Model::with_pair`] prices with a two-part network
 //! instead (`mahjong_search::pair`, plan 2026-11-16 Task 83):
 //! [`Model::log_probs`] then gives that pair's odds, and the network still
-//! plays every move.
+//! plays every move. For a pair split by suit (plan Task 84) the pricer keeps
+//! each suit's work and counts how often a suit had to be worked again
+//! ([`Model::pair_suit_runs`]).
 
 use mahjong_hk::{Action, State};
 use mahjong_search::{Agent, Handed, Mlp, NetPolicy, PairNet};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -62,6 +65,17 @@ impl Model {
                 p.publics.load(Ordering::Relaxed),
             )
         })
+    }
+
+    /// For a model that prices with a pair split by suit: how often the hand
+    /// part worked on one suit, so far. A guessed hand has three suits; the
+    /// work of the others was found in the thread's store ([`SUIT_SLOTS`]).
+    /// Copies of the model count together.
+    pub fn pair_suit_runs(&self) -> Option<u64> {
+        self.pair
+            .as_ref()
+            .filter(|p| p.net.is_split())
+            .map(|p| p.suits.load(Ordering::Relaxed))
     }
 
     /// The network.
@@ -167,7 +181,40 @@ const KEPT: usize = 2048;
 
 /// What the public part handed over for one seen choice, with the bits of the
 /// inputs it read.
-type Kept = Arc<(Box<[u32]>, Handed)>;
+struct Choice {
+    bits: Box<[u32]>,
+    handed: Handed,
+    /// The choice's number in its pricer, from 1. With the pricer's own
+    /// number it names the choice in the store of the suits' work.
+    serial: u64,
+}
+
+type Kept = Arc<Choice>;
+
+/// How many suits' work a thread keeps for pairs split by suit: one slot for
+/// each value of a 16-bit hash, and a slot holds the newest work that fell
+/// into it, as a phone would hold it (plan 2026-11-16 Task 84 counted with
+/// this size).
+pub const SUIT_SLOTS: usize = 1 << 16;
+
+/// One suit's kept work: the pricer, the seen choice, the suit, the bits of
+/// the suit's inputs, and the work.
+struct SuitSlot {
+    pricer: u64,
+    choice: u64,
+    suit: usize,
+    bits: Vec<u32>,
+    work: Vec<f32>,
+}
+
+thread_local! {
+    /// This thread's kept work of single suits. A thread prices one position
+    /// at a time, so the store is that position's own.
+    static SUITS: RefCell<Vec<Option<Box<SuitSlot>>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The number of the next pricer made in this process.
+static PRICERS: AtomicU64 = AtomicU64::new(1);
 
 /// A two-part network that prices in a model's place. Its public part reads
 /// nothing of the seat's concealed tiles, so its work is kept by the inputs
@@ -183,6 +230,10 @@ struct Pricer {
     hands: AtomicU64,
     /// Runs of the public part.
     publics: AtomicU64,
+    /// Runs of the hand part on one suit (a pair split by suit).
+    suits: AtomicU64,
+    /// This pricer's number in the process.
+    id: u64,
 }
 
 impl Pricer {
@@ -193,6 +244,8 @@ impl Pricer {
             kept: Mutex::new(HashMap::new()),
             hands: AtomicU64::new(0),
             publics: AtomicU64::new(0),
+            suits: AtomicU64::new(0),
+            id: PRICERS.fetch_add(1, Ordering::Relaxed),
         }
     }
 
@@ -200,10 +253,52 @@ impl Pricer {
     /// gives the network's.
     fn scores(&self, state: &State, legal: &[Action]) -> Vec<f32> {
         let row = self.net.encode(state);
-        let handed = self.handed(&row);
+        let kept = self.handed(&row);
         self.hands.fetch_add(1, Ordering::Relaxed);
-        let out = self.net.price(&row, &handed.1);
+        let out = if self.net.is_split() {
+            let y: [Vec<f32>; 3] = std::array::from_fn(|s| self.suit(&kept, &row, s));
+            self.net.join(&row, &kept.handed, [&y[0], &y[1], &y[2]])
+        } else {
+            self.net.price(&row, &kept.handed)
+        };
         legal.iter().map(|a| out[a.code() as usize]).collect()
+    }
+
+    /// The hand part's work on suit `s` of the guessed hand of `row` at the
+    /// seen choice `kept` (a pair split by suit): this thread's kept work if
+    /// the same suit was asked at that choice before and nothing took its
+    /// slot since. Kept or worked again, the numbers are the same.
+    fn suit(&self, kept: &Kept, row: &[f32], s: usize) -> Vec<f32> {
+        let bits = self.net.suit_key(row, s);
+        // The slot comes from the choice's number, the suit and the suit's
+        // inputs, so one pricer's slots do not depend on other pricers.
+        let mut hash = (kept.serial ^ ((s as u64) << 56)).wrapping_mul(0x517C_C1B7_2722_0A95);
+        for &b in &bits {
+            hash = (hash.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517C_C1B7_2722_0A95);
+        }
+        let at = (hash >> 48) as usize % SUIT_SLOTS;
+        SUITS.with(|store| {
+            let mut store = store.borrow_mut();
+            if store.is_empty() {
+                store.resize_with(SUIT_SLOTS, || None);
+            }
+            if let Some(slot) = &store[at] {
+                let same = slot.pricer == self.id && slot.choice == kept.serial && slot.suit == s;
+                if same && slot.bits == bits {
+                    return slot.work.clone();
+                }
+            }
+            let work = self.net.suit_work(row, &kept.handed, s);
+            self.suits.fetch_add(1, Ordering::Relaxed);
+            store[at] = Some(Box::new(SuitSlot {
+                pricer: self.id,
+                choice: kept.serial,
+                suit: s,
+                bits,
+                work: work.clone(),
+            }));
+            work
+        })
     }
 
     /// What the public part hands over for the input row `row`: the kept work
@@ -223,15 +318,19 @@ impl Pricer {
         let same = |e: &&Kept| {
             self.open
                 .iter()
-                .zip(e.0.iter())
+                .zip(e.bits.iter())
                 .all(|(&i, &b)| row[i].to_bits() == b)
         };
         if let Some(found) = listed.iter().find(same) {
             return Arc::clone(found);
         }
         let bits: Box<[u32]> = self.open.iter().map(|&i| row[i].to_bits()).collect();
-        let made: Kept = Arc::new((bits, self.net.handed(row)));
-        self.publics.fetch_add(1, Ordering::Relaxed);
+        let handed = self.net.handed(row);
+        let made: Kept = Arc::new(Choice {
+            bits,
+            handed,
+            serial: self.publics.fetch_add(1, Ordering::Relaxed) + 1,
+        });
         let mut kept = self.kept.lock().expect("the pricer's store");
         if kept.len() >= KEPT {
             kept.clear();
@@ -239,7 +338,7 @@ impl Pricer {
         let slot = kept.entry(hash).or_default();
         // Two threads may both have run a new choice. They got the same
         // numbers, and the first one's work is kept.
-        if let Some(first) = slot.iter().find(|e| e.0 == made.0) {
+        if let Some(first) = slot.iter().find(|e| e.bits == made.bits) {
             return Arc::clone(first);
         }
         slot.push(Arc::clone(&made));

@@ -1,8 +1,11 @@
 """`experiments/two_tower.py`: the weighing network in two parts and its file for the lab's
 Rust code (plan 2026-11-16 Tasks 80 and 83). The Rust reader gives PyTorch's scores on the input
 rows of real decisions, whether the other seats' drawn-tile marks are set or zeroed, and each
-part reads only its own inputs. Small pairs with random weights stand in for the fitted ones."""
+part reads only its own inputs. Small pairs with random weights stand in for the fitted ones.
+A hand tower split by suit (plan Task 84) works on each suit apart. The form whose suits take
+the public part's word has a file too; the form whose suits read no public input has none."""
 
+import argparse
 import importlib.util
 import sys
 from pathlib import Path
@@ -30,18 +33,24 @@ tt = _load("two_tower")
 ss = tt.ss
 
 FEATURES = ("all", "plain", "raw")
+# The pairs with a file: one for each choice of hand inputs, and one split by suit.
+KINDS = (*FEATURES, "suit")
+
+
+def _features(kind: str) -> str:
+    return "raw" if kind == "suit" else kind
 
 
 @pytest.fixture(scope="module")
 def pairs(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
-    """A small pair for each choice of hand inputs, and its file."""
+    """A small pair for each choice of hand inputs and one split by suit, each with its file."""
     d = tmp_path_factory.mktemp("pair")
     out = {}
-    for seed, features in enumerate(FEATURES):
-        model = tt.tiny(features, seed)
-        path = d / f"{features}.mjnn"
+    for seed, kind in enumerate(KINDS):
+        model = tt.tiny(_features(kind), seed, "suit" if kind == "suit" else "none")
+        path = d / f"{kind}.mjnn"
         tt.export(model, path)
-        out[features] = (model, path)
+        out[kind] = (model, path)
     cnn.export(out["all"][0].pub, d / "trunk.mjnn")
     out["trunk"] = d / "trunk.mjnn"
     return out
@@ -68,11 +77,69 @@ def test_the_split_holds_on_random_rows() -> None:
     tt.selftest()
 
 
-@pytest.mark.parametrize("features", FEATURES)
-def test_the_file_gives_pytorchs_scores(
-    pairs: dict[str, Any], rows: torch.Tensor, features: str
+SPLITS = (("suit", 0), ("static", 0), ("static", 1))
+
+
+@pytest.mark.parametrize(("split", "mix"), SPLITS)
+def test_a_split_towers_work_on_a_suit_reads_that_suit_only(split: str, mix: int) -> None:
+    # The check itself asserts that one suit's work stays the same bits when every other input
+    # changes (for `static` the public inputs too) and that the other suits' work changes.
+    sizes = tt.split_check(split, mix)
+    assert sizes["apart"] == "ok"
+    assert sizes["macs"] == 3 * sizes["suit"] + sizes["join"]
+    if split == "static":
+        # The layer for each tile after the join costs every guessed hand; a suit's work does not.
+        other = tt.split_check(split, 1 - mix)
+        assert other["suit"] == sizes["suit"]
+        assert (other["join"] > sizes["join"]) == (mix == 0)
+
+
+@pytest.mark.parametrize(("split", "mix"), SPLITS)
+def test_a_split_tower_takes_raw_inputs_and_one_form_has_a_file(
+    tmp_path: Path, split: str, mix: int
 ) -> None:
-    model, path = pairs[features]
+    a = argparse.Namespace(
+        features="raw",
+        hand_channels=4,
+        hand_hidden=6,
+        hand_blocks=1,
+        pub_channels=6,
+        pub_blocks=1,
+        pub_hidden=8,
+        split=split,
+        enc_channels=5,
+        mix=mix,
+    )
+    model = tt.TwoTower(a).eval()
+    with torch.no_grad():
+        assert model(torch.rand(3, ss.INPUT_LEN)).shape == (3, cnn.NUM_ACTIONS)
+    path = tmp_path / "split.mjnn"
+    if split == "suit":
+        # The lab's Rust code reads this form, and the file says that it is split.
+        assert tt.export(model, path) == path.stat().st_size
+        assert b"hand_split" in path.read_bytes()
+    else:
+        # A suit's work that reads no public input has no reader in the lab's Rust code.
+        with pytest.raises(ValueError, match="unsplit"):
+            tt.export(model, path)
+        assert not path.exists()
+    # The costly own-hand figures cannot feed a tower whose work is kept by its raw inputs.
+    a.features = "all"
+    with pytest.raises(ValueError, match="raw"):
+        tt.TwoTower(a)
+
+
+def test_only_a_split_pairs_file_names_the_split(pairs: dict[str, Any]) -> None:
+    # An unsplit pair's file carries no word of the split: older files read as before.
+    for kind in KINDS:
+        assert (b"hand_split" in pairs[kind][1].read_bytes()) == (kind == "suit"), kind
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_the_file_gives_pytorchs_scores(
+    pairs: dict[str, Any], rows: torch.Tensor, kind: str
+) -> None:
+    model, path = pairs[kind]
     assert len(rows) > 100
     # Real rows carry the other seats' marks; the fit's rows have them zeroed.
     assert bool((rows[:, torch.from_numpy(ss.MARKS)] != 0).any())
@@ -83,9 +150,10 @@ def test_the_file_gives_pytorchs_scores(
     assert res["marks_change_nothing"], res
 
 
-@pytest.mark.parametrize("features", FEATURES)
-def test_the_masks_say_what_each_part_reads(pairs: dict[str, Any], features: str) -> None:
-    model, _ = pairs[features]
+@pytest.mark.parametrize("kind", KINDS)
+def test_the_masks_say_what_each_part_reads(pairs: dict[str, Any], kind: str) -> None:
+    model, _ = pairs[kind]
+    features = _features(kind)
     named = dict(tt.tensors(model))
     assert not any(n.startswith(("pub.", "oracle")) for n in named)
     keep = named["pair.keep"]

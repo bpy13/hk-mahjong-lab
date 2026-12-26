@@ -1,12 +1,14 @@
 //! The two-part weighing network's reader against PyTorch (plan 2026-11-16
 //! Task 83).
 //!
-//! The data comes from `experiments/two_tower.py --fixture`: two small pairs
+//! The data comes from `experiments/two_tower.py --fixture`: three small pairs
 //! with random weights and made-up input rows with the scores PyTorch gives
 //! them (`pair-tiny.json`). `pair-tiny-all.mjnn` reads every hand input and has
-//! two hand blocks; `pair-tiny-raw.mjnn` reads the fewest and has one. The data
-//! also lists the other seats' drawn-tile marks, which no part may read, and
-//! the widest set of hand inputs, which the public part may not read.
+//! two hand blocks; `pair-tiny-raw.mjnn` reads the fewest and has one;
+//! `pair-tiny-suit.mjnn` reads the fewest too and is split by suit, with two
+//! blocks (plan Task 84). The data also lists the other seats' drawn-tile
+//! marks, which no part may read, and the widest set of hand inputs, which the
+//! public part may not read.
 
 use mahjong_games::{Game, Policy};
 use mahjong_hk::{RuleSet, State};
@@ -16,7 +18,7 @@ use rand::SeedableRng;
 use serde_json::Value;
 use std::path::PathBuf;
 
-const KINDS: [&str; 2] = ["all", "raw"];
+const KINDS: [&str; 3] = ["all", "raw", "suit"];
 
 fn data(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -106,6 +108,7 @@ fn each_part_reads_only_its_own_inputs() {
         assert_eq!(net.public_inputs(), open, "{kind}");
         let work = d["pairs"][kind]["work"].as_u64().unwrap() as usize;
         assert_eq!(net.hand_work(), work, "{kind}");
+        assert_eq!(net.is_split(), kind == "suit", "{kind}");
 
         let mut rows = rows(&d, kind, net.input_len());
         let (y, _) = rows.remove(1);
@@ -141,6 +144,97 @@ fn each_part_reads_only_its_own_inputs() {
         // The public part matters too.
         assert_ne!(net.forward(&rest), base, "{kind}: the public part");
     }
+}
+
+/// The inputs of suit `s` among the places `own`: the hand part's planes are
+/// whole 34-tile planes of the features block, suits first.
+fn of_suit(own: &[usize], s: usize) -> Vec<usize> {
+    own.iter()
+        .copied()
+        .filter(|&i| i % 34 >= 9 * s && i % 34 < 9 * (s + 1))
+        .collect()
+}
+
+#[test]
+fn a_split_pairs_work_on_a_suit_reads_that_suit_only() {
+    let d = fixture();
+    let net = load(&d, "suit");
+    let own = places(&d["pairs"]["suit"]["hand"]);
+    let sizes = &d["pairs"]["suit"];
+    let suit = sizes["suit"].as_u64().unwrap() as usize;
+    let join = sizes["join"].as_u64().unwrap() as usize;
+    assert_eq!(net.suit_size(), Some(suit));
+    assert_eq!(net.join_size(), join);
+    assert_eq!(net.hand_work(), 3 * suit + join);
+    // The six raw planes are whole planes of the features block.
+    assert_eq!(own.len(), 6 * 34);
+    assert!(own.iter().all(|&i| i < 26 * 34));
+
+    let mut rows = rows(&d, "suit", net.input_len());
+    let (y, _) = rows.remove(1);
+    let (x, _) = rows.remove(0);
+    let handed = net.handed(&x);
+    let whole = net.price(&x, &handed);
+
+    // The suits' work joined gives the scores, bit for bit.
+    let work: [Vec<f32>; 3] = std::array::from_fn(|s| net.suit_work(&x, &handed, s));
+    assert_eq!(net.join(&x, &handed, [&work[0], &work[1], &work[2]]), whole);
+
+    for s in 0..3 {
+        let mine = of_suit(&own, s);
+        assert_eq!(mine.len(), 6 * 9, "suit {s}");
+        let key: Vec<u32> = net.suit_key(&x, s);
+        // The key holds that suit's inputs, plane by plane.
+        let mut want: Vec<(usize, u32)> = mine.iter().map(|&i| (i, x[i].to_bits())).collect();
+        want.sort_unstable();
+        assert_eq!(
+            key,
+            want.iter().map(|w| w.1).collect::<Vec<_>>(),
+            "suit {s}"
+        );
+
+        // Every other input changed: the same key, the same work, bit for bit.
+        let mut other = y.clone();
+        for &i in &mine {
+            other[i] = x[i];
+        }
+        assert_ne!(other, x);
+        assert_eq!(net.suit_key(&other, s), key, "suit {s}");
+        assert_eq!(net.suit_work(&other, &handed, s), work[s], "suit {s}");
+        // The other suits' work changed, and so did the scores.
+        let t = (s + 1) % 3;
+        assert_ne!(net.suit_work(&other, &handed, t), work[t], "suit {s}");
+        assert_ne!(net.price(&other, &handed), whole, "suit {s}");
+
+        // One input of the suit changed: another key and other work.
+        let mut one = x.clone();
+        one[mine[4]] = if x[mine[4]] == 0.0 { 1.0 } else { 0.0 };
+        assert_ne!(net.suit_key(&one, s), key, "suit {s}");
+        assert_ne!(net.suit_work(&one, &handed, s), work[s], "suit {s}");
+        // A hand that differs in one suit pays for that suit and the join.
+        let mut kept: [Vec<f32>; 3] = work.clone();
+        kept[s] = net.suit_work(&one, &handed, s);
+        assert_eq!(
+            net.join(&one, &handed, [&kept[0], &kept[1], &kept[2]]),
+            net.price(&one, &handed),
+            "suit {s}"
+        );
+    }
+
+    // Another seen choice hands over other scales: the same key, other work.
+    let handed2 = net.handed(&y);
+    assert_ne!(net.suit_work(&x, &handed2, 0), work[0]);
+}
+
+#[test]
+#[should_panic(expected = "an unsplit pair's suits work together")]
+fn an_unsplit_pair_has_no_work_on_one_suit() {
+    let d = fixture();
+    let net = load(&d, "raw");
+    assert_eq!(net.suit_size(), None);
+    let x = rows(&d, "raw", net.input_len()).remove(0).0;
+    let handed = net.handed(&x);
+    net.suit_work(&x, &handed, 0);
 }
 
 #[test]

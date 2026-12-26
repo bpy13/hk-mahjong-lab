@@ -18,6 +18,7 @@ and on rows of swapped hands. No judged position is read.
     python experiments/two_tower.py --out <student dir> --tag tt8all --hand-channels 8
         --hand-hidden 16 --features all|plain|raw [--hand-blocks 1] [--pub-channels 96]
         [--pub-blocks 4] [--pub-hidden 256] [--epochs 12] [--batch 1024] [--lr 1e-3] [--seed 1]
+        [--split none|suit|static] [--enc-channels 64] [--mix 1]
     python experiments/two_tower.py --out <student dir> --tag tt32w --export <pair.mjnn>
     python experiments/two_tower.py --fixture crates/search/tests/data
     python experiments/two_tower.py --selftest
@@ -25,9 +26,9 @@ and on rows of swapped hands. No judged position is read.
 `--export` writes a fitted pair as MJNN version 3 with the architecture name `suitcnn-1+pair`
 (`crates/search/src/pair.rs` documents the file and reads it) and compares the file in Rust with
 PyTorch on stored practice rows. The file goes under the ignored `runs/`: nothing here publishes
-it. `--fixture` writes what `crates/search/tests/pair.rs` reads: two small pairs with random
-weights and made-up input rows with PyTorch's scores. `--selftest` checks the split between the
-two towers on random rows, with no data read.
+it. `--fixture` writes what `crates/search/tests/pair.rs` reads: three small pairs with random
+weights (one of them split by suit) and made-up input rows with PyTorch's scores. `--selftest`
+checks the split between the two towers on random rows, with no data read.
 
 Hand-side inputs (`crates/search/src/features.rs`): planes 0-3 the own hand, 16 the unseen copies
 as the seat counts them, 18 the tile just drawn, 20 the danger table's reading (it counts unseen
@@ -36,6 +37,14 @@ shanten, the faan-aware shanten and the target faan; passed plane 13, the seat's
 lock. The public tower never reads any of them. `--features` picks what the hand tower reads:
 `all` of them; `plain` without the faan-aware ones (planes 22, 24, 25, scalars 44, 45); `raw`
 only planes 0-3, 16 and 18.
+
+`--split` says whether the hand tower's work on one suit can be kept from one guessed hand to
+the next (plan 2026-11-16 Task 84; with `--features raw` only). `none`: it cannot, every block
+reads all three suits. `suit`: a block reads its own suit only, so a suit's work depends on the
+seen choice and that suit's inputs. `static`: an encoder of `--enc-channels` channels reads only
+the suit's own tiles and the drawn tile, so its work depends on nothing else; the public scale
+and shift follow it. `--mix 1` adds a layer for each tile after the suits are joined. The lab's
+Rust code reads the unsplit form and the `suit` form.
 """
 
 from __future__ import annotations
@@ -108,11 +117,24 @@ class HandBlock(nn.Module):
         assert self.conv2.bias is not None
         nn.init.zeros_(self.conv2.bias)
 
-    def forward(self, y: torch.Tensor, ctx_in: torch.Tensor, g: torch.Tensor) -> torch.Tensor:
-        # y: (B*3, C, 9); ctx_in: (B, 2C + H); g: (B*3, 2 layers, scale and shift, C, 9).
-        ctx = self.ctx(ctx_in).repeat_interleave(3, dim=0)[:, :, None]
+    def forward(
+        self, y: torch.Tensor, ctx_in: torch.Tensor, g: torch.Tensor | None = None
+    ) -> torch.Tensor:
+        # y: (B*3, C, 9); ctx_in: (B, 2C + H), or (B*3, 2C) for a suit's own context;
+        # g: (B*3, 2 layers, scale and shift, C, 9), or None for a block with no public input.
+        ctx = self.ctx(ctx_in)
+        if ctx.shape[0] != y.shape[0]:
+            ctx = ctx.repeat_interleave(3, dim=0)
+        ctx = ctx[:, :, None]
+        if g is None:
+            return F.relu(y + self.conv2(F.relu(self.conv1(F.relu(y + ctx)))))
         t = F.relu(self.conv1(F.relu(y + ctx)) * (1 + g[:, 0, 0]) + g[:, 0, 1])
         return F.relu((y + self.conv2(t)) * (1 + g[:, 1, 0]) + g[:, 1, 1])
+
+
+def _own_pool(y: torch.Tensor) -> torch.Tensor:
+    """A suit's own mean and largest value over its nine tiles ``(B*3, 2C)``."""
+    return torch.cat([y.mean(-1), y.amax(-1)], 1)
 
 
 class TwoTower(nn.Module):
@@ -136,23 +158,37 @@ class TwoTower(nn.Module):
             a.hand_blocks,
         )
         self.ch, self.hh, self.nb = ch, hh, nb
+        self.split = getattr(a, "split", "none")
+        self.ec = getattr(a, "enc_channels", 0) or ch
+        if self.split != "none" and a.features != "raw":
+            raise ValueError("a split hand tower reads the raw inputs only")
         self.hp = HAND_PLANES[a.features]
         self.hs = HAND_SCALARS[a.features]
         self.lock = a.features != "raw"
         self.n_p = len(self.hp) + int(self.lock)
+        # What a static encoder reads of a suit: the own tiles and the drawn tile. The unseen
+        # copies also depend on what the table has shown, so they are no part of it.
+        self.own = [i for i, p in enumerate(self.hp) if p != 16]
         self.register_buffer("hidden", torch.from_numpy(hidden_inputs()))
-        self.stem = nn.Conv1d(self.n_p, ch, 3, padding=1)
+        stem_in, width, ctx_in = self.n_p, ch, 2 * ch + hh
+        if self.split == "suit":
+            ctx_in = 2 * ch
+        if self.split == "static":
+            stem_in, width, ctx_in = len(self.own), self.ec, 2 * self.ec
+        self.stem = nn.Conv1d(stem_in, width, 3, padding=1)
         self.rest1 = nn.Linear(self.n_p * HONOURS + len(self.hs), hh)
-        self.blocks = nn.ModuleList([HandBlock(ch, 2 * ch + hh) for _ in range(nb)])
+        self.blocks = nn.ModuleList([HandBlock(width, ctx_in) for _ in range(nb)])
         self.merge = nn.Linear(2 * ch + hh, hh)
         self.zproj = nn.Linear(hh, ch)
         self.suit_policy = nn.Conv1d(ch, 4, 1)
         self.honour_policy = nn.Linear(hh, 3 * HONOURS + GLOBALS)
+        self.enc_out = nn.Conv1d(width, ch, 1) if self.split == "static" else None
+        self.mix = nn.Conv1d(ch, ch, 1) if getattr(a, "mix", 0) else None
         # What the public tower hands over, once for a seen choice: a scale and a shift for the
         # stem and for each block's two layers, the change of the output layer's weights, and for
         # the honour side the same (first layer, merge, output weights); then its own term for
         # each choice.
-        self.n_mod = 1 + 2 * nb
+        self.n_mod = 1 if self.split == "static" else 1 + 2 * nb
         self.n_out = 3 * HONOURS + GLOBALS
         self.to_y = nn.Conv1d(c, 2 * ch * self.n_mod + 4 * ch, 1)
         self.to_g = nn.Linear(m, 4 * hh + self.n_out * hh)
@@ -180,9 +216,10 @@ class TwoTower(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.price(x, *self.public(x))
 
-    def price(self, x: torch.Tensor, yp: torch.Tensor, zp: torch.Tensor) -> torch.Tensor:
-        """The hand tower on the hand side of ``x`` with what the public tower handed over."""
-        b, ch, hh, n_p, n_mod = x.shape[0], self.ch, self.hh, self.n_p, self.n_mod
+    def hand_inputs(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """The hand tower's inputs of ``x``: each suit's planes ``(B*3, P, 9)``, then the
+        honours' columns and the scalars ``(B, R)``."""
+        b, n_p = x.shape[0], self.n_p
         st = x[:, :STATE_LEN]
         planes = st[:, : PLANES * 34].reshape(b, PLANES, 34)[:, self.hp]
         if self.lock:
@@ -197,6 +234,28 @@ class TwoTower(nn.Module):
             ],
             1,
         )
+        return suits, rest
+
+    def suit_work(self, suits: torch.Tensor, h: torch.Tensor, g: torch.Tensor) -> torch.Tensor:
+        """The hand tower's work on each suit before the suits are joined. Unsplit, it reads all
+        of the hand. With `--split suit` a suit's work depends on that suit's inputs and the
+        public scales. With `--split static` it depends on the suit's own tiles and the drawn
+        tile alone, so it can be kept for every seen choice."""
+        if self.enc_out is not None:
+            y = F.relu(self.stem(suits[:, self.own]))
+            for blk in self.blocks:
+                y = blk(y, _own_pool(y))
+            return self.enc_out(y)
+        y = F.relu(self.stem(suits) * (1 + g[:, 0, 0]) + g[:, 0, 1])
+        for i, blk in enumerate(self.blocks):
+            ctx_in = _pool(y, h)[1] if self.split == "none" else _own_pool(y)
+            y = blk(y, ctx_in, g[:, 1 + 2 * i : 3 + 2 * i])
+        return y
+
+    def price(self, x: torch.Tensor, yp: torch.Tensor, zp: torch.Tensor) -> torch.Tensor:
+        """The hand tower on the hand side of ``x`` with what the public tower handed over."""
+        b, ch, hh, n_mod = x.shape[0], self.ch, self.hh, self.n_mod
+        suits, rest = self.hand_inputs(x)
         ty = self.to_y(yp)
         g = ty[:, : 2 * ch * n_mod].reshape(b * 3, n_mod, 2, ch, SUIT_LEN)
         dw = ty[:, 2 * ch * n_mod :].reshape(b * 3, 4, ch, SUIT_LEN)
@@ -205,13 +264,14 @@ class TwoTower(nn.Module):
         gz = tg[:, 2 * hh : 4 * hh].reshape(b, 2, hh)
         dv = tg[:, 4 * hh :].reshape(b, self.n_out, hh)
         h = F.relu(self.rest1(rest) * (1 + gh[:, 0]) + gh[:, 1])
-        y = F.relu(self.stem(suits) * (1 + g[:, 0, 0]) + g[:, 0, 1])
-        for i, blk in enumerate(self.blocks):
-            _, ctx_in = _pool(y, h)
-            y = blk(y, ctx_in, g[:, 1 + 2 * i : 3 + 2 * i])
+        y = self.suit_work(suits, h, g)
+        if self.enc_out is not None:
+            y = F.relu(y * (1 + g[:, 0, 0]) + g[:, 0, 1])
         _, merge_in = _pool(y, h)
         z = F.relu(self.merge(merge_in) * (1 + gz[:, 0]) + gz[:, 1])
         f = F.relu(y + self.zproj(z).repeat_interleave(3, dim=0)[:, :, None])
+        if self.mix is not None:
+            f = F.relu(self.mix(f))
         suited = self.suit_policy(f) + torch.einsum("bocp,bcp->bop", dw, f) + self.pub_suit(yp)
         hp = self.honour_policy(z) + torch.einsum("bkh,bh->bk", dv, z) + self.pub_honour(zp)
         return self.slots(suited, hp, b)
@@ -244,11 +304,7 @@ class TwoTower(nn.Module):
         """
         ch, hh, nb, n_p = self.ch, self.hh, self.nb, self.n_p
         rest = self.n_p * HONOURS + len(self.hs)
-        macs = n_p * ch * 3 * 27 + rest * hh
-        macs += nb * (2 * ch * ch * 3 * 27 + (2 * ch + hh) * ch)
-        macs += (2 * ch + hh) * hh + hh * ch + ch * 4 * 27 + hh * self.n_out
-        macs += self.n_mod * ch * 27 + 2 * hh
-        mods = (
+        mods: list[nn.Module] = [
             self.stem,
             self.rest1,
             self.blocks,
@@ -256,8 +312,25 @@ class TwoTower(nn.Module):
             self.zproj,
             self.suit_policy,
             self.honour_policy,
-        )
-        return {"macs": macs, "params": sum(p.numel() for mod in mods for p in mod.parameters())}
+        ]
+        mods += [mod for mod in (self.enc_out, self.mix) if mod is not None]
+        params = sum(p.numel() for mod in mods for p in mod.parameters())
+        join = rest * hh + (2 * ch + hh) * hh + hh * ch + ch * 4 * 27 + hh * self.n_out + 2 * hh
+        if self.mix is not None:
+            join += ch * ch * 27
+        if self.split == "none":
+            macs = n_p * ch * 3 * 27 + nb * (2 * ch * ch * 3 * 27 + (2 * ch + hh) * ch)
+            return {"macs": macs + join + self.n_mod * ch * 27, "params": params}
+        # A split tower: `suit` is one suit's work, which can be kept; `join` runs for every hand.
+        if self.split == "suit":
+            suit = n_p * ch * 3 * 9 + nb * (2 * ch * ch * 3 * 9 + 2 * ch * ch)
+            suit += self.n_mod * ch * 9
+        else:
+            ec = self.ec
+            suit = len(self.own) * ec * 3 * 9 + nb * (2 * ec * ec * 3 * 9 + 2 * ec * ec)
+            suit += ec * ch * 9
+            join += ch * 27
+        return {"macs": 3 * suit + join, "suit": suit, "join": join, "params": params}
 
 
 def evaluate(model: TwoTower, rows: ss.Rows, ix: torch.Tensor) -> dict[str, Any]:
@@ -439,6 +512,56 @@ def selftest() -> None:
         got = TwoTower.slots(suited, net.honour_policy(z), b)
     assert torch.allclose(got, want, atol=1e-5), "the 134 slots differ from the lab network's"
     print(json.dumps({"slots": "ok"}))
+    for split, mix in (("suit", 0), ("static", 0), ("static", 1)):
+        print(json.dumps(split_check(split, mix)))
+
+
+def split_check(split: str, mix: int, seed: int = 7) -> dict[str, Any]:
+    """On random rows: a split hand tower's work on one suit ignores the other suits and the
+    honours; a static one's also ignores every public input. Returns the tower's sizes."""
+    torch.manual_seed(seed)
+    n = 4881
+    a = argparse.Namespace(
+        features="raw",
+        hand_channels=16,
+        hand_hidden=32,
+        hand_blocks=2,
+        pub_channels=96,
+        pub_blocks=4,
+        pub_hidden=256,
+        split=split,
+        enc_channels=24,
+        mix=mix,
+    )
+    model = TwoTower(a).eval()
+    with torch.no_grad():
+        for prm in (model.to_y, model.to_g):
+            nn.init.normal_(prm.weight, std=0.3)
+        for blk in model.blocks:
+            nn.init.normal_(blk.conv2.weight, std=0.3)
+    b, ch = 5, model.ch
+    x = torch.rand(b, n)
+    # A second set of rows that keeps only the middle suit's inputs: for a static tower the
+    # suit's own tiles and the drawn tile, for the other its unseen copies too.
+    planes = [model.hp[i] for i in model.own] if split == "static" else model.hp
+    same = [34 * p + t for p in planes for t in range(9, 18)]
+    x2 = torch.rand(b, n)
+    x2[:, same] = x[:, same]
+    with torch.no_grad():
+        yp, _ = model.public(x)
+        yp2 = model.public(x2)[0] if split == "static" else yp
+        work = []
+        for rows, pub in ((x, yp), (x2, yp2)):
+            g = model.to_y(pub)[:, : 2 * ch * model.n_mod]
+            g = g.reshape(b * 3, model.n_mod, 2, ch, SUIT_LEN)
+            suits, _ = model.hand_inputs(rows)
+            work.append(model.suit_work(suits, torch.zeros(b, model.hh), g))
+        out, out2 = model(x), model(x2)
+    mid = torch.arange(b * 3) % 3 == 1
+    assert torch.equal(work[0][mid], work[1][mid]), "a suit's work reads past its own inputs"
+    assert not torch.allclose(work[0][~mid], work[1][~mid]), "the suits' work ignores the hand"
+    assert out.shape == (b, 134) and not torch.allclose(out, out2)
+    return {"split": split, "mix": mix, **model.hand_side(), "apart": "ok"}
 
 
 # ---------------------------------------------------------------------------
@@ -483,6 +606,8 @@ def tensors(model: TwoTower) -> list[tuple[str, torch.Tensor]]:
 
 def export(model: TwoTower, path: str | Path) -> int:
     """Writes the pair `model` to `path`; returns the file's size in bytes."""
+    if model.split == "static" or model.mix is not None:
+        raise ValueError("the lab's Rust code reads the unsplit pair and the one split by suit")
     cfg = model.pub.cfg
     hp = {
         "channels": cfg.channels,
@@ -497,6 +622,8 @@ def export(model: TwoTower, path: str | Path) -> int:
         "hand_hidden": model.hh,
         "hand_blocks": model.nb,
     }
+    if model.split == "suit":
+        hp["hand_split"] = 1
     inputs = [
         ("features", 0, STATE_LEN),
         ("passed", STATE_LEN, cnn.PASSED_LEN),
@@ -585,7 +712,7 @@ def export_fit(out: Path, tag: str, path: Path, rows: int = 2000) -> None:
     check.write_text(json.dumps(res, indent=1), encoding="utf-8")
 
 
-def tiny(features: str = "all", seed: int = 0) -> TwoTower:
+def tiny(features: str = "all", seed: int = 0, split: str = "none") -> TwoTower:
     """A small pair with random weights, for tests."""
     torch.manual_seed(seed)
     raw = features == "raw"
@@ -593,10 +720,11 @@ def tiny(features: str = "all", seed: int = 0) -> TwoTower:
         features=features,
         hand_channels=4 if raw else 5,
         hand_hidden=6 if raw else 7,
-        hand_blocks=1 if raw else 2,
+        hand_blocks=1 if raw and split == "none" else 2,
         pub_channels=6,
         pub_blocks=1 if raw else 2,
         pub_hidden=8,
+        split=split,
     )
     model = TwoTower(a).eval()
     with torch.no_grad():
@@ -626,14 +754,14 @@ def made_up_rows(n: int, own: list[int], rng: np.random.Generator) -> np.ndarray
 
 
 def fixture(out: Path, rows: int = 4, seed: int = 0) -> None:
-    """Two small pairs with random weights (`all` and `raw` hand inputs) and PyTorch's scores
-    for `rows` made-up input rows each."""
+    """Three small pairs with random weights (`all` and `raw` hand inputs, and a `raw` one split
+    by suit) and PyTorch's scores for `rows` made-up input rows each."""
     out.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(seed)
     pairs = {}
-    for features in ("all", "raw"):
-        model = tiny(features, seed)
-        name = f"pair-tiny-{features}.mjnn"
+    for kind in ("all", "raw", "suit"):
+        model = tiny("raw", seed, split="suit") if kind == "suit" else tiny(kind, seed)
+        name = f"pair-tiny-{kind}.mjnn"
         export(model, out / name)
         own = own_inputs(model)
         x = made_up_rows(rows, own, rng)
@@ -649,15 +777,19 @@ def fixture(out: Path, rows: int = 4, seed: int = 0) -> None:
                     "scores": [float(v) for v in scores[r]],
                 }
             )
-        pairs[features] = {
+        side = model.hand_side()
+        pairs[kind] = {
             "file": name,
             "hand": own,
-            "work": model.hand_side()["macs"],
+            "work": side["macs"],
             "rows": recs,
         }
+        if kind == "suit":
+            # What one suit's work costs, and what every guessed hand pays after it.
+            pairs[kind].update(suit=side["suit"], join=side["join"])
     data = {"marks": ss.MARKS.tolist(), "hidden": hidden_inputs().tolist(), "pairs": pairs}
     (out / "pair-tiny.json").write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
-    print(f"written {out / 'pair-tiny-all.mjnn'}, pair-tiny-raw.mjnn and pair-tiny.json")
+    print(f"written {out}: three pair-tiny-<kind>.mjnn files and pair-tiny.json")
 
 
 def main() -> None:
@@ -673,6 +805,9 @@ def main() -> None:
     ap.add_argument("--hand-channels", type=int, default=8)
     ap.add_argument("--hand-hidden", type=int, default=16)
     ap.add_argument("--hand-blocks", type=int, default=1)
+    ap.add_argument("--split", choices=["none", "suit", "static"], default="none")
+    ap.add_argument("--enc-channels", type=int, default=0, help="--split static: the encoder")
+    ap.add_argument("--mix", type=int, default=0, help="1: a layer for each tile after the join")
     ap.add_argument("--pub-channels", type=int, default=96)
     ap.add_argument("--pub-blocks", type=int, default=4)
     ap.add_argument("--pub-hidden", type=int, default=256)

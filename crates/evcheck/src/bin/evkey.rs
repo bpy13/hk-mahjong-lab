@@ -47,7 +47,9 @@
 //! part runs once for a seen choice and its small hand part for every guessed
 //! hand; `net` still plays every move. A file then says `"seat_pair": true`
 //! (`run`: in each half), and the run's last line counts the guessed hands
-//! priced and the public part's runs.
+//! priced and the public part's runs. For a pair split by suit (plan Task 84)
+//! each thread keeps the hand part's work on single suits, and the last line
+//! also counts how often a suit was worked.
 //! `run` makes the key. For each position and each of `halves` halves it draws
 //! every other seat's hands (`islands` runs of a population of `n`, each run
 //! counted by the whole weight it found), joins one hand of each seat as often
@@ -934,7 +936,11 @@ fn pairs(seat: Option<&Model>) -> bool {
 /// The last line of a run whose seats priced with a network in two parts.
 fn pair_line(seat: Option<&Model>) {
     if let Some((hands, publics)) = seat.and_then(Model::pair_counts) {
-        eprintln!("pair: {hands} guessed hands priced, {publics} runs of the public part");
+        let suits = match seat.and_then(Model::pair_suit_runs) {
+            Some(n) => format!(", {n} runs of a suit's work"),
+            None => String::new(),
+        };
+        eprintln!("pair: {hands} guessed hands priced, {publics} runs of the public part{suits}");
     }
 }
 

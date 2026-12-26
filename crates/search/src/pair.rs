@@ -18,12 +18,22 @@
 //! Neither part reads how another seat threw a tile (the owner's ruling,
 //! 2026-11-20): the file's mask zeroes those inputs with the hand's.
 //!
+//! A pair may be **split by suit** (plan Task 84). Its hand part then works on
+//! each suit apart: a layer reads that suit's own inputs, the public scales of
+//! that suit and the suit's own summary, and the three suits are joined once at
+//! the end. A suit's work then depends only on the seen choice and that suit's
+//! inputs, so a caller can keep it ([`PairNet::suit_key`],
+//! [`PairNet::suit_work`], [`PairNet::join`]): a guessed hand that differs from
+//! an earlier one in one suit pays for that suit and the join.
+//!
 //! Trained in PyTorch and written by `experiments/two_tower.py` (`TwoTower`,
 //! `export`), which also documents the layers.
 //!
 //! **File**: MJNN version 3 with the architecture name [`ARCH`]: the trunk's own
 //! input slices, one output slice `policy` (134 values), the suit-shared CNN's
-//! hyper-parameters and `hand_channels`, `hand_hidden` and `hand_blocks`, the
+//! hyper-parameters and `hand_channels`, `hand_hidden` and `hand_blocks` (and
+//! `hand_split` 1 for a pair split by suit, whose `blocks.<i>.ctx` read a
+//! suit's own summary of `2 x hand_channels` numbers), the
 //! CNN's tensors under their own names, and under `pair.`: `keep` (1 for an
 //! input the public part reads), `reads` (1 for each of the 26 feature planes
 //! and 49 feature scalars the hand part reads, then 1 if it reads the seat's own
@@ -76,6 +86,8 @@ pub struct PairNet {
     scalars: Vec<usize>,
     /// Channels of the hand part.
     ch: usize,
+    /// Whether the hand part works on each suit apart (see the module docs).
+    split: bool,
     stem: Conv,
     rest1: Dense,
     blocks: Vec<HandBlock>,
@@ -155,6 +167,11 @@ impl PairNet {
             get("hand_hidden")?,
             get("hand_blocks")?,
         );
+        let split = match hp.get("hand_split").copied().unwrap_or(0) {
+            0 => false,
+            1 => true,
+            v => return Err(format!("hyper-parameter hand_split is {v}, not 0 or 1")),
+        };
         let (c, m) = (body.channels(), body.merge_len());
 
         let keep = t.take("pair.keep", &[body.input_len()])?;
@@ -199,10 +216,13 @@ impl PairNet {
         let to_y = point("pair.to_y", 2 * ch * mods + 4 * ch, c)?;
         let pub_suit = point("pair.pub_suit", 4, c)?;
         let np = planes.len();
+        // A split pair's block reads the suit's own summary; the other one's
+        // reads all three suits' and the honour side.
+        let ctx_in = if split { 2 * ch } else { 2 * ch + hh };
         let mut blocks = Vec::with_capacity(nb);
         for i in 0..nb {
             blocks.push(HandBlock {
-                ctx: t.dense(&format!("pair.blocks.{i}.ctx"), ch, 2 * ch + hh)?,
+                ctx: t.dense(&format!("pair.blocks.{i}.ctx"), ch, ctx_in)?,
                 conv1: t.conv(&format!("pair.blocks.{i}.conv1"), ch, ch, KERNEL)?,
                 conv2: t.conv(&format!("pair.blocks.{i}.conv2"), ch, ch, KERNEL)?,
             });
@@ -225,6 +245,7 @@ impl PairNet {
             planes,
             scalars,
             ch,
+            split,
         };
         if let Some(extra) = t.left() {
             return Err(format!("unexpected tensor {extra}"));
@@ -264,21 +285,47 @@ impl PairNet {
         out
     }
 
-    /// Multiply-adds of the hand part for one guessed hand: its own layers, one
-    /// output layer (the public change is summed in once for a seen choice) and
-    /// the scales (`two_tower.TwoTower.hand_side`).
+    /// Whether the hand part works on each suit apart (see the module docs).
+    pub fn is_split(&self) -> bool {
+        self.split
+    }
+
+    /// Multiply-adds of the hand part for one guessed hand with nothing kept:
+    /// its own layers, one output layer (the public change is summed in once
+    /// for a seen choice) and the scales (`two_tower.TwoTower.hand_side`).
     pub fn hand_work(&self) -> usize {
+        if let Some(suit) = self.suit_size() {
+            return 3 * suit + self.join_size();
+        }
         let (ch, hh, nb) = (self.ch, self.rest1.out, self.blocks.len());
         let np = self.planes.len();
         let cells = 3 * SUIT_LEN;
         np * ch * KERNEL * cells
-            + self.rest1.inp * hh
             + nb * (2 * ch * ch * KERNEL * cells + (2 * ch + hh) * ch)
+            + (1 + 2 * nb) * ch * cells
+            + self.join_size()
+    }
+
+    /// For a pair split by suit: the multiply-adds of one suit's work
+    /// ([`Self::suit_work`]), which a caller can keep.
+    pub fn suit_size(&self) -> Option<usize> {
+        let (ch, nb, np) = (self.ch, self.blocks.len(), self.planes.len());
+        self.split.then(|| {
+            np * ch * KERNEL * SUIT_LEN
+                + nb * (2 * ch * ch * KERNEL * SUIT_LEN + 2 * ch * ch)
+                + (1 + 2 * nb) * ch * SUIT_LEN
+        })
+    }
+
+    /// The multiply-adds every guessed hand pays after the suits' work: the
+    /// honour side, the merge and one output layer ([`Self::join`]).
+    pub fn join_size(&self) -> usize {
+        let (ch, hh) = (self.ch, self.rest1.out);
+        self.rest1.inp * hh
             + (2 * ch + hh) * hh
             + hh * ch
-            + ch * 4 * cells
+            + ch * 4 * 3 * SUIT_LEN
             + hh * HONOUR_POLICY
-            + (1 + 2 * nb) * ch * cells
             + 2 * hh
     }
 
@@ -380,74 +427,174 @@ impl PairNet {
     /// Panics unless `input` has [`Self::input_len`] numbers.
     pub fn price(&self, input: &[f32], handed: &Handed) -> Vec<f32> {
         assert_eq!(input.len(), self.keep.len(), "the pair's input row");
-        let (ch, hh, np) = (self.ch, self.rest1.out, self.planes.len());
-        let cells = 3 * SUIT_LEN;
-        let pad = KERNEL / 2;
-        // After layer `m`, suit `s`: scale and shift, then ReLU.
-        let film = |m: usize, s: usize, v: &mut [f32]| {
-            let at = (m * cells + s * SUIT_LEN) * ch;
-            let (a, b) = (&handed.scale[at..], &handed.shift[at..]);
-            for (j, x) in v.iter_mut().enumerate() {
-                *x = (*x * a[j] + b[j]).max(0.0);
-            }
+        let h = self.honours(input, handed);
+        let y: [Vec<f32>; 3] = if self.split {
+            std::array::from_fn(|s| self.suit_alone(input, handed, s))
+        } else {
+            self.suits_together(input, handed, &h)
         };
+        self.finish(handed, &h, [&y[0], &y[1], &y[2]])
+    }
 
-        // The honour side's first layer.
+    /// For a pair split by suit: the bits of the inputs the hand part reads of
+    /// suit `s` (0 to 2), plane by plane. With the seen choice and `s` they
+    /// name that suit's work ([`Self::suit_work`]).
+    ///
+    /// # Panics
+    /// Panics unless `input` has [`Self::input_len`] numbers and `s` is a suit.
+    pub fn suit_key(&self, input: &[f32], s: usize) -> Vec<u32> {
+        assert_eq!(input.len(), self.keep.len(), "the pair's input row");
+        assert!(s < 3, "suit {s}");
+        let mut key = Vec::with_capacity(self.planes.len() * SUIT_LEN);
+        for &at in &self.planes {
+            let from = at + s * SUIT_LEN;
+            key.extend(input[from..from + SUIT_LEN].iter().map(|v| v.to_bits()));
+        }
+        key
+    }
+
+    /// For a pair split by suit: the hand part's work on suit `s` of the
+    /// guessed hand of `input`, before the suits are joined. It reads only
+    /// the inputs of [`Self::suit_key`] and what the public part handed over,
+    /// so two guessed hands with the same key at one seen choice share it.
+    ///
+    /// # Panics
+    /// Panics if the pair is not split by suit, unless `input` has
+    /// [`Self::input_len`] numbers, or unless `s` is a suit.
+    pub fn suit_work(&self, input: &[f32], handed: &Handed, s: usize) -> Vec<f32> {
+        assert!(self.split, "an unsplit pair's suits work together");
+        assert_eq!(input.len(), self.keep.len(), "the pair's input row");
+        assert!(s < 3, "suit {s}");
+        self.suit_alone(input, handed, s)
+    }
+
+    /// For a pair split by suit: the scores of [`Self::price`] from the three
+    /// suits' work `y` ([`Self::suit_work`], in suit order), bit for bit.
+    ///
+    /// # Panics
+    /// Panics if the pair is not split by suit, unless `input` has
+    /// [`Self::input_len`] numbers, or unless each part of `y` is a suit's work.
+    pub fn join(&self, input: &[f32], handed: &Handed, y: [&[f32]; 3]) -> Vec<f32> {
+        assert!(self.split, "an unsplit pair's suits work together");
+        assert_eq!(input.len(), self.keep.len(), "the pair's input row");
+        for ys in y {
+            assert_eq!(ys.len(), SUIT_LEN * self.ch, "a suit's work");
+        }
+        let h = self.honours(input, handed);
+        self.finish(handed, &h, y)
+    }
+
+    /// The honour side's first layer for the guessed hand of `input`.
+    fn honours(&self, input: &[f32], handed: &Handed) -> Vec<f32> {
         let mut rest = Vec::with_capacity(self.rest1.inp);
         for &at in &self.planes {
             rest.extend_from_slice(&input[at + 3 * SUIT_LEN..at + NUM_KINDS]);
         }
         rest.extend(self.scalars.iter().map(|&i| input[i]));
-        let mut h = vec![0.0f32; hh];
+        let mut h = vec![0.0f32; self.rest1.out];
         self.rest1.apply(&rest, &mut h, false);
         for (j, v) in h.iter_mut().enumerate() {
             *v = (*v * handed.h_scale[j] + handed.h_shift[j]).max(0.0);
         }
+        h
+    }
 
-        // Stem, per suit (shared weights).
-        let padded = |inp: usize| (SUIT_LEN + KERNEL - 1) * inp;
-        let mut buf = vec![0.0f32; padded(np.max(ch))];
+    /// After layer `m` of suit `s`: the public scale and shift, then ReLU.
+    fn film(&self, handed: &Handed, m: usize, s: usize, v: &mut [f32]) {
+        let at = (m * 3 * SUIT_LEN + s * SUIT_LEN) * self.ch;
+        let (a, b) = (&handed.scale[at..], &handed.shift[at..]);
+        for (j, x) in v.iter_mut().enumerate() {
+            *x = (*x * a[j] + b[j]).max(0.0);
+        }
+    }
+
+    /// The stem on suit `s` (shared weights), scaled: into `ys`.
+    fn stem_suit(&self, input: &[f32], handed: &Handed, s: usize, w: &mut Work, ys: &mut [f32]) {
+        let np = self.planes.len();
+        let pad = KERNEL / 2;
+        let b = &mut w.buf[..(SUIT_LEN + KERNEL - 1) * np];
+        b.fill(0.0);
+        for i in 0..SUIT_LEN {
+            for (q, &at) in self.planes.iter().enumerate() {
+                b[(pad + i) * np + q] = input[at + s * SUIT_LEN + i];
+            }
+        }
+        self.stem.apply(b, SUIT_LEN, ys);
+        self.film(handed, 0, s, ys);
+    }
+
+    /// Residual block `n` on suit `s`, in place in `ys`; `w.ctx` holds the
+    /// block's context, already through its context layer.
+    fn block_suit(&self, n: usize, handed: &Handed, s: usize, w: &mut Work, ys: &mut [f32]) {
+        let (ch, pad) = (self.ch, KERNEL / 2);
+        let blk = &self.blocks[n];
+        let b = &mut w.buf[..(SUIT_LEN + KERNEL - 1) * ch];
+        b.fill(0.0);
+        for i in 0..SUIT_LEN {
+            for j in 0..ch {
+                b[(pad + i) * ch + j] = (ys[i * ch + j] + w.ctx[j]).max(0.0);
+            }
+        }
+        blk.conv1.apply(b, SUIT_LEN, &mut w.t1);
+        self.film(handed, 1 + 2 * n, s, &mut w.t1);
+        b[pad * ch..(pad + SUIT_LEN) * ch].copy_from_slice(&w.t1);
+        blk.conv2.apply(b, SUIT_LEN, &mut w.t2);
+        for (v, d) in ys.iter_mut().zip(&w.t2) {
+            *v += d;
+        }
+        self.film(handed, 2 + 2 * n, s, ys);
+    }
+
+    /// The scratch space of the hand part's layers.
+    fn work(&self) -> Work {
+        let (ch, np) = (self.ch, self.planes.len());
+        Work {
+            buf: vec![0.0f32; (SUIT_LEN + KERNEL - 1) * np.max(ch)],
+            ctx: vec![0.0f32; ch],
+            t1: vec![0.0f32; SUIT_LEN * ch],
+            t2: vec![0.0f32; SUIT_LEN * ch],
+        }
+    }
+
+    /// An unsplit pair's stem and blocks: every block's context reads all
+    /// three suits and the honour side `h`.
+    fn suits_together(&self, input: &[f32], handed: &Handed, h: &[f32]) -> [Vec<f32>; 3] {
+        let ch = self.ch;
+        let mut w = self.work();
         let mut y: [Vec<f32>; 3] = std::array::from_fn(|_| vec![0.0f32; SUIT_LEN * ch]);
         for (s, ys) in y.iter_mut().enumerate() {
-            let b = &mut buf[..padded(np)];
-            b.fill(0.0);
-            for i in 0..SUIT_LEN {
-                for (q, &at) in self.planes.iter().enumerate() {
-                    b[(pad + i) * np + q] = input[at + s * SUIT_LEN + i];
-                }
-            }
-            self.stem.apply(b, SUIT_LEN, ys);
-            film(0, s, ys);
+            self.stem_suit(input, handed, s, &mut w, ys);
         }
-
-        // Residual blocks with the cross-suit context.
-        let mut ctx = vec![0.0f32; ch];
-        let mut t1 = vec![0.0f32; SUIT_LEN * ch];
-        let mut t2 = vec![0.0f32; SUIT_LEN * ch];
         for (n, blk) in self.blocks.iter().enumerate() {
-            blk.ctx.apply(&pool(&y, &h, ch), &mut ctx, false);
+            let all = pool([&y[0], &y[1], &y[2]], h, ch);
+            blk.ctx.apply(&all, &mut w.ctx, false);
             for (s, ys) in y.iter_mut().enumerate() {
-                let b = &mut buf[..padded(ch)];
-                b.fill(0.0);
-                for i in 0..SUIT_LEN {
-                    for j in 0..ch {
-                        b[(pad + i) * ch + j] = (ys[i * ch + j] + ctx[j]).max(0.0);
-                    }
-                }
-                blk.conv1.apply(b, SUIT_LEN, &mut t1);
-                film(1 + 2 * n, s, &mut t1);
-                b[pad * ch..(pad + SUIT_LEN) * ch].copy_from_slice(&t1);
-                blk.conv2.apply(b, SUIT_LEN, &mut t2);
-                for (v, d) in ys.iter_mut().zip(&t2) {
-                    *v += d;
-                }
-                film(2 + 2 * n, s, ys);
+                self.block_suit(n, handed, s, &mut w, ys);
             }
         }
+        y
+    }
 
-        // Merge.
+    /// A split pair's stem and blocks on suit `s`: every block's context is
+    /// the suit's own summary.
+    fn suit_alone(&self, input: &[f32], handed: &Handed, s: usize) -> Vec<f32> {
+        let ch = self.ch;
+        let mut w = self.work();
+        let mut ys = vec![0.0f32; SUIT_LEN * ch];
+        self.stem_suit(input, handed, s, &mut w, &mut ys);
+        for (n, blk) in self.blocks.iter().enumerate() {
+            blk.ctx.apply(&own_pool(&ys, ch), &mut w.ctx, false);
+            self.block_suit(n, handed, s, &mut w, &mut ys);
+        }
+        ys
+    }
+
+    /// The scores from the suits' work `y` and the honour side `h`: the merge
+    /// and the output layer.
+    fn finish(&self, handed: &Handed, h: &[f32], y: [&[f32]; 3]) -> Vec<f32> {
+        let (ch, hh) = (self.ch, self.rest1.out);
         let mut z = vec![0.0f32; hh];
-        self.merge.apply(&pool(&y, &h, ch), &mut z, false);
+        self.merge.apply(&pool(y, h, ch), &mut z, false);
         for (j, v) in z.iter_mut().enumerate() {
             *v = (*v * handed.z_scale[j] + handed.z_shift[j]).max(0.0);
         }
@@ -497,9 +644,19 @@ impl PairNet {
     }
 }
 
+/// Scratch space of the hand part's layers ([`PairNet::work`]).
+struct Work {
+    /// A layer's padded input.
+    buf: Vec<f32>,
+    /// A block's context, through its context layer.
+    ctx: Vec<f32>,
+    t1: Vec<f32>,
+    t2: Vec<f32>,
+}
+
 /// The context input `[sum over suits, max over suits, h]` of each suit's mean
 /// over positions (`SuitCnn::pool`).
-fn pool(y: &[Vec<f32>; 3], h: &[f32], ch: usize) -> Vec<f32> {
+fn pool(y: [&[f32]; 3], h: &[f32], ch: usize) -> Vec<f32> {
     let pooled: [Vec<f32>; 3] = std::array::from_fn(|s| {
         let mut p = vec![0.0f32; ch];
         for i in 0..SUIT_LEN {
@@ -515,4 +672,21 @@ fn pool(y: &[Vec<f32>; 3], h: &[f32], ch: usize) -> Vec<f32> {
     ctx.extend((0..ch).map(|j| pooled[0][j].max(pooled[1][j]).max(pooled[2][j])));
     ctx.extend_from_slice(h);
     ctx
+}
+
+/// A suit's own summary: each channel's mean over the suit's nine tiles, then
+/// each channel's largest value (`two_tower._own_pool`).
+fn own_pool(ys: &[f32], ch: usize) -> Vec<f32> {
+    let mut out = vec![0.0f32; 2 * ch];
+    let (mean, top) = out.split_at_mut(ch);
+    top.fill(f32::NEG_INFINITY);
+    for i in 0..SUIT_LEN {
+        for j in 0..ch {
+            let v = ys[i * ch + j];
+            mean[j] += v;
+            top[j] = top[j].max(v);
+        }
+    }
+    mean.iter_mut().for_each(|v| *v /= SUIT_LEN as f32);
+    out
 }
