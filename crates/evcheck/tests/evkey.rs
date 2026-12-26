@@ -1,9 +1,10 @@
 //! `evkey cmd=carry` with its play-outs (plan 2026-11-16 Task 79): the hands
 //! carried from one decision to the next, each legal move played to the end on
 //! every joined layout, in a file of the key's shape; and a network that prices
-//! the lines apart from the one that plays. A tiny network stands in for both
-//! and the populations are small, to keep the debug build quick. No figure is
-//! read against a key here.
+//! the lines apart from the one that plays; and the option that prices the
+//! kinds of a kept draw (plan Task 81). A tiny network stands in for both and
+//! the populations are small, to keep the debug build quick. No figure is read
+//! against a key here.
 
 mod common;
 
@@ -65,6 +66,7 @@ fn carry_plays_its_layouts_in_the_keys_shape() {
         "split",
         &["play=1".to_string(), format!("seat_net={}", s(&net))],
     );
+    let priced = carry("priced", &["adapt=1".to_string()]);
     assert!(played.len() >= 3, "{} positions with hands", played.len());
 
     // (a hand's first decision has no seen choice to price: no call there)
@@ -77,6 +79,7 @@ fn carry_plays_its_layouts_in_the_keys_shape() {
         assert_eq!(v["win_legal"], false);
         assert_eq!(v["marks"], false);
         assert!(v.get("seat_net").is_none());
+        assert!(v.get("adapt").is_none());
         let halves = v["halves"].as_array().unwrap();
         assert_eq!(halves.len(), HALVES);
         for h in halves {
@@ -111,6 +114,15 @@ fn carry_plays_its_layouts_in_the_keys_shape() {
         {
             assert_eq!(x["hands"], y["hands"]);
             assert_eq!(x["points"], y["points"]);
+        }
+    }
+    // A step that prices the kinds of a kept draw says so, and still writes
+    // whole layouts.
+    assert!(priced.len() >= 3, "{} positions with hands", priced.len());
+    for v in &priced {
+        assert_eq!(v["adapt"], true);
+        for h in v["halves"].as_array().unwrap() {
+            assert_eq!(h["hands"].as_array().unwrap().len(), LAYOUTS);
         }
     }
     let _ = std::fs::remove_dir_all(&dir);

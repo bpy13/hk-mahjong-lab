@@ -57,6 +57,14 @@
 //! ([`Factors`]), so only the new choices cost a look at the model. It is an
 //! experiment for the review, not part of the answer key.
 //!
+//! A seat that throws a tile from its hand keeps the tile it drew, and
+//! nothing says which kind that was. By default the step draws it by the
+//! copies still unseen; most such draws do not fit the throw, and the line
+//! then counts for little. With [`Seat::adapt`] the step asks the model about
+//! every kind first and draws the kind by its copies times the chance of what
+//! the seat chose with it in hand. Either way the line's count is divided by
+//! the chance of the kind drawn, so the counts mean the same.
+//!
 //! # Three seats together
 //!
 //! Hands drawn seat by seat ignore that the seats share the tiles.
@@ -617,6 +625,13 @@ pub struct Seat<'a> {
     /// seat down to one concealed tile can need millions, each a network call
     /// or more. `usize::MAX` (the default): no cap.
     pub list_cap: usize,
+    /// Whether [`Seat::carry`] prices a hidden draw that the hand does not
+    /// need for what the seat gives up next: every kind the draw may have
+    /// brought is weighed by the seat's choices up to its next draw, and the
+    /// kind is drawn by those weights (module docs, "From one decision to the
+    /// next"). `false` (the default): such a draw takes a kind by the copies
+    /// still unseen alone.
+    pub adapt: bool,
 }
 
 /// What identifies a turn factor in the cache: the item, the hand, the tile
@@ -687,6 +702,7 @@ impl<'a> Seat<'a> {
             stats: SeatStats::default(),
             look: 1,
             list_cap: usize::MAX,
+            adapt: false,
         }
     }
 
@@ -709,6 +725,7 @@ impl<'a> Seat<'a> {
             stats: SeatStats::default(),
             look: 1,
             list_cap: usize::MAX,
+            adapt: false,
         }
     }
 
@@ -1412,6 +1429,14 @@ pub struct PopStats {
     /// mean weights the stages brought in. Its mean over runs is exact, so
     /// runs of one seat are put together each by this weight.
     pub log_z: f64,
+    /// [`Seat::carry`] only. The lines that lived through the step in which
+    /// the seat drew out of sight and then gave a tile up; those of them
+    /// whose hand held that tile before the draw (the others must have drawn
+    /// it); and the share of the first kind's summed counts that the second
+    /// kind had after the step, before any drawing again.
+    pub thrown: usize,
+    pub held: usize,
+    pub held_weight: f64,
 }
 
 #[derive(Clone)]
@@ -2568,9 +2593,12 @@ impl<'a> Seat<'a> {
     /// sure (no other kind would let the line live), and where it is two
     /// short the line ends there. Without that a line seldom holds the tile a
     /// seat draws and throws at once, and a record that does not say how a
-    /// discard was thrown would end nearly every line at each discard. The
-    /// line then counts by what the new choices and the newly seen tiles make
-    /// of it. While at least the share [`PopCfg::ess`] of `cfg.n` stays
+    /// discard was thrown would end nearly every line at each discard. With
+    /// [`Seat::adapt`] a draw the hand is not short of takes its kind by the
+    /// copies times the chance of the seat's choices with that kind in hand,
+    /// up to its next draw. The line then counts by what the new choices and
+    /// the newly seen tiles make of it. While at least the share
+    /// [`PopCfg::ess`] of `cfg.n` stays
     /// effective, the lines go on with their counts. Below that they are
     /// drawn again by their counts and moved under the whole target, as the
     /// hands of [`Seat::population`] are: `replace`, `retime` and `swap` tries
@@ -2600,6 +2628,9 @@ impl<'a> Seat<'a> {
             like: f64,
             deal: TileCounts,
             lw: f64,
+            /// Whether the hand held what the seat gave up after its last
+            /// hidden draw of the step (`None`: no such draw).
+            held: Option<bool>,
         }
         let base = self.base;
         let script = &base.scripts[self.seat];
@@ -2670,6 +2701,7 @@ impl<'a> Seat<'a> {
             let mut newest: Vec<u8> = Vec::new();
             let mut lq = 0.0f64;
             let mut alive = true;
+            let mut held = None;
             for (j, op) in fresh.iter().enumerate() {
                 match *op {
                     Op::Draw { known: Some(t), .. } => {
@@ -2702,6 +2734,9 @@ impl<'a> Seat<'a> {
                             alive = false;
                             break;
                         }
+                        if !soon[j].is_empty() {
+                            held = Some(short == 0);
+                        }
                         let pick = if short == 1 {
                             // Only this kind lets the line live: chance 1.
                             if w[forced] <= 0 {
@@ -2709,6 +2744,66 @@ impl<'a> Seat<'a> {
                                 break;
                             }
                             forced
+                        } else if self.adapt {
+                            // Every kind the draw may have brought, weighed by
+                            // its copies and by what the seat chose with it in
+                            // hand before it drew again. The line's count is
+                            // divided by the chance of the kind drawn, as below.
+                            let at = old.len() + j;
+                            let mut price = [f64::NEG_INFINITY; NUM_KINDS];
+                            let mut top = f64::NEG_INFINITY;
+                            for (kind, &copies) in w.iter().enumerate() {
+                                if copies <= 0 {
+                                    continue;
+                                }
+                                let t = Tile::from_index(kind as u8);
+                                let mut cur = h;
+                                cur.add(t);
+                                let mut f = (copies as f64).ln();
+                                for op in &fresh[j + 1..] {
+                                    match *op {
+                                        Op::Draw { .. } => break,
+                                        Op::Turn { item, draw } => {
+                                            let drawn = (draw == Some(at)).then_some(t);
+                                            f += self.own_factor(item, &cur, drawn);
+                                        }
+                                        Op::Give(g) => {
+                                            if cur[g] == 0 {
+                                                f = f64::NEG_INFINITY;
+                                            } else {
+                                                cur.remove(g);
+                                            }
+                                        }
+                                        Op::Window { item } => f += self.window_factor(item, &cur),
+                                    }
+                                    if f == f64::NEG_INFINITY {
+                                        break;
+                                    }
+                                }
+                                price[kind] = f;
+                                top = top.max(f);
+                            }
+                            if top == f64::NEG_INFINITY {
+                                // No kind lets the line live.
+                                alive = false;
+                                break;
+                            }
+                            let share: Vec<f64> = price.iter().map(|&f| (f - top).exp()).collect();
+                            let sum: f64 = share.iter().sum();
+                            let mut x = rng.gen::<f64>() * sum;
+                            let mut pick = usize::MAX;
+                            for (kind, &s) in share.iter().enumerate() {
+                                if s <= 0.0 {
+                                    continue;
+                                }
+                                pick = kind;
+                                if x < s {
+                                    break;
+                                }
+                                x -= s;
+                            }
+                            lq += (share[pick] / sum).ln();
+                            pick
                         } else {
                             let sum: i32 = w.iter().sum();
                             if sum <= 0 {
@@ -2759,6 +2854,7 @@ impl<'a> Seat<'a> {
                 like: ev.like,
                 deal: ev.cur,
                 lw: k.lw + step,
+                held,
             });
         }
         if ups.is_empty() {
@@ -2775,6 +2871,20 @@ impl<'a> Seat<'a> {
         let (s1, s2) = w.iter().fold((0.0, 0.0), |a, &x| (a.0 + x, a.1 + x * x));
         let eff = s1 * s1 / s2;
         stats.min_ess = eff;
+        let (mut thrown_w, mut held_w) = (0.0, 0.0);
+        for (u, &x) in ups.iter().zip(&w) {
+            if let Some(h) = u.held {
+                stats.thrown += 1;
+                thrown_w += x;
+                if h {
+                    stats.held += 1;
+                    held_w += x;
+                }
+            }
+        }
+        if thrown_w > 0.0 {
+            stats.held_weight = held_w / thrown_w;
+        }
 
         let mut pop: Vec<Up> = ups;
         if eff < cfg.ess * n as f64 || pop.len() > n {

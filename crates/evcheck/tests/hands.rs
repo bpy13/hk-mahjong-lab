@@ -1746,3 +1746,366 @@ fn carried_step_counts() {
         "only {drawn} seats with a hidden draw and {still} without checked"
     );
 }
+
+#[test]
+fn a_priced_draw_counts_a_line_as_a_blind_draw_does() {
+    priced_draw_counts();
+}
+
+#[test]
+fn a_priced_draw_counts_a_line_without_the_mark() {
+    // The same with records that do not say how a discard was thrown.
+    MARKS.with(|m| m.set(false));
+    priced_draw_counts();
+}
+
+/// For a line that holds `h` before the steps `fresh` (the script from index
+/// `first` on, with one hidden draw), the chance of each kind for that draw:
+/// by the copies alone, and by the copies times the model's chance of what
+/// the seat chose with the kind in hand before it drew again
+/// (`Seat::adapt`). Worked out here a second time. `None`: the hand lacks a
+/// tile of what the seat gives up before it draws again, so the step has no
+/// kind to choose, or no kind is open.
+fn kept_draw_chances(
+    seat: &mut Seat,
+    fresh: &[Op],
+    first: usize,
+    unseen: &TileCounts,
+    h: &TileCounts,
+) -> Option<([f64; NUM_KINDS], [f64; NUM_KINDS])> {
+    let mut hand = *h;
+    let mut at = None;
+    for (j, op) in fresh.iter().enumerate() {
+        match *op {
+            Op::Draw {
+                known: None, not, ..
+            } => {
+                at = Some((j, not));
+                break;
+            }
+            Op::Draw { known: Some(x), .. } => hand.add(x),
+            Op::Give(x) => {
+                if hand[x] == 0 {
+                    return None;
+                }
+                hand.remove(x);
+            }
+            _ => {}
+        }
+    }
+    let (j, not) = at?;
+    let mut need = [0u8; NUM_KINDS];
+    for op in &fresh[j + 1..] {
+        match *op {
+            Op::Draw { .. } => break,
+            Op::Give(x) => need[x.index() as usize] += 1,
+            _ => {}
+        }
+    }
+    if (0..NUM_KINDS).any(|k| need[k] > hand.0[k]) {
+        return None;
+    }
+    // The copies open to the draw: hidden now and not in the hand, those the
+    // seat gave up afterwards counted in.
+    let skip = not.map(|x| x.index() as usize);
+    let mut copies = [0.0f64; NUM_KINDS];
+    for (k, c) in copies.iter_mut().enumerate() {
+        let given = fresh[j + 1..]
+            .iter()
+            .filter(|op| matches!(op, Op::Give(x) if x.index() as usize == k))
+            .count() as i32;
+        if skip != Some(k) && hand.0[k] < 4 {
+            *c = (unseen.0[k] as i32 + given - hand.0[k] as i32).max(0) as f64;
+        }
+    }
+    let total: f64 = copies.iter().sum();
+    if total == 0.0 {
+        return None;
+    }
+    let mut price = [0.0f64; NUM_KINDS];
+    for k in 0..NUM_KINDS {
+        if copies[k] == 0.0 {
+            continue;
+        }
+        let t = Tile::from_index(k as u8);
+        let mut cur = hand;
+        cur.add(t);
+        let mut f = copies[k];
+        for op in &fresh[j + 1..] {
+            match *op {
+                Op::Draw { .. } => break,
+                Op::Turn { item, draw } => {
+                    let drawn = (draw == Some(first + j)).then_some(t);
+                    f *= seat.own_factor(item, &cur, drawn).exp();
+                }
+                Op::Give(x) => {
+                    if cur[x] == 0 {
+                        f = 0.0;
+                        break;
+                    }
+                    cur.remove(x);
+                }
+                Op::Window { item } => f *= seat.window_factor(item, &cur).exp(),
+            }
+        }
+        price[k] = f;
+    }
+    let sum: f64 = price.iter().sum();
+    if sum == 0.0 {
+        return None;
+    }
+    Some((copies.map(|c| c / total), price.map(|f| f / sum)))
+}
+
+fn priced_draw_counts() {
+    // `Seat::adapt`: where a seat kept the tile it drew, the step draws the
+    // kind by its copies times the model's chance of what the seat chose with
+    // it in hand, and divides the line's count by the chance of the kind
+    // drawn. So a line that took a kind counts, times that chance, what it
+    // counts times the blind draw's chance in a step that draws by the copies
+    // alone; the tests above tie that step to the whole weight of a hand.
+    // Both chances are worked out here a second time. A kind the blind step
+    // lets live has a price, and the priced step takes each kind as often as
+    // its price says. Where no draw follows the hidden one, the price covers
+    // every new choice, and no line ends after its draw.
+    //
+    // The step also says how many of its lines held the tile their seat threw
+    // before they drew, and what share of the counts those lines have
+    // (`PopStats::held`): that is counted here a second time from the lines
+    // it returns.
+    let m = model(7, 1.0);
+    let (mut seats, mut same, mut often, mut mixed) = (0, 0, 0, 0);
+    for p in (0u64..4000).filter_map(|h| draw_position(&m, 19, h, 30)) {
+        if seats >= 8 && same >= 80 && often >= 4 && (mixed >= 3 || MARKS.with(|m| m.get())) {
+            break;
+        }
+        if p.discards < 6 || p.discards > 24 {
+            // Short hands: the test build is slow.
+            continue;
+        }
+        let new = record(&p);
+        let obs = new.observer;
+        let cuts = earlier_choices(RuleSet::default(), &p.wall, &p.actions, obs);
+        let Some(old) = cuts
+            .iter()
+            .rev()
+            .find_map(|&c| Record::new(RuleSet::default(), &p.wall, &p.actions[..c]).ok())
+        else {
+            continue;
+        };
+        let old = if MARKS.with(|m| m.get()) {
+            old
+        } else {
+            old.without_marks()
+        };
+        let mut rng = ChaCha8Rng::seed_from_u64(p.id as u64);
+        let (Ok(base_old), Ok(base_new)) = (Base::new(&old, &mut rng), Base::new(&new, &mut rng))
+        else {
+            continue;
+        };
+        let (unseen_old, unseen_new) = (unseen_now(&old), unseen_now(&new));
+        for s in others(&new) {
+            let (was, now) = (&base_old.scripts[s], &base_new.scripts[s]);
+            if now.len() < was.len() || now[..was.len()] != was[..] {
+                continue;
+            }
+            let fresh = &now[was.len()..];
+            let hidden: Vec<usize> = (0..fresh.len())
+                .filter(|&j| matches!(fresh[j], Op::Draw { known: None, .. }))
+                .collect();
+            if hidden.len() != 1 {
+                continue;
+            }
+            let last = !fresh[hidden[0] + 1..]
+                .iter()
+                .any(|op| matches!(op, Op::Draw { .. }));
+            let guide_old = Guide::from(HandDist::prior(&unseen_old, base_old.size[s]).unwrap());
+            let guide = Guide::from(HandDist::prior(&unseen_new, base_new.size[s]).unwrap());
+            let mut seat_old = Seat::new(&old, &m, &base_old, s);
+            let Some((lines, _)) = seat_old.population(&guide_old, &unseen_old, &QUICK, &mut rng)
+            else {
+                continue;
+            };
+            let mut blind = Seat::new(&new, &m, &base_new, s);
+            let mut priced = Seat::new(&new, &m, &base_new, s);
+            priced.adapt = true;
+            // What the seat gave up after the draw.
+            let mut gave = TileCounts([0; NUM_KINDS]);
+            for op in &fresh[hidden[0] + 1..] {
+                if let Op::Give(x) = *op {
+                    gave.add(x);
+                }
+            }
+            if last && gave.total() > 0 {
+                let all: Vec<Kept> = lines.iter().map(|l| Kept::new(l, 0.0)).collect();
+                let whole = PopCfg {
+                    n: all.len(),
+                    replace: 0,
+                    retime: 0,
+                    ess: 0.0,
+                    last: 0,
+                    steps: 60,
+                    swap: 0,
+                };
+                if let Some((out, w, st)) = blind.carry(
+                    &all,
+                    was,
+                    &unseen_old,
+                    &unseen_new,
+                    &guide,
+                    &whole,
+                    &mut rng,
+                ) {
+                    let top = w.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                    let (mut held, mut sum, mut part) = (0, 0.0, 0.0);
+                    for (l, &x) in out.iter().zip(&w) {
+                        // The hand before the draw.
+                        let mut h = l.hand;
+                        for k in 0..NUM_KINDS {
+                            h.0[k] += gave.0[k];
+                        }
+                        h.remove(l.draws[0].1);
+                        sum += (x - top).exp();
+                        if (0..NUM_KINDS).all(|k| gave.0[k] <= h.0[k]) {
+                            held += 1;
+                            part += (x - top).exp();
+                        }
+                    }
+                    assert_eq!(
+                        (st.thrown, st.held),
+                        (out.len(), held),
+                        "position {}, seat {s}: the lines that held the tile thrown",
+                        p.id
+                    );
+                    assert!(
+                        (st.held_weight - part / sum).abs() < 1e-9,
+                        "position {}, seat {s}: their share {:.9}, counted {:.9}",
+                        p.id,
+                        st.held_weight,
+                        part / sum
+                    );
+                    if held > 0 && held < out.len() {
+                        mixed += 1;
+                    }
+                }
+            }
+            let mut hands: Vec<TileCounts> = Vec::new();
+            let before = same;
+            for line in &lines {
+                if hands.len() >= 2 || hands.contains(&line.hand) {
+                    continue;
+                }
+                let Some((qb, qa)) =
+                    kept_draw_chances(&mut priced, fresh, was.len(), &unseen_new, &line.hand)
+                else {
+                    continue;
+                };
+                hands.push(line.hand);
+                let kept = vec![Kept::new(line, 0.0); 64];
+                let alone = PopCfg {
+                    n: kept.len(),
+                    replace: 0,
+                    retime: 0,
+                    ess: 0.0,
+                    last: 0,
+                    steps: 60,
+                    swap: 0,
+                };
+                // How often the line took each kind in so many steps, and what
+                // it counts with that kind.
+                let mut tally = |seat: &mut Seat, rounds: usize| {
+                    let mut times = [0usize; NUM_KINDS];
+                    let mut count: [Option<f64>; NUM_KINDS] = [None; NUM_KINDS];
+                    for _ in 0..rounds {
+                        let Some((out, w, _)) = seat.carry(
+                            &kept,
+                            was,
+                            &unseen_old,
+                            &unseen_new,
+                            &guide,
+                            &alone,
+                            &mut rng,
+                        ) else {
+                            continue;
+                        };
+                        for (l, &x) in out.iter().zip(&w) {
+                            let k = l.draws[0].1.index() as usize;
+                            times[k] += 1;
+                            let y = *count[k].get_or_insert(x);
+                            assert!(
+                                (x - y).abs() < 1e-9,
+                                "position {}, seat {s}: one step, two counts",
+                                p.id
+                            );
+                        }
+                    }
+                    (times, count)
+                };
+                let (_, by_blind) = tally(&mut blind, 20);
+                let (times, by_price) = tally(&mut priced, 40);
+                let tries = 40 * kept.len();
+                for k in 0..NUM_KINDS {
+                    let Some(xb) = by_blind[k] else {
+                        continue;
+                    };
+                    assert!(
+                        qb[k] > 0.0 && qa[k] > 0.0,
+                        "position {}, seat {s}, kind {k}: taken by the blind step, but not priced",
+                        p.id
+                    );
+                    let Some(xa) = by_price[k] else {
+                        // A kind priced low may not have come up.
+                        assert!(
+                            qa[k] < 0.02,
+                            "position {}, seat {s}, kind {k}: priced at {:.4} and never taken",
+                            p.id,
+                            qa[k]
+                        );
+                        continue;
+                    };
+                    assert!(
+                        ((xa + qa[k].ln()) - (xb + qb[k].ln())).abs() < 1e-9,
+                        "position {}, seat {s}, kind {k}: {xa:.9} at {:.9} priced, {xb:.9} at {:.9} blind",
+                        p.id,
+                        qa[k],
+                        qb[k]
+                    );
+                    same += 1;
+                }
+                let lived: usize = times.iter().sum();
+                if last && lived > 0 {
+                    assert_eq!(
+                        lived, tries,
+                        "position {}, seat {s}: a line ended after its priced draw",
+                        p.id
+                    );
+                    for k in 0..NUM_KINDS {
+                        let want = tries as f64 * qa[k];
+                        let slack = 5.0 * (want * (1.0 - qa[k])).sqrt() + 2.0;
+                        assert!(
+                            (times[k] as f64 - want).abs() <= slack,
+                            "position {}, seat {s}, kind {k}: taken {} times of {tries}, priced at {:.4}",
+                            p.id,
+                            times[k],
+                            qa[k]
+                        );
+                    }
+                    often += 1;
+                }
+            }
+            if same > before {
+                seats += 1;
+            }
+        }
+    }
+    assert!(
+        seats >= 8 && same >= 80 && often >= 4,
+        "only {seats} seats, {same} kinds and {often} tables of shares checked"
+    );
+    // With the mark a line that lacks the tile thrown from the hand ends, so
+    // every line that lives held it.
+    assert!(
+        mixed >= 3 || MARKS.with(|m| m.get()),
+        "only {mixed} steps with lines of both kinds"
+    );
+}

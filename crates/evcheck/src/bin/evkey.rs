@@ -17,7 +17,7 @@
 //! evkey cmd=walk  net=<net.mjnn> positions=<file> out=<dir> [halves=2] [layouts=128] [burn=5000] [thin=100]
 //! evkey cmd=carry net=<net.mjnn> positions=<file> out=<dir> [halves=1] [layouts=256] [checks=4]
 //!       [creplace=replace] [cretime=retime] [cswap=swap] [clast=0] [cess=ess] [play=0]
-//!       [seat_net=<net.mjnn>]
+//!       [seat_net=<net.mjnn>] [adapt=0]
 //! evkey cmd=weigh net=<net.mjnn> positions=<file> layouts=<dir> out=<dir> [fills=4]
 //!   every command: [n=128; probe 2000, pop 256] [replace=8] [retime=4] [swap=4]
 //!       [ess=0.5] [last=2] [steps=60] [eps=0.2] [shape=0.4] [seed=1] [from=0] [to=N]
@@ -96,7 +96,10 @@
 //! then hold `points`, and the file `legal` and `model_logp`, a file in `run`'s
 //! shape. `seat_net` names the network that prices the lines in place of `net`,
 //! which then only plays; `carry` weighs no layout again, so the lines' own
-//! weights stand (as `run` with `reweigh=0`). With `marks=1` the lines are
+//! weights stand (as `run` with `reweigh=0`). `adapt=1` prices every kind a
+//! seat may have drawn and kept before the step draws one (`Seat::adapt`); the
+//! file then says `"adapt": true`, and without it a file is the same bit for
+//! bit. With `marks=1` the lines are
 //! exact, and `checks` layouts a half are compared with the replay. With
 //! `marks=0` a line's factors are priced on the base layout's marks, as in
 //! `run`; that goes for the seat's own marks too, which the smaller networks
@@ -2590,6 +2593,9 @@ struct CarryArgs {
     checks: usize,
     /// Whether every legal move is played to the end on each joined layout (`play=1`).
     play: bool,
+    /// Whether a step prices the kinds a kept draw may have been (`adapt=1`,
+    /// [`Seat::adapt`]).
+    adapt: bool,
 }
 
 /// `seat` prices the lines where one is given (`seat_net=`); `model` then only plays.
@@ -2681,6 +2687,7 @@ fn carry_position(p: &Position, model: &Model, seat: Option<&Model>, cfg: &Carry
                     s,
                     std::mem::take(&mut factors[rel - 1]),
                 );
+                seat.adapt = cfg.adapt;
                 let carried = kept[rel - 1].as_ref().and_then(|(k, old)| {
                     seat.carry(k, old, &was_unseen, &unseen, &guide, &cfg.step, &mut rng)
                 });
@@ -2709,6 +2716,7 @@ fn carry_position(p: &Position, model: &Model, seat: Option<&Model>, cfg: &Carry
                     "rep_tried": st.rep_tried, "rep_ok": st.rep_ok,
                     "time_tried": st.time_tried, "time_ok": st.time_ok,
                     "swap_tried": st.swap_tried, "swap_ok": st.swap_ok,
+                    "thrown": st.thrown, "held": st.held, "held_weight": st.held_weight,
                 }));
                 kept[rel - 1] = (!lines.is_empty()).then(|| {
                     (
@@ -2828,6 +2836,9 @@ fn carry_position(p: &Position, model: &Model, seat: Option<&Model>, cfg: &Carry
     if seat.is_some() {
         out["seat_net"] = json!(true);
     }
+    if cfg.adapt {
+        out["adapt"] = json!(true);
+    }
     if cfg.play {
         // What `run`'s files state beside the points, for the same scorers.
         out["legal"] = json!(legal.iter().map(|a| a.code()).collect::<Vec<u16>>());
@@ -2887,6 +2898,7 @@ fn cmd_carry(args: &Args) {
         layouts: args.num("layouts", 256usize),
         checks: args.num("checks", 4usize),
         play: args.num("play", 0usize) == 1,
+        adapt: args.num("adapt", 0usize) == 1,
     };
     let todo: Vec<&Position> = positions
         .iter()
