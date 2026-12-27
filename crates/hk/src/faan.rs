@@ -361,6 +361,26 @@ pub fn flower_patterns(bonus: u8, seat: usize, rules: &RuleSet) -> Vec<(Pattern,
     out
 }
 
+/// The faan of [`flower_patterns`] added up, without making the list (the
+/// faan-aware hand measures ask for it at every hand they weigh).
+pub fn flower_faan(bonus: u8, seat: usize, rules: &RuleSet) -> u32 {
+    if !rules.flowers {
+        return 0;
+    }
+    if bonus == 0 {
+        return 1;
+    }
+    let mut faan = 0;
+    for set in [bonus & 0x0F, bonus >> 4] {
+        if set == 0x0F {
+            faan += 2;
+        } else if set & (1 << seat) != 0 {
+            faan += 1;
+        }
+    }
+    faan
+}
+
 /// Scores a complete hand: `concealed` (including the winning tile) plus the
 /// `melds` on the table. Returns `None` if the hand is not complete.
 ///
@@ -630,6 +650,30 @@ mod tests {
             ..r
         };
         assert!(flower_patterns(0, 1, &off).is_empty());
+    }
+
+    #[test]
+    fn flower_faan_is_the_sum_of_the_flower_patterns() {
+        let on = RuleSet::default();
+        let off = RuleSet {
+            flowers: false,
+            ..on
+        };
+        for rules in [on, off] {
+            for bonus in 0..=u8::MAX {
+                for seat in 0..4 {
+                    let listed: u32 = flower_patterns(bonus, seat, &rules)
+                        .iter()
+                        .map(|&(_, x)| x as u32)
+                        .sum();
+                    assert_eq!(
+                        flower_faan(bonus, seat, &rules),
+                        listed,
+                        "{bonus:#010b} {seat}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

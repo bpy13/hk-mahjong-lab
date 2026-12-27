@@ -72,10 +72,28 @@ impl Meld {
         }
     }
 
+    /// The kinds of tile in the meld, each once: three for a chow, else one.
+    /// Unlike [`Meld::tiles`] it makes no list.
+    pub fn kinds(&self) -> impl Iterator<Item = Tile> {
+        let tile = self.tile;
+        let n = if self.kind == MeldKind::Chow { 3 } else { 1 };
+        (0..n).map(move |d| match d {
+            0 => tile,
+            d => tile.offset(d).expect("valid chow"),
+        })
+    }
+
     /// Adds the meld's tiles to `counts`.
     pub fn add_to(&self, counts: &mut TileCounts) {
-        for t in self.tiles() {
-            counts.add(t);
+        let copies = match self.kind {
+            MeldKind::Chow => 1,
+            MeldKind::Pung => 3,
+            MeldKind::Kong => 4,
+        };
+        for t in self.kinds() {
+            for _ in 0..copies {
+                counts.add(t);
+            }
         }
     }
 }
@@ -94,5 +112,32 @@ impl fmt::Display for Meld {
 impl fmt::Debug for Meld {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(self, f)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kinds_and_add_to_agree_with_the_list_of_tiles() {
+        for tile in Tile::all_kinds() {
+            for kind in [MeldKind::Chow, MeldKind::Pung, MeldKind::Kong] {
+                if kind == MeldKind::Chow && tile.offset(2).is_none() {
+                    continue;
+                }
+                let m = Meld::exposed(kind, tile, 0);
+                let mut once = m.tiles();
+                once.dedup();
+                assert_eq!(m.kinds().collect::<Vec<_>>(), once, "{kind:?} of {tile}");
+                let mut listed = TileCounts::new();
+                for t in m.tiles() {
+                    listed.add(t);
+                }
+                let mut added = TileCounts::new();
+                m.add_to(&mut added);
+                assert_eq!(added.0, listed.0, "{kind:?} of {tile}");
+            }
+        }
     }
 }

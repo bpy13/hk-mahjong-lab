@@ -18,7 +18,7 @@
 #[cfg(test)]
 use crate::shanten::standard_shanten;
 use crate::shanten::{group_frontier, orphans_shanten, shanten_of, Frontier, Structure};
-use mahjong_hk::faan::flower_patterns;
+use mahjong_hk::faan;
 use mahjong_hk::{Meld, MeldKind, RuleSet};
 use mahjong_tiles::{Suit, Tile, TileCounts};
 
@@ -92,7 +92,7 @@ pub const UNREACHABLE: i8 = 20;
 
 fn melds_fit(melds: &[Meld], plan: SuitPlan, structure: Structure) -> bool {
     melds.iter().all(|m| {
-        m.tiles().iter().all(|&t| plan.allows(t))
+        m.kinds().all(|t| plan.allows(t))
             && match structure {
                 Structure::Any => true,
                 Structure::AllPungs => m.is_pung_like(),
@@ -145,10 +145,7 @@ fn guaranteed_faan(
 /// Faan of the bonus tiles held. They add faan but do not count toward the
 /// minimum (§6).
 fn flower_faan(view: &HandView, rules: &RuleSet) -> u32 {
-    flower_patterns(view.bonus, view.seat, rules)
-        .iter()
-        .map(|&(_, x)| x as u32)
-        .sum()
+    faan::flower_faan(view.bonus, view.seat, rules)
 }
 
 /// The most scoring pungs a target can plan: three dragons and two value winds.
