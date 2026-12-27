@@ -42,7 +42,7 @@
 use crate::danger::Danger;
 use crate::passed::Passed;
 use crate::view::SeatView;
-use mahjong_analysis::{faan_shanten, shanten, HandView, UNREACHABLE};
+use mahjong_analysis::{faan_shanten, shanten, HandView, Swaps, UNREACHABLE};
 use mahjong_games::Game;
 use mahjong_hk::{Event, State};
 use mahjong_tiles::{Suit, Tile, TileCounts, NUM_KINDS};
@@ -99,18 +99,17 @@ enum Shortcut {
 }
 
 /// [`mahjong_analysis::acceptance`] for a hand whose measure is already known
-/// (`base = metric(hand)`), skipping the evaluations `shortcut(t)` makes
-/// unnecessary. Same count, fewer evaluations: the faan-aware acceptance was
+/// (`base`; `metric` gets the tile added and the hand with it), skipping the
+/// evaluations `shortcut(t)` makes unnecessary. Same count, fewer evaluations: the faan-aware acceptance was
 /// 85 % of [`encode`]'s time. Returns the count and the tiles that lower the
 /// measure (bit = tile index).
 fn acceptance_given(
     hand: &TileCounts,
     unseen: &TileCounts,
     base: i8,
-    metric: impl Fn(&TileCounts) -> i8,
+    mut metric: impl FnMut(Tile, &TileCounts) -> i8,
     shortcut: impl Fn(Tile) -> Shortcut,
 ) -> (u32, u64) {
-    debug_assert_eq!(base, metric(hand));
     let mut c = *hand;
     let mut n = 0;
     let mut lowering = 0u64;
@@ -121,7 +120,7 @@ fn acceptance_given(
         }
         let mut eval = || {
             c.add(t);
-            let lower = metric(&c) < base;
+            let lower = metric(t, &c) < base;
             c.remove(t);
             lower
         };
@@ -238,6 +237,8 @@ pub fn encode_for(state: &State, me: usize, out: &mut [f32]) {
     // Per discard: plain shanten after it and the tiles that would lower it.
     let mut plain_after = [i8::MAX; NUM_KINDS];
     let mut plain_lowering = [0u64; NUM_KINDS];
+    // The plain shanten of the hand with tiles swapped shares its work.
+    let mut swaps = in_turn.then(|| Swaps::new(&view.concealed, n_melds));
     for t in Tile::all_kinds() {
         let i = t.index() as usize;
         if !in_turn || view.concealed[t] == 0 {
@@ -247,13 +248,19 @@ pub fn encode_for(state: &State, me: usize, out: &mut [f32]) {
         }
         let mut h = view.concealed;
         h.remove(t);
-        let base = shanten(&h, n_melds);
+        let mut minus = swaps.as_mut().expect("made for a turn").minus(t);
+        let base = minus.shanten();
+        debug_assert_eq!(base, shanten(&h, n_melds));
         plane(out, 21)[i] = scale(base);
         let (acc, lowering) = acceptance_given(
             &h,
             &view.unseen,
             base,
-            |x| shanten(x, n_melds),
+            |x, c| {
+                let s = minus.shanten_with(x);
+                debug_assert_eq!(s, shanten(c, n_melds));
+                s
+            },
             |x| {
                 if isolated(&h, x) && !(n_melds == 0 && x.is_terminal_or_honour()) {
                     Shortcut::Unchanged
@@ -312,11 +319,12 @@ pub fn encode_for(state: &State, me: usize, out: &mut [f32]) {
             } else {
                 u64::MAX
             };
+            debug_assert_eq!(best, faan_shanten(&hv, rules).shanten);
             let (acc, _) = acceptance_given(
                 &h,
                 &view.unseen,
                 best,
-                |x| faan_shanten(&HandView { concealed: x, ..hv }, rules).shanten,
+                |_, x| faan_shanten(&HandView { concealed: x, ..hv }, rules).shanten,
                 |x| {
                     if only & (1 << x.index()) == 0 {
                         return Shortcut::Unchanged;

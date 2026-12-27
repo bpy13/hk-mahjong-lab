@@ -58,6 +58,8 @@ use crate::features::{
 use mahjong_tiles::NUM_KINDS;
 use std::collections::HashMap;
 use std::io::Read;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 
 /// Architecture name in the file.
 pub const ARCH: &str = "suitcnn-1";
@@ -431,6 +433,97 @@ struct Block {
     conv2: Conv,
 }
 
+/// Whether [`SuitCnn::forward_batch`] reads its first layers from the inputs'
+/// nonzero entries ([`sparse_first`]).
+static SPARSE: AtomicBool = AtomicBool::new(false);
+
+/// Turns the sparse first layers of [`SuitCnn::forward_batch`] on or off for the
+/// whole process (off at the start). An input row is mostly zeros, and the two
+/// layers that read it are most of a small network's arithmetic; the outputs
+/// are the same either way, bit for bit ([`SuitCnn::forward_tiled_with`]).
+pub fn sparse_first(on: bool) {
+    SPARSE.store(on, Ordering::Relaxed);
+}
+
+/// The weights of the two layers that read the input, turned so that one
+/// input's weights lie together: `honour1` and the stem.
+#[derive(Debug)]
+struct First {
+    /// `honour1`'s weights, `[input][output]`.
+    honour: Vec<f32>,
+    /// The stem's weights, `[tap × planes + plane][output]`.
+    stem: Vec<f32>,
+}
+
+impl First {
+    /// `None` if a weight is not finite: a zero input then still counts (zero
+    /// times infinity is not zero), and the layers must run densely.
+    fn of(honour1: &Dense, stem: &Conv) -> Option<First> {
+        if !honour1.w.iter().chain(&stem.w).all(|w| w.is_finite()) {
+            return None;
+        }
+        let turn = |w: &[f32], out: usize, n: usize| {
+            let mut t = vec![0.0f32; w.len()];
+            for o in 0..out {
+                for j in 0..n {
+                    t[j * out + o] = w[o * n + j];
+                }
+            }
+            t
+        };
+        Some(First {
+            honour: turn(&honour1.w, honour1.out, honour1.inp),
+            stem: turn(&stem.w, stem.out, stem.k * stem.inp),
+        })
+    }
+}
+
+/// Adds input `j`'s products (its value `v` times its weight for each output,
+/// `wt[j * out..]`) to the sums [`dot`] puts them in: lane `j % 8` for an input
+/// in a whole chunk of eight (`j < full`), else the tail. `acc` holds the eight
+/// lanes and then the tail, each of `out` sums.
+#[inline(always)]
+fn add_input(acc: &mut [f32], wt: &[f32], out: usize, full: usize, j: usize, v: f32) {
+    let lane = if j < full { j % 8 } else { 8 };
+    let sums = &mut acc[lane * out..(lane + 1) * out];
+    for (s, w) in sums.iter_mut().zip(&wt[j * out..(j + 1) * out]) {
+        *s += w * v;
+    }
+}
+
+/// The nonzero entries of `xs` (at most 64) as bits, worked out with no
+/// branch: bit `i` is set when `xs[i] != 0.0`.
+#[inline(always)]
+fn nonzero_bits(xs: &[f32]) -> u64 {
+    debug_assert!(xs.len() <= 64);
+    let mut set = 0u64;
+    for (i, &v) in xs.iter().enumerate() {
+        set |= ((v != 0.0) as u64) << i;
+    }
+    set
+}
+
+/// The end of [`dot`]'s sum for each output, from [`add_input`]'s sums: the
+/// eight lanes in order, then the tail, then the bias and the ReLU, as
+/// [`product`] ends.
+#[inline(always)]
+fn finish_sparse(acc: &[f32], b: &[f32], y: &mut [f32]) {
+    let out = b.len();
+    let (lanes, tail) = acc.split_at(8 * out);
+    // Each output's lanes are added in order from where a sum of `f32`s
+    // starts, as `dot`'s `acc.iter().sum()` adds them; whole lanes at a time.
+    let y = &mut y[..out];
+    y.fill(std::iter::empty::<f32>().sum());
+    for lane in lanes.chunks_exact(out) {
+        for (s, &a) in y.iter_mut().zip(lane) {
+            *s += a;
+        }
+    }
+    for ((s, &t), &b) in y.iter_mut().zip(&tail[..out]).zip(b) {
+        *s = (b + (*s + t)).max(0.0);
+    }
+}
+
 /// A loaded suit-shared CNN.
 #[derive(Debug)]
 pub struct SuitCnn {
@@ -455,6 +548,9 @@ pub struct SuitCnn {
     other_target: Dense,
     value1: Dense,
     value2: Dense,
+    /// The first layers' weights by input ([`Self::first_sparse`]), turned when
+    /// first asked for; `None` if one is not finite.
+    first: OnceLock<Option<First>>,
 }
 
 /// The tensors of a file that no layer has read yet.
@@ -649,6 +745,7 @@ impl SuitCnn {
             other_target: t.dense("other_target", 9, m)?,
             value1: t.dense("value1", vh, m)?,
             value2: t.dense("value2", VALUE_LEN, vh)?,
+            first: OnceLock::new(),
         };
         Ok((net, t, hp))
     }
@@ -704,6 +801,118 @@ impl SuitCnn {
             rest.extend_from_slice(&blk[n * NUM_KINDS..]);
         }
         (suits, rest)
+    }
+
+    /// Whether the sparse first layers can run ([`sparse_first`]): every weight
+    /// of the two layers is finite.
+    #[doc(hidden)]
+    pub fn sparse_ready(&self) -> bool {
+        self.first().is_some()
+    }
+
+    /// The first layers' weights by input, turned at the first call.
+    fn first(&self) -> Option<&First> {
+        self.first
+            .get_or_init(|| First::of(&self.honour1, &self.stem))
+            .as_ref()
+    }
+
+    /// The honour branch's first layer (`inputs × honour_hidden`, after its
+    /// ReLU) and the stem (`inputs × 27 cells × channels`, after its ReLU), read
+    /// from each input's nonzero entries: bit for bit what [`Self::split`], then
+    /// the dense `honour1` and the padded stem give.
+    ///
+    /// A zero input adds a zero to one of [`dot`]'s sums. A sum starts at +0 and
+    /// never turns into -0 (two terms give -0 only when both are -0), so that
+    /// zero changes no bit of it, whatever its sign: adding only the nonzero
+    /// inputs' products, each to its own lane (or to the tail) in the order of
+    /// the inputs, gives the same lanes. A tail may differ in the sign of a
+    /// zero, which changes nothing when it is added to the lanes' sum, never -0
+    /// either. The lanes are then summed, and the bias added, as [`product`]
+    /// does it.
+    fn first_sparse(&self, first: &First, inputs: &[&[f32]]) -> (Vec<f32>, Vec<f32>) {
+        let nb = inputs.len();
+        let (c, k, np) = (self.channels, self.kernel, self.planes);
+        let pad = k / 2;
+        let hh = self.honour1.out;
+        let (rest_full, win_full) = (self.honour1.inp / 8 * 8, k * np / 8 * 8);
+        // The input's blocks as `split` reads them: length and planes.
+        let mut blocks = vec![(STATE_LEN, PLANES)];
+        if self.passed {
+            blocks.push((PASSED_LEN, PASSED_PLANES));
+        }
+        if self.history {
+            blocks.push((HISTORY_LEN, HISTORY_PLANES));
+        }
+        let mut h1 = vec![0.0f32; nb * hh];
+        let mut y = vec![0.0f32; nb * 3 * SUIT_LEN * c];
+        // Each suited cell's nonzero planes, in the order of the planes.
+        let mut cells: Vec<Vec<(usize, f32)>> = vec![Vec::new(); 3 * SUIT_LEN];
+        // The rest block's nonzero entries, in the order of their places.
+        let mut rest: Vec<(usize, f32)> = Vec::new();
+        let mut acc_h = vec![0.0f32; 9 * hh];
+        let mut acc_s = vec![0.0f32; 9 * c];
+        for (b, x) in inputs.iter().enumerate() {
+            cells.iter_mut().for_each(Vec::clear);
+            rest.clear();
+            // One walk in `split`'s order: the rest block's entries come in the
+            // order of their places, and so do each cell's planes.
+            let (mut at, mut first_plane, mut rest_at) = (0, 0, 0);
+            for &(len, n) in &blocks {
+                let blk = &x[at..at + len];
+                for p in 0..n {
+                    let plane = &blk[p * NUM_KINDS..(p + 1) * NUM_KINDS];
+                    let set = nonzero_bits(plane);
+                    let mut suited = set & ((1 << (3 * SUIT_LEN)) - 1);
+                    while suited != 0 {
+                        let i = suited.trailing_zeros() as usize;
+                        suited &= suited - 1;
+                        cells[i].push((first_plane + p, plane[i]));
+                    }
+                    let mut honours = set >> (3 * SUIT_LEN);
+                    while honours != 0 {
+                        let j = honours.trailing_zeros() as usize;
+                        honours &= honours - 1;
+                        rest.push((rest_at + p * HONOUR_KINDS + j, plane[3 * SUIT_LEN + j]));
+                    }
+                }
+                let scalars = rest_at + n * HONOUR_KINDS;
+                for (chunk_at, chunk) in blk[n * NUM_KINDS..].chunks(64).enumerate() {
+                    let mut set = nonzero_bits(chunk);
+                    while set != 0 {
+                        let j = set.trailing_zeros() as usize;
+                        set &= set - 1;
+                        rest.push((scalars + chunk_at * 64 + j, chunk[j]));
+                    }
+                }
+                at += len;
+                first_plane += n;
+                rest_at = scalars + len - n * NUM_KINDS;
+            }
+            debug_assert_eq!(rest_at, self.honour1.inp);
+            acc_h.fill(0.0);
+            for &(place, v) in &rest {
+                add_input(&mut acc_h, &first.honour, hh, rest_full, place, v);
+            }
+            finish_sparse(&acc_h, &self.honour1.b, &mut h1[b * hh..(b + 1) * hh]);
+            // The stem: a cell's window is the cells around it, tap by tap.
+            for s in 0..3 {
+                for i in 0..SUIT_LEN {
+                    acc_s.fill(0.0);
+                    for tap in 0..k {
+                        let Some(j) = (i + tap).checked_sub(pad).filter(|&j| j < SUIT_LEN) else {
+                            continue;
+                        };
+                        for &(plane, v) in &cells[s * SUIT_LEN + j] {
+                            add_input(&mut acc_s, &first.stem, c, win_full, tap * np + plane, v);
+                        }
+                    }
+                    let cell = ((b * 3 + s) * SUIT_LEN + i) * c;
+                    finish_sparse(&acc_s, &self.stem.b, &mut y[cell..cell + c]);
+                }
+            }
+        }
+        (h1, y)
     }
 
     /// Learnable values used at play time.
@@ -953,6 +1162,18 @@ impl SuitCnn {
         &self,
         inputs: &[&[f32]],
     ) -> Vec<Vec<f32>> {
+        self.forward_tiled_with::<R, O>(inputs, SPARSE.load(Ordering::Relaxed))
+    }
+
+    /// [`Self::forward_tiled`] with the first layers read from the inputs'
+    /// nonzero entries (`sparse`, [`Self::first_sparse`]) or densely; the same
+    /// outputs either way, bit for bit.
+    #[doc(hidden)]
+    pub fn forward_tiled_with<const R: usize, const O: usize>(
+        &self,
+        inputs: &[&[f32]],
+        sparse: bool,
+    ) -> Vec<Vec<f32>> {
         let nb = inputs.len();
         let (c, k) = (self.channels, self.kernel);
         let pad = k / 2;
@@ -971,26 +1192,33 @@ impl SuitCnn {
             product::<R, O>(padded, at, l.k * l.inp, (&l.w, &l.b), y, relu)
         };
 
-        // Split each input; the honour branch.
-        let mut suits = Vec::with_capacity(nb * 3 * SUIT_LEN * planes);
-        let mut rest = Vec::with_capacity(nb * self.honour1.inp);
-        for x in inputs {
-            let (s, r) = self.split(x);
-            suits.extend_from_slice(&s);
-            rest.extend_from_slice(&r);
-        }
-        let h1 = self.honour1.apply_rows::<R, O>(&rest, true);
+        // The honour branch's first layer and the stem, per suit (shared
+        // weights): from each input's nonzero entries, or densely.
+        let (h1, mut y) = match sparse.then(|| self.first()).flatten() {
+            Some(first) => self.first_sparse(first, inputs),
+            None => {
+                // Split each input.
+                let mut suits = Vec::with_capacity(nb * 3 * SUIT_LEN * planes);
+                let mut rest = Vec::with_capacity(nb * self.honour1.inp);
+                for x in inputs {
+                    let (s, r) = self.split(x);
+                    suits.extend_from_slice(&s);
+                    rest.extend_from_slice(&r);
+                }
+                let h1 = self.honour1.apply_rows::<R, O>(&rest, true);
+                let mut padded = vec![0.0f32; nseq * plen * planes];
+                for q in 0..nseq {
+                    let row = &suits[q * SUIT_LEN * planes..(q + 1) * SUIT_LEN * planes];
+                    padded[(q * plen + pad) * planes..(q * plen + pad + SUIT_LEN) * planes]
+                        .copy_from_slice(row);
+                }
+                let mut y = vec![0.0f32; cells * c];
+                conv(&self.stem, &padded, &windows(planes), &mut y, true);
+                (h1, y)
+            }
+        };
         let h = self.honour2.apply_rows::<R, O>(&h1, true);
         let hh = self.honour2.out;
-
-        // Stem, per suit (shared weights).
-        let mut padded = vec![0.0f32; nseq * plen * planes];
-        for q in 0..nseq {
-            padded[(q * plen + pad) * planes..(q * plen + pad + SUIT_LEN) * planes]
-                .copy_from_slice(&suits[q * SUIT_LEN * planes..(q + 1) * SUIT_LEN * planes]);
-        }
-        let mut y = vec![0.0f32; cells * c];
-        conv(&self.stem, &padded, &windows(planes), &mut y, true);
 
         // Residual blocks with the cross-suit context.
         let at = windows(c);

@@ -100,6 +100,18 @@ thread_local! {
         RefCell::new(HashMap::default());
 }
 
+/// Slots of the small table in front of the map: a power of two.
+const FRONT_SLOTS: usize = 1 << 12;
+
+thread_local! {
+    /// The frontier last asked for in each slot of a small table, by the map's
+    /// key. A look-up here costs a fraction of one in the map, and a play-out
+    /// asks for the same few groups again and again. No group has key 0, so 0
+    /// marks an empty slot.
+    static FRONT: RefCell<[(u32, Frontier); FRONT_SLOTS]> =
+        const { RefCell::new([(0, Frontier([[0; 5]; 2])); FRONT_SLOTS]) };
+}
+
 /// The frontier for one group: a suit (`honours = false`, 9 counts) or the seven
 /// honours (`honours = true`, which cannot form chows).
 pub(crate) fn group_frontier(counts: &[u8], honours: bool, structure: Structure) -> Frontier {
@@ -108,9 +120,23 @@ pub(crate) fn group_frontier(counts: &[u8], honours: bool, structure: Structure)
         return Frontier::ZERO;
     }
     let key = code * 6 + honours as u32 * 3 + structure as u32;
-    if let Some(f) = CACHE.with(|c| c.borrow().get(&key).copied()) {
-        return f;
+    let slot = (key.wrapping_mul(0x9E37_79B9) >> (32 - FRONT_SLOTS.trailing_zeros())) as usize;
+    let (front_key, front) = FRONT.with(|t| t.borrow()[slot]);
+    if front_key == key {
+        return front;
     }
+    let known = CACHE.with(|c| c.borrow().get(&key).copied());
+    let f = known.unwrap_or_else(|| {
+        let f = group_search(counts, honours, structure);
+        CACHE.with(|cache| cache.borrow_mut().insert(key, f));
+        f
+    });
+    FRONT.with(|t| t.borrow_mut()[slot] = (key, f));
+    f
+}
+
+/// The frontier of one group worked out afresh ([`group_frontier`] keeps it).
+fn group_search(counts: &[u8], honours: bool, structure: Structure) -> Frontier {
     let mut out = Frontier::EMPTY;
     let mut c = [0u8; 9];
     c[..counts.len()].copy_from_slice(counts);
@@ -124,7 +150,6 @@ pub(crate) fn group_frontier(counts: &[u8], honours: bool, structure: Structure)
         structure != Structure::AllChows,
         &mut out,
     );
-    CACHE.with(|cache| cache.borrow_mut().insert(key, out));
     out
 }
 
@@ -228,19 +253,17 @@ pub(crate) fn shanten_of(f: &Frontier, melds: usize, tiles: usize) -> i8 {
 
 /// Thirteen-orphans shanten (only meaningful with no melds).
 pub fn orphans_shanten(concealed: &TileCounts) -> i8 {
-    let orphans = Tile::all_kinds().filter(|t| t.is_terminal_or_honour());
-    let mut kinds = 0;
-    let mut pair = false;
-    for t in orphans {
-        if concealed[t] > 0 {
-            kinds += 1;
-        }
-        if concealed[t] >= 2 {
-            pair = true;
-        }
+    let (mut kinds, mut pair) = (0i8, false);
+    for i in ORPHANS {
+        let c = concealed.0[i];
+        kinds += (c > 0) as i8;
+        pair |= c >= 2;
     }
     13 - kinds - pair as i8
 }
+
+/// The thirteen orphans by tile index: each suit's 1 and 9, then the honours.
+const ORPHANS: [usize; 13] = [0, 8, 9, 17, 18, 26, 27, 28, 29, 30, 31, 32, 33];
 
 /// The smaller of standard and thirteen-orphans shanten.
 pub fn shanten(concealed: &TileCounts, melds: usize) -> i8 {
@@ -252,6 +275,148 @@ pub fn shanten(concealed: &TileCounts, melds: usize) -> i8 {
     }
 }
 
+/// The group a tile belongs to: its suit (0 to 2) or the honours (3).
+fn group_of(t: Tile) -> usize {
+    (t.index() as usize / 9).min(3)
+}
+
+/// The frontier of group `g` of `hand` ([`group_of`]), any meld shapes.
+fn hand_group(hand: &TileCounts, g: usize) -> Frontier {
+    if g == 3 {
+        group_frontier(&hand.0[27..34], true, Structure::Any)
+    } else {
+        group_frontier(&hand.0[g * 9..g * 9 + 9], false, Structure::Any)
+    }
+}
+
+/// [`shanten`] of one hand with a tile taken out and, perhaps, another put in,
+/// for many such changes. A change touches one group or two, so the groups it
+/// leaves alone are combined once for the hand ([`Frontier::combine`] gives the
+/// same frontier in any order). Every answer is [`shanten`]'s on the changed
+/// hand.
+#[derive(Clone, Debug)]
+pub struct Swaps {
+    hand: TileCounts,
+    /// The hand's tiles, counted once.
+    tiles: usize,
+    melds: usize,
+    /// `[a]`: the three groups other than `a`, combined.
+    rest3: [Frontier; 4],
+    /// `[a][b]`, `a != b`: the two groups other than `a` and `b`, combined.
+    rest2: [[Frontier; 4]; 4],
+    /// `[tile]`: the tile's group with one more copy of it, once asked for.
+    plus: [Option<Frontier>; 34],
+}
+
+impl Swaps {
+    /// For `hand` with `melds` melds on the table.
+    pub fn new(hand: &TileCounts, melds: usize) -> Swaps {
+        let groups: [Frontier; 4] = std::array::from_fn(|g| hand_group(hand, g));
+        let mut rest2 = [[Frontier::ZERO; 4]; 4];
+        for a in 0..4 {
+            for b in a + 1..4 {
+                let mut others = (0..4).filter(|&g| g != a && g != b);
+                let (c, d) = (others.next().expect("four"), others.next().expect("four"));
+                rest2[a][b] = groups[c].combine(&groups[d]);
+                rest2[b][a] = rest2[a][b];
+            }
+        }
+        let rest3 = std::array::from_fn(|a| {
+            let b = (a + 1) % 4;
+            groups[b].combine(&rest2[a][b])
+        });
+        Swaps {
+            hand: *hand,
+            tiles: hand.total(),
+            melds,
+            rest3,
+            rest2,
+            plus: [None; 34],
+        }
+    }
+
+    /// The hand less one copy of `t`, which it must hold.
+    pub fn minus(&mut self, t: Tile) -> Minus<'_> {
+        let group = group_of(t);
+        let mut hand = self.hand;
+        hand.remove(t);
+        Minus {
+            group,
+            own: hand_group(&hand, group),
+            with: [None; 4],
+            hand,
+            swaps: self,
+        }
+    }
+}
+
+/// A hand less one tile ([`Swaps::minus`]).
+#[derive(Debug)]
+pub struct Minus<'s> {
+    swaps: &'s mut Swaps,
+    /// The group of the tile taken out, and that group without it.
+    group: usize,
+    own: Frontier,
+    /// `[b]`: `own` combined with the two groups other than `group` and `b`.
+    with: [Option<Frontier>; 4],
+    /// The hand less the tile.
+    hand: TileCounts,
+}
+
+impl Minus<'_> {
+    /// [`shanten`]'s end for the four groups' frontier `f` of `hand`.
+    fn finish(&self, f: &Frontier, hand: &TileCounts, tiles: usize) -> i8 {
+        debug_assert_eq!(tiles, hand.total());
+        let s = shanten_of(f, self.swaps.melds, tiles);
+        if self.swaps.melds == 0 {
+            s.min(orphans_shanten(hand))
+        } else {
+            s
+        }
+    }
+
+    /// [`shanten`] of the hand less the tile.
+    pub fn shanten(&self) -> i8 {
+        let f = self.own.combine(&self.swaps.rest3[self.group]);
+        self.finish(&f, &self.hand, self.swaps.tiles - 1)
+    }
+
+    /// [`shanten`] of the hand less the tile and with one more copy of `x`
+    /// (fewer than four held).
+    pub fn shanten_with(&mut self, x: Tile) -> i8 {
+        let b = group_of(x);
+        let mut hand = self.hand;
+        hand.add(x);
+        let f = if b == self.group {
+            hand_group(&hand, b).combine(&self.swaps.rest3[b])
+        } else {
+            let with = match self.with[b] {
+                Some(f) => f,
+                None => {
+                    let f = self.own.combine(&self.swaps.rest2[self.group][b]);
+                    self.with[b] = Some(f);
+                    f
+                }
+            };
+            // The tile taken out lies in another group, so `x`'s group is the
+            // whole hand's with `x` added.
+            let i = x.index() as usize;
+            let plus = match self.swaps.plus[i] {
+                Some(f) => f,
+                None => {
+                    let mut full = self.swaps.hand;
+                    full.add(x);
+                    let f = hand_group(&full, b);
+                    self.swaps.plus[i] = Some(f);
+                    f
+                }
+            };
+            with.combine(&plus)
+        };
+        self.finish(&f, &hand, self.swaps.tiles)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -259,6 +424,115 @@ mod tests {
 
     fn c(s: &str) -> TileCounts {
         TileCounts::from_tiles(&parse_tiles(s).unwrap())
+    }
+
+    /// A hand of `size` tiles, often kept to one suit and the honours, so that
+    /// a group holds many tiles.
+    fn random_hand(rng: &mut rand::rngs::SmallRng, size: usize) -> TileCounts {
+        use rand::Rng;
+        let suit = rng.gen_range(0..3u8);
+        let narrow = rng.gen_bool(0.4);
+        let mut hand = TileCounts::new();
+        while hand.total() < size {
+            let i = if narrow && rng.gen_bool(0.7) {
+                suit * 9 + rng.gen_range(0..9)
+            } else if rng.gen_bool(0.3) {
+                rng.gen_range(27..34)
+            } else {
+                rng.gen_range(0..34)
+            };
+            let t = Tile::from_index(i);
+            if hand[t] < 4 {
+                hand.add(t);
+            }
+        }
+        hand
+    }
+
+    /// The kept frontiers are those of a fresh search, for more groups than
+    /// the small table has slots, asked for in two orders.
+    #[test]
+    fn kept_frontiers_match_a_fresh_search() {
+        use rand::rngs::SmallRng;
+        use rand::{Rng, SeedableRng};
+        let mut rng = SmallRng::seed_from_u64(9);
+        let mut asks = Vec::new();
+        for case in 0..6_000 {
+            let honours = case % 4 == 3;
+            let mut counts = [0u8; 9];
+            let len = if honours { 7 } else { 9 };
+            for _ in 0..rng.gen_range(1..=11) {
+                let i = rng.gen_range(0..len);
+                counts[i] = (counts[i] + 1).min(4);
+            }
+            for structure in [Structure::Any, Structure::AllPungs, Structure::AllChows] {
+                asks.push((counts, len, honours, structure));
+            }
+        }
+        assert!(asks.len() > 4 * FRONT_SLOTS, "{} asks", asks.len());
+        let order: Vec<usize> = (0..asks.len()).chain((0..asks.len()).rev()).collect();
+        for (n, &i) in order.iter().enumerate() {
+            let (counts, len, honours, structure) = asks[i];
+            let kept = group_frontier(&counts[..len], honours, structure);
+            let fresh = group_search(&counts[..len], honours, structure);
+            assert_eq!(kept, fresh, "ask {n} (group {i})");
+        }
+    }
+
+    /// Thirteen-orphans shanten by the fixed list is that by every tile's own
+    /// answer to "terminal or honour".
+    #[test]
+    fn orphans_shanten_matches_its_first_form() {
+        use rand::rngs::SmallRng;
+        use rand::SeedableRng;
+        let mut rng = SmallRng::seed_from_u64(13);
+        for case in 0..3_000 {
+            let hand = random_hand(&mut rng, 1 + case % 14);
+            let mut kinds = 0;
+            let mut pair = false;
+            for t in Tile::all_kinds().filter(|t| t.is_terminal_or_honour()) {
+                kinds += (hand[t] > 0) as i8;
+                pair |= hand[t] >= 2;
+            }
+            assert_eq!(
+                orphans_shanten(&hand),
+                13 - kinds - pair as i8,
+                "hand {case}"
+            );
+        }
+    }
+
+    /// [`Swaps`] gives [`shanten`] of the changed hand: every tile taken out
+    /// of random hands, and every tile then put in.
+    #[test]
+    fn swaps_give_shanten_of_the_changed_hand() {
+        use rand::rngs::SmallRng;
+        use rand::SeedableRng;
+        let mut rng = SmallRng::seed_from_u64(11);
+        let mut asked = 0u32;
+        for case in 0..2_000 {
+            let melds = case % 5;
+            let hand = random_hand(&mut rng, 14 - 3 * melds);
+            let mut swaps = Swaps::new(&hand, melds);
+            for t in hand.kinds() {
+                let mut less = hand;
+                less.remove(t);
+                let mut minus = swaps.minus(t);
+                assert_eq!(
+                    minus.shanten(),
+                    shanten(&less, melds),
+                    "hand {case}, less a tile"
+                );
+                for x in Tile::all_kinds().filter(|&x| less[x] < 4) {
+                    let mut more = less;
+                    more.add(x);
+                    let want = shanten(&more, melds);
+                    assert_eq!(minus.shanten_with(x), want, "hand {case}, a tile swapped");
+                    asked += 1;
+                }
+            }
+        }
+        assert!(asked > 300_000, "{asked} swaps checked");
     }
 
     #[test]

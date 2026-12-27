@@ -643,6 +643,68 @@ fn bits(v: &[f32]) -> Vec<u32> {
 }
 
 #[test]
+fn first_layers_read_from_the_nonzero_inputs_give_the_same_outputs() {
+    // The batched pass may read its first two layers from each input's nonzero
+    // entries only (`cnn::sparse_first`). Every output must stay the single
+    // dense pass's, bit for bit: on real positions and on made-up inputs (all
+    // zeros, signed zeros, dense noise, tiny and large values), for any batch
+    // size, any tile and every kind of file. The four files' first layers read
+    // 78 to 408 inputs a window and 231 to 1,209 in the honour branch, so the
+    // sums' tails are covered too.
+    let files = [
+        file(false, "suitcnn-1", |_| {}),
+        file(true, "suitcnn-1", |_| {}),
+        file_with(false, "suitcnn-1", Passed::Yes, |_| {}),
+        file_blocks(true, "suitcnn-1", Passed::Yes, true, |_| {}),
+    ];
+    let states = live_states(23, 4);
+    let mut rng = SmallRng::seed_from_u64(77);
+    for bytes in &files {
+        let net = Mlp::from_bytes(bytes).unwrap();
+        let cnn = net.cnn().expect("a suit-shared CNN");
+        assert!(cnn.sparse_ready());
+        let mut xs: Vec<Vec<f32>> = states.iter().map(|s| net.encode_input(s)).collect();
+        let n = xs[0].len();
+        for kind in 0..7 {
+            let x: Vec<f32> = (0..n)
+                .map(|_| match (kind, rng.gen_range(0..10)) {
+                    (0, _) => 0.0,
+                    (1, _) => rng.gen_range(-1.0f32..1.0),
+                    (2, 0) => rng.gen_range(-1.0f32..1.0),
+                    (3, 0..=4) => -0.0,
+                    (3, 5) => 1.0,
+                    (4, 0) => f32::MIN_POSITIVE / 8.0,
+                    (4, 1) => -f32::MIN_POSITIVE / 8.0,
+                    (5, 0) => rng.gen_range(-1.0e3f32..1.0e3),
+                    (6, 0) => 0.25,
+                    (6, 1) => -0.0,
+                    _ => 0.0,
+                })
+                .collect();
+            xs.push(x);
+        }
+        let refs: Vec<&[f32]> = xs.iter().map(Vec::as_slice).collect();
+        let alone: Vec<Vec<u32>> = xs.iter().map(|x| bits(&net.forward(x))).collect();
+        for size in [1, 2, 5, 8, refs.len()] {
+            for (k, chunk) in refs.chunks(size).enumerate() {
+                for (name, ys) in [
+                    ("1x1", cnn.forward_tiled_with::<1, 1>(chunk, true)),
+                    ("2x4", cnn.forward_tiled_with::<2, 4>(chunk, true)),
+                    ("3x2", cnn.forward_tiled_with::<3, 2>(chunk, true)),
+                    ("dense 2x4", cnn.forward_tiled_with::<2, 4>(chunk, false)),
+                ] {
+                    assert_eq!(ys.len(), chunk.len());
+                    for (j, y) in ys.iter().enumerate() {
+                        let i = k * size + j;
+                        assert_eq!(bits(y), alone[i], "{name}, batch of {size}, input {i}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn a_batch_gives_each_input_the_outputs_it_gets_alone() {
     // `Mlp::forward_batch` runs several inputs through the suit-shared CNN at
     // once, its matrix products tiled so that each weight is loaded once for a
@@ -693,5 +755,35 @@ fn a_batch_gives_each_input_the_outputs_it_gets_alone() {
         for (got, (s, l)) in net.scores_batch(&items).iter().zip(&items) {
             assert_eq!(bits(got), bits(&net.scores(s, l)));
         }
+    }
+}
+
+#[test]
+fn a_batch_reads_short_and_long_rows_as_the_single_pass_does() {
+    // `Mlp::forward_batch` reads a row of the right length as it lies, fills a
+    // shorter one with zeros and stops a longer one at the input's length, as
+    // the single pass does. A batch that mixes the three must give each row
+    // the single pass's outputs, bit for bit.
+    let net = Mlp::from_bytes(&file_with(false, "suitcnn-1", Passed::Yes, |_| {})).unwrap();
+    let full: Vec<Vec<f32>> = live_states(9, 6)
+        .iter()
+        .map(|s| net.encode_input(s))
+        .collect();
+    let rows: Vec<Vec<f32>> = full
+        .iter()
+        .enumerate()
+        .map(|(i, x)| match i % 3 {
+            0 => x.clone(),
+            1 => x[..x.len() - 1 - 37 * i].to_vec(),
+            _ => x.iter().copied().chain([0.5, -2.0, 1.0]).collect(),
+        })
+        .collect();
+    assert!(rows.iter().any(|x| x.len() < net.input_len()));
+    assert!(rows.iter().any(|x| x.len() > net.input_len()));
+    let refs: Vec<&[f32]> = rows.iter().map(Vec::as_slice).collect();
+    let together = net.forward_batch(&refs);
+    assert_eq!(together.len(), rows.len());
+    for (i, (y, x)) in together.iter().zip(&rows).enumerate() {
+        assert_eq!(bits(y), bits(&net.forward(x)), "row {i}");
     }
 }

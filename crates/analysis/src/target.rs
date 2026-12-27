@@ -208,10 +208,9 @@ impl<'v, 'a> PlanShanten<'v, 'a> {
                 if let Some(f) = self.mixed[structure as usize] {
                     return f;
                 }
-                let mut f = Frontier::ZERO;
-                for s in Suit::ALL {
-                    f = f.combine(&self.suit(structure, s));
-                }
+                // The empty start changed nothing, so the suits combine as before.
+                let [a, b, c] = Suit::ALL.map(|s| self.suit(structure, s));
+                let f = a.combine(&b).combine(&c);
                 self.mixed[structure as usize] = Some(f);
                 f
             }

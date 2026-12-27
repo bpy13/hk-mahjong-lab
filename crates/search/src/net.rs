@@ -436,15 +436,24 @@ impl Mlp {
         let Body::Cnn(c) = &self.body else {
             return features.iter().map(|f| self.forward(f)).collect();
         };
-        let xs: Vec<Vec<f32>> = features
+        // A row is read as it lies; only a row too short is copied, and filled
+        // with zeros, as `forward` fills it.
+        let need = self.input_len();
+        let filled: Vec<Option<Vec<f32>>> = features
             .iter()
             .map(|f| {
-                let mut x = f.to_vec();
-                x.resize(self.input_len(), 0.0);
-                x
+                (f.len() < need).then(|| {
+                    let mut x = f.to_vec();
+                    x.resize(need, 0.0);
+                    x
+                })
             })
             .collect();
-        let refs: Vec<&[f32]> = xs.iter().map(Vec::as_slice).collect();
+        let refs: Vec<&[f32]> = features
+            .iter()
+            .zip(&filled)
+            .map(|(f, x)| x.as_deref().unwrap_or_else(|| &f[..need]))
+            .collect();
         c.forward_batch(&refs)
     }
 

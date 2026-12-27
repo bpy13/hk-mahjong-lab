@@ -12,6 +12,7 @@
 //!        [only=all|window|other] [hands=0] [threads=T]
 //!        [labels=0] [labels_net=0] [pack=1000] [batch=1]
 //!        [play_net=<net.mjnn>] [play_own=0] [plans_file=<plans.json> plan_layouts=N]
+//!        [sparse_first=0]
 //! ```
 //!
 //! For every position `i` with `from <= i < to` and `(i - from) % step == offset`,
@@ -107,6 +108,10 @@
 //! source only: the later layouts are played to the end and read no value head,
 //! so `fast.d<D>` has `N` rows and `fast.full` all of them (a review that reads
 //! 4 discards ahead on 64 layouts and plays 1,024 to the end costs no more).
+//!
+//! `sparse_first=1` lets a suit network's batched calls read its first layers
+//! from the nonzero inputs only (`mahjong_search::cnn::sparse_first`): the same
+//! figures, bit for bit, in less time.
 //!
 //! A decision inside a claim window is valued from where the observer is to act,
 //! as in `evsplit` (its module docs): seats asked first declare as in
@@ -2065,6 +2070,10 @@ fn label_run(
 
 fn main() {
     let args = Args::parse();
+    if args.num("sparse_first", 0u8) != 0 {
+        mahjong_search::cnn::sparse_first(true);
+        eprintln!("evgrid: sparse_first=1, first layers read from the nonzero inputs");
+    }
     let model = Model::new(load_net(&args.text("net")));
     let belief = Arc::new(
         BeliefModel::load(args.text("belief")).unwrap_or_else(|e| fail(&format!("belief: {e}"))),

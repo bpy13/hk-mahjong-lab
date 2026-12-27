@@ -7,7 +7,7 @@
 pub mod shanten;
 pub mod target;
 
-pub use shanten::{orphans_shanten, shanten, standard_shanten, Structure};
+pub use shanten::{orphans_shanten, shanten, standard_shanten, Minus, Structure, Swaps};
 pub use target::{
     faan_shanten, for_each_route_target, target_shanten, targets, FaanShanten, HandView, SuitPlan,
     Target, UNREACHABLE,
