@@ -14,13 +14,50 @@
 //! plays every move. For a pair split by suit (plan Task 84) the pricer keeps
 //! each suit's work and counts how often a suit had to be worked again
 //! ([`Model::pair_suit_runs`]).
+//!
+//! Such a pair can price guessed hands the lean way ([`Model::with_lean`],
+//! plan Task 91). The caller keeps the public part's work for a seen choice
+//! ([`Model::public`]), and the hand part reads its few planes straight from
+//! the guessed hand's tile counts ([`Model::log_probs_lean`]): no input row is
+//! made and nothing is allocated. The odds are the same, bit for bit.
 
+use mahjong_games::Game;
 use mahjong_hk::{Action, State};
-use mahjong_search::{Agent, Handed, Mlp, NetPolicy, PairNet};
+use mahjong_search::{Agent, Handed, Lean, Mlp, NetPolicy, PairNet};
+use mahjong_tiles::{Tile, TileCounts};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+
+/// The feature planes a pair split by suit reads of a guessed hand: the
+/// seat's own tiles (at least 1, 2, 3 and 4 copies), the copies it has not
+/// seen, and the tile it just drew (`experiments/two_tower.py`, `raw`).
+const RAW_PLANES: [usize; 6] = [0, 1, 2, 3, 16, 18];
+const KINDS: usize = 34;
+
+/// What the public part handed over for one seen choice, kept by the caller
+/// ([`Model::public`]).
+#[derive(Clone)]
+pub struct Public {
+    kept: Kept,
+    /// Each kind's copies that lie in no meld and not in the river: the
+    /// mover's own tiles and those it has not seen. The same for every
+    /// guessed hand of the seen choice.
+    pool: [u8; KINDS],
+}
+
+impl Public {
+    /// How many copies of `t` lie in no meld and not in the river.
+    pub fn pool(&self, t: Tile) -> u8 {
+        self.pool[t.index() as usize]
+    }
+
+    /// Whether `hand` holds no more of any kind than that.
+    pub fn fits(&self, hand: &TileCounts) -> bool {
+        (0..KINDS).all(|k| hand.0[k] <= self.pool[k])
+    }
+}
 
 /// The network at temperature 1 (see the module docs).
 #[derive(Clone)]
@@ -29,6 +66,10 @@ pub struct Model {
     agent: Agent,
     /// A two-part network that prices in the network's place.
     pair: Option<Arc<Pricer>>,
+    /// How far guessed hands are priced the lean way ([`Model::with_lean`]).
+    lean: u8,
+    /// Whether each shortcut is checked ([`Model::with_checked_shortcuts`]).
+    check: bool,
 }
 
 impl Model {
@@ -42,6 +83,8 @@ impl Model {
             net,
             agent,
             pair: None,
+            lean: 0,
+            check: false,
         }
     }
 
@@ -51,6 +94,33 @@ impl Model {
     pub fn with_pair(&self, pair: PairNet) -> Model {
         Model {
             pair: Some(Arc::new(Pricer::new(pair))),
+            ..self.clone()
+        }
+    }
+
+    /// This model pricing guessed hands the lean way where it can
+    /// ([`Model::lean`]). At `level` 1 a sampler keeps the public part's work
+    /// for each seen choice and prices a guessed hand without its input row
+    /// ([`Model::log_probs_lean`]). At `level` 2 it also takes a guessed
+    /// hand's legal moves straight from the tile counts where it can
+    /// ([`Model::fast`]). 0 is the plain way. Every level gives the same
+    /// odds, bit for bit.
+    ///
+    /// # Panics
+    /// Panics if `level` is above 2.
+    pub fn with_lean(&self, level: u8) -> Model {
+        assert!(level <= 2, "lean level {level}");
+        Model {
+            lean: level,
+            ..self.clone()
+        }
+    }
+
+    /// This model with every shortcut of [`Model::fast`] checked against the
+    /// state it stands for: a sampler panics where the two differ. For tests.
+    pub fn with_checked_shortcuts(&self) -> Model {
+        Model {
+            check: true,
             ..self.clone()
         }
     }
@@ -147,6 +217,73 @@ impl Model {
         })
     }
 
+    /// Whether guessed hands are priced the lean way: the model was asked to
+    /// ([`Model::with_lean`]) and a pair split by suit prices, whose hand part
+    /// reads the raw planes only.
+    pub fn lean(&self) -> bool {
+        self.lean >= 1 && self.pair.as_ref().is_some_and(|p| p.raw.is_some())
+    }
+
+    /// Whether the samplers may take the legal moves of a guessed hand
+    /// straight from the tile counts (level 2 of [`Model::with_lean`], with
+    /// the lean way).
+    pub fn fast(&self) -> bool {
+        self.lean >= 2 && self.lean()
+    }
+
+    /// Whether the samplers check each such shortcut against the state it
+    /// stands for ([`Model::with_checked_shortcuts`]).
+    pub fn checks(&self) -> bool {
+        self.check
+    }
+
+    /// The public part's work for the seen choice of `state`: found among the
+    /// kept ones or run, as [`Model::log_probs`] finds it.
+    ///
+    /// # Panics
+    /// Panics unless a pair prices ([`Model::with_pair`]).
+    pub fn public(&self, state: &State) -> Public {
+        let p = self.pair.as_ref().expect("a pair prices");
+        let row = p.net.encode(state);
+        let kept = p.handed(&row);
+        let me = state.current_player().expect("hand in progress");
+        let (hand, unseen) = (state.hand(me), state.unseen(me));
+        Public {
+            kept,
+            pool: std::array::from_fn(|k| hand.0[k] + unseen.0[k]),
+        }
+    }
+
+    /// [`Model::log_probs`] of a guessed hand at a seen choice whose public
+    /// work the caller kept (`public`, from a state of the same seen choice):
+    /// the same values, bit for bit, without the input row.
+    ///
+    /// # Panics
+    /// Panics unless a pair with raw planes prices (see [`Model::lean`]), or
+    /// if the hand holds a tile that `public` says is not free.
+    pub fn log_probs_lean(&self, public: &Public, state: &State, legal: &[Action]) -> Vec<f64> {
+        let me = state.current_player().expect("hand in progress");
+        self.log_probs_lean_at(public, state.hand(me), state.last_drawn(), legal)
+    }
+
+    /// [`Model::log_probs_lean`] from the guessed hand of the player to act
+    /// and the tile it drew this turn, with no state.
+    ///
+    /// # Panics
+    /// As [`Model::log_probs_lean`].
+    pub fn log_probs_lean_at(
+        &self,
+        public: &Public,
+        hand: &TileCounts,
+        drawn: Option<Tile>,
+        legal: &[Action],
+    ) -> Vec<f64> {
+        fixed(legal).unwrap_or_else(|| {
+            let p = self.pair.as_ref().expect("a pair prices");
+            p.log_probs_lean(public, hand, drawn, legal)
+        })
+    }
+
     /// [`Model::log_probs`] of several positions with batched network passes
     /// ([`Mlp::scores_batch`], [`BATCH`] positions at a time): the same values,
     /// bit for bit. Also returns which positions went through the network (a
@@ -211,6 +348,19 @@ thread_local! {
     /// This thread's kept work of single suits. A thread prices one position
     /// at a time, so the store is that position's own.
     static SUITS: RefCell<Vec<Option<Box<SuitSlot>>>> = const { RefCell::new(Vec::new()) };
+    /// This thread's scratch space for the lean way.
+    static BENCH: RefCell<Option<Box<Bench>>> = const { RefCell::new(None) };
+}
+
+/// A thread's scratch space for the lean way, of one pricer at a time.
+struct Bench {
+    pricer: u64,
+    /// The input row: only the raw planes are written.
+    row: Vec<f32>,
+    lean: Lean,
+    key: Vec<u32>,
+    y: [Vec<f32>; 3],
+    out: Vec<f32>,
 }
 
 /// The number of the next pricer made in this process.
@@ -234,11 +384,27 @@ struct Pricer {
     suits: AtomicU64,
     /// This pricer's number in the process.
     id: u64,
+    /// Where the features start in the input row, if the hand part reads the
+    /// raw planes only ([`RAW_PLANES`]) and works on each suit apart.
+    raw: Option<usize>,
 }
 
 impl Pricer {
     fn new(net: PairNet) -> Pricer {
+        let raw = net
+            .inputs()
+            .iter()
+            .find(|s| s.name == "features")
+            .map(|s| s.range.start)
+            .filter(|&f| {
+                let want: Vec<usize> = RAW_PLANES
+                    .iter()
+                    .flat_map(|&p| f + p * KINDS..f + (p + 1) * KINDS)
+                    .collect();
+                net.is_split() && net.hand_inputs() == want
+            });
         Pricer {
+            raw,
             open: net.public_inputs(),
             net,
             kept: Mutex::new(HashMap::new()),
@@ -262,6 +428,121 @@ impl Pricer {
             self.net.price(&row, &kept.handed)
         };
         legal.iter().map(|a| out[a.code() as usize]).collect()
+    }
+
+    /// The log-probabilities [`Model::log_probs`] gives the legal moves of a
+    /// guessed hand at the seen choice of `public`, without the input row and
+    /// without allocating on the way: the raw planes come straight from the
+    /// hand of the player to act, the copies that player has not seen and the
+    /// tile drawn, as `mahjong_search::features::encode_for` writes them, and
+    /// only the legal moves are scored.
+    fn log_probs_lean(
+        &self,
+        public: &Public,
+        hand: &TileCounts,
+        drawn: Option<Tile>,
+        legal: &[Action],
+    ) -> Vec<f64> {
+        let f = self.raw.expect("the lean way needs raw planes");
+        self.hands.fetch_add(1, Ordering::Relaxed);
+        let kept = &public.kept;
+        BENCH.with(|bench| {
+            let mut bench = bench.borrow_mut();
+            if bench.as_ref().is_none_or(|b| b.pricer != self.id) {
+                *bench = Some(Box::new(Bench {
+                    pricer: self.id,
+                    row: vec![0.0; self.net.input_len()],
+                    lean: self.net.lean(),
+                    key: Vec::new(),
+                    y: std::array::from_fn(|_| vec![0.0; self.net.suit_len()]),
+                    out: Vec::new(),
+                }));
+            }
+            let Bench {
+                row,
+                lean,
+                key,
+                y,
+                out,
+                ..
+            } = &mut **bench.as_mut().expect("made above");
+            for i in 0..KINDS {
+                let c = usize::from(hand.0[i]).min(4);
+                for k in 0..4 {
+                    row[f + k * KINDS + i] = if k < c { 1.0 } else { 0.0 };
+                }
+                let unseen = public.pool[i]
+                    .checked_sub(hand.0[i])
+                    .expect("a hand of tiles that are not public");
+                row[f + 16 * KINDS + i] = f32::from(unseen) / 4.0;
+                row[f + 18 * KINDS + i] = 0.0;
+            }
+            if let Some(t) = drawn {
+                row[f + 18 * KINDS + t.index() as usize] = 1.0;
+            }
+            for (s, ys) in y.iter_mut().enumerate() {
+                self.suit_into(kept, row, s, lean, key, ys);
+            }
+            let codes = legal.iter().map(|a| a.code() as usize);
+            let suits = [&y[0][..], &y[1][..], &y[2][..]];
+            self.net
+                .join_codes(row, &kept.handed, suits, codes, lean, out);
+            log_softmax(out)
+        })
+    }
+
+    /// [`Pricer::suit`] written into `out`, with no allocation on the way. The
+    /// slots are the same, so the same suits are worked again.
+    fn suit_into(
+        &self,
+        kept: &Kept,
+        row: &[f32],
+        s: usize,
+        lean: &mut Lean,
+        key: &mut Vec<u32>,
+        out: &mut [f32],
+    ) {
+        self.net.suit_key_into(row, s, key);
+        let mut hash = (kept.serial ^ ((s as u64) << 56)).wrapping_mul(0x517C_C1B7_2722_0A95);
+        for &b in key.iter() {
+            hash = (hash.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517C_C1B7_2722_0A95);
+        }
+        let at = (hash >> 48) as usize % SUIT_SLOTS;
+        SUITS.with(|store| {
+            let mut store = store.borrow_mut();
+            if store.is_empty() {
+                store.resize_with(SUIT_SLOTS, || None);
+            }
+            if let Some(slot) = &store[at] {
+                let same = slot.pricer == self.id && slot.choice == kept.serial && slot.suit == s;
+                if same && slot.bits == *key {
+                    out.copy_from_slice(&slot.work);
+                    return;
+                }
+            }
+            self.net.suit_work_into(row, &kept.handed, s, lean, out);
+            self.suits.fetch_add(1, Ordering::Relaxed);
+            match &mut store[at] {
+                Some(slot) => {
+                    slot.pricer = self.id;
+                    slot.choice = kept.serial;
+                    slot.suit = s;
+                    slot.bits.clear();
+                    slot.bits.extend_from_slice(key);
+                    slot.work.clear();
+                    slot.work.extend_from_slice(out);
+                }
+                empty => {
+                    *empty = Some(Box::new(SuitSlot {
+                        pricer: self.id,
+                        choice: kept.serial,
+                        suit: s,
+                        bits: key.clone(),
+                        work: out.to_vec(),
+                    }));
+                }
+            }
+        })
     }
 
     /// The hand part's work on suit `s` of the guessed hand of `row` at the

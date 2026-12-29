@@ -17,7 +17,9 @@
 //! evkey cmd=walk  net=<net.mjnn> positions=<file> out=<dir> [halves=2] [layouts=128] [burn=5000] [thin=100]
 //! evkey cmd=carry net=<net.mjnn> positions=<file> out=<dir> [halves=1] [layouts=256] [checks=4]
 //!       [creplace=replace] [cretime=retime] [cswap=swap] [clast=0] [cess=ess] [play=0]
-//!       [seat_net=<net.mjnn>] [seat_pair=<pair.mjnn>] [adapt=0]
+//!       [seat_net=<net.mjnn>] [seat_pair=<pair.mjnn>] [adapt=0] [lean=0]
+//!       [cut_tables=<file.jsonl>] [table_start=0] [table_offers=0] [cut_from=0]
+//! evkey cmd=cuts  positions=<file> out=<file.jsonl>
 //! evkey cmd=weigh net=<net.mjnn> positions=<file> layouts=<dir> out=<dir> [fills=4]
 //!   every command: [n=128; probe 2000, pop 256] [replace=8] [retime=4] [swap=4]
 //!       [ess=0.5] [last=2] [steps=60] [eps=0.2] [shape=0.4] [seed=1] [from=0] [to=N]
@@ -50,6 +52,11 @@
 //! priced and the public part's runs. For a pair split by suit (plan Task 84)
 //! each thread keeps the hand part's work on single suits, and the last line
 //! also counts how often a suit was worked.
+//! `lean` (run and carry, with a `seat_pair` split by suit whose hand part
+//! reads the raw planes only; plan Task 91): at 1 a guessed hand is priced
+//! without its input row (`Model::with_lean`), and at 2 its legal moves also
+//! come straight from its tile counts where that is safe. The hands are the
+//! same, bit for bit; only the work is less. Another pair prices the plain way.
 //! `run` makes the key. For each position and each of `halves` halves it draws
 //! every other seat's hands (`islands` runs of a population of `n`, each run
 //! counted by the whole weight it found), joins one hand of each seat as often
@@ -108,11 +115,26 @@
 //! weights stand (as `run` with `reweigh=0`). `adapt=1` prices every kind a
 //! seat may have drawn and kept before the step draws one (`Seat::adapt`); the
 //! file then says `"adapt": true`, and without it a file is the same bit for
-//! bit. With `marks=1` the lines are
+//! bit. `cut_tables` names the hand model's tables at the hand's decisions
+//! (plan Task 93): `experiments/hand_model.py tables` on the decisions that
+//! `cuts` lists, each under `id * 100000 +` the actions played before it. With
+//! `table_start=1` a seat's new lines start from the table, and with
+//! `table_offers=1` a carried step's tries offer tiles by it. A decision
+//! without a table keeps the plain guide, and a half counts both
+//! (`table_cuts`, `no_table_cuts`). `cut_from=N` steps over the decisions with
+//! fewer than N discards, so the lines start later; the position itself is
+//! always read. A file states `table_offers`, `table_start` and `cut_from`
+//! where they are given. With `marks=1` the lines are
 //! exact, and `checks` layouts a half are compared with the replay. With
 //! `marks=0` a line's factors are priced on the base layout's marks, as in
 //! `run`; that goes for the seat's own marks too, which the smaller networks
 //! still read. The lines are proposals then and no layout is compared.
+//!
+//! `cuts` lists the decisions `carry` steps through, one JSON line each: the
+//! position's `id`, the player's `seat`, the actions played before the
+//! decision (`upto`), its `discards`, whether the record can be cut there for
+//! the same player (`ok`) and whether it is the position itself (`last`). It
+//! writes no tile.
 //!
 //! `tables` is the guide's table file (`experiments/hand_model.py tables`); the
 //! guide only seeds the hands, its pull is taken off again. One file a position
@@ -920,7 +942,11 @@ fn seat_model(args: &Args, model: &Model) -> Option<Model> {
     }
     if let Some(p) = pair {
         let pair = PairNet::load(p).unwrap_or_else(|e| fail(&format!("seat pair: {e}")));
-        return Some(model.with_pair(pair));
+        let lean = args.num("lean", 0u8);
+        if lean > 2 {
+            fail("lean= is 0, 1 or 2");
+        }
+        return Some(model.with_pair(pair).with_lean(lean));
     }
     net.map(|p| {
         let net = Mlp::load(p).unwrap_or_else(|e| fail(&format!("seat network: {e}")));
@@ -2635,6 +2661,15 @@ struct CarryArgs {
     /// Whether a step prices the kinds a kept draw may have been (`adapt=1`,
     /// [`Seat::adapt`]).
     adapt: bool,
+    /// The hand model's tables at the hand's decisions (`cut_tables=`, plan
+    /// Task 93), by `id * 100_000 + the actions played before the decision`.
+    cut_tables: Option<Tables>,
+    /// Whether a carried step's tries offer tiles by the table (`table_offers=1`).
+    table_offers: bool,
+    /// Whether a seat's new lines start from the table (`table_start=1`).
+    table_start: bool,
+    /// Decisions with fewer discards are stepped over (`cut_from=`; 0: none).
+    cut_from: usize,
 }
 
 /// `seat` prices the lines where one is given (`seat_net=` or `seat_pair=`); `model`
@@ -2677,6 +2712,7 @@ fn carry_position(p: &Position, model: &Model, seat: Option<&Model>, cfg: &Carry
         let mut was_unseen = TileCounts([0; NUM_KINDS]);
         let mut cut_json = Vec::new();
         let (mut calls, mut fresh_runs, mut carried_steps) = (0usize, 0usize, 0usize);
+        let (mut table_cuts, mut no_table_cuts) = (0usize, 0usize);
         let mut out = None;
         for (c, &upto) in cuts.iter().enumerate() {
             let last = c + 1 == cuts.len();
@@ -2688,6 +2724,17 @@ fn carry_position(p: &Position, model: &Model, seat: Option<&Model>, cfg: &Carry
                 Err(e) if last => return fail_json(format!("half {half}: {e}")),
                 Err(_) => continue,
             };
+            // A late start steps over the earlier decisions (plan Task 93).
+            if !last && cfg.cut_from > 0 {
+                let d = rec
+                    .events
+                    .iter()
+                    .filter(|e| matches!(e, Event::Discard { .. }))
+                    .count();
+                if d < cfg.cut_from {
+                    continue;
+                }
+            }
             // No hidden tile of the real deal from here on, as in `run`.
             let mut r0 = ChaCha8Rng::seed_from_u64(keyed(
                 cfg.seed,
@@ -2715,11 +2762,45 @@ fn carry_position(p: &Position, model: &Model, seat: Option<&Model>, cfg: &Carry
             let mut pops: Vec<Vec<Line>> = Vec::with_capacity(3);
             let mut lws: Vec<Vec<f64>> = Vec::with_capacity(3);
             let mut seat_json = Vec::with_capacity(3);
+            // The hand model's table at this decision (plan Task 93).
+            let table = cfg
+                .cut_tables
+                .as_ref()
+                .and_then(|t| t.get(&(p.id * 100_000 + upto)))
+                .map(Vec::as_slice);
+            if cfg.cut_tables.is_some() {
+                if table.is_some() {
+                    table_cuts += 1;
+                } else {
+                    no_table_cuts += 1;
+                }
+            }
             for rel in 1..4usize {
                 let s = (obs + rel) % 4;
-                let Some(guide) = guide_of(None, &unseen, base.size[s], cfg.eps) else {
+                let tab = table.map(|t| &t[rel - 1]);
+                let Some(guide) = guide_of(
+                    tab.filter(|_| cfg.table_offers),
+                    &unseen,
+                    base.size[s],
+                    cfg.eps,
+                ) else {
                     return fail_json(format!("half {half} seat {s}: no guide"));
                 };
+                // The guide of a seat's new lines, where it is not the tries' own.
+                let first_guide = if cfg.table_start == cfg.table_offers {
+                    None
+                } else {
+                    match guide_of(
+                        tab.filter(|_| cfg.table_start),
+                        &unseen,
+                        base.size[s],
+                        cfg.eps,
+                    ) {
+                        Some(g) => Some(g),
+                        None => return fail_json(format!("half {half} seat {s}: no first guide")),
+                    }
+                };
+                let first_guide = first_guide.as_ref().unwrap_or(&guide);
                 let mut seat = Seat::with_factors(
                     &rec,
                     pricer,
@@ -2736,7 +2817,7 @@ fn carry_position(p: &Position, model: &Model, seat: Option<&Model>, cfg: &Carry
                         carried_steps += 1;
                         (l, w, st, "carried")
                     }
-                    None => match seat.population(&guide, &unseen, &cfg.pop, &mut rng) {
+                    None => match seat.population(first_guide, &unseen, &cfg.pop, &mut rng) {
                         Some((l, st)) => {
                             fresh_runs += 1;
                             let w = vec![0.0; l.len()];
@@ -2867,6 +2948,10 @@ fn carry_position(p: &Position, model: &Model, seat: Option<&Model>, cfg: &Carry
         h["fresh_runs"] = json!(fresh_runs);
         h["carried_steps"] = json!(carried_steps);
         h["seconds"] = json!(t0.elapsed().as_secs_f64());
+        if cfg.cut_tables.is_some() {
+            h["table_cuts"] = json!(table_cuts);
+            h["no_table_cuts"] = json!(no_table_cuts);
+        }
         halves.push(h);
     }
     let mut out = json!({
@@ -2881,6 +2966,13 @@ fn carry_position(p: &Position, model: &Model, seat: Option<&Model>, cfg: &Carry
     }
     if cfg.adapt {
         out["adapt"] = json!(true);
+    }
+    if cfg.cut_tables.is_some() {
+        out["table_offers"] = json!(cfg.table_offers);
+        out["table_start"] = json!(cfg.table_start);
+    }
+    if cfg.cut_from > 0 {
+        out["cut_from"] = json!(cfg.cut_from);
     }
     if cfg.play {
         // What `run`'s files state beside the points, for the same scorers.
@@ -2942,7 +3034,14 @@ fn cmd_carry(args: &Args) {
         checks: args.num("checks", 4usize),
         play: args.num("play", 0usize) == 1,
         adapt: args.num("adapt", 0usize) == 1,
+        cut_tables: args.0.get("cut_tables").map(|t| load_tables(t)),
+        table_offers: args.num("table_offers", 0usize) == 1,
+        table_start: args.num("table_start", 0usize) == 1,
+        cut_from: args.num("cut_from", 0usize),
     };
+    if (cfg.table_offers || cfg.table_start) && cfg.cut_tables.is_none() {
+        fail("table_offers=1 and table_start=1 need cut_tables=");
+    }
     let todo: Vec<&Position> = positions
         .iter()
         .filter(|p| !out.join(format!("pos-{:05}.json", p.id)).exists())
@@ -2979,6 +3078,48 @@ fn cmd_carry(args: &Args) {
         }
     });
     pair_line(seat.as_ref());
+}
+
+/// The decisions `carry` steps through (plan Task 93), one line each:
+/// the position's id, the actions played before the decision, its discards,
+/// whether the record can be cut there for the same player, and whether it is
+/// the position itself. No tile is written.
+fn cmd_cuts(args: &Args) {
+    let positions = load_positions(&args.text("positions"));
+    let rules = RuleSet::default();
+    let mut lines = Vec::new();
+    for p in &positions {
+        let Ok(whole) = record_new(rules, &p.wall, &p.actions) else {
+            continue;
+        };
+        let obs = whole.observer;
+        let mut cuts = earlier_choices(rules, &p.wall, &p.actions, obs);
+        cuts.push(p.actions.len());
+        for (c, &upto) in cuts.iter().enumerate() {
+            let rec = record_new(rules, &p.wall, &p.actions[..upto]);
+            let ok = matches!(&rec, Ok(r) if r.observer == obs);
+            let discards = rec.as_ref().map_or(0, |r| {
+                r.events
+                    .iter()
+                    .filter(|e| matches!(e, Event::Discard { .. }))
+                    .count()
+            });
+            lines.push(
+                json!({
+                    "id": p.id, "seat": obs, "upto": upto, "discards": discards, "ok": ok,
+                    "last": c + 1 == cuts.len(),
+                })
+                .to_string(),
+            );
+        }
+    }
+    let out = args.text("out");
+    std::fs::write(&out, lines.join("\n") + "\n").unwrap_or_else(|e| fail(&format!("{out}: {e}")));
+    eprintln!(
+        "cuts: {} decisions of {} positions",
+        lines.len(),
+        positions.len()
+    );
 }
 
 // ----- weigh: whole layouts made elsewhere, weighed by the replay -----------------
@@ -3816,6 +3957,7 @@ fn main() {
     MARKS.store(marks, Ordering::Relaxed);
     OVER.store(args.num("over", 4usize).max(1), Ordering::Relaxed);
     match args.text("cmd").as_str() {
+        "cuts" => cmd_cuts(&args),
         "exact" => cmd_exact(&args),
         "probe" => cmd_probe(&args),
         "pop" => cmd_pop(&args),

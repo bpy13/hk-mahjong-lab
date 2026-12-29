@@ -13,7 +13,7 @@ use mahjong_evcheck::positions::{draw_position, Position};
 use mahjong_evcheck::{record_walk, Model, Record};
 use mahjong_hk::{RuleSet, NUM_ACTION_CODES};
 use mahjong_search::features::{HISTORY_LEN, HISTORY_PLANES, STATE_LEN};
-use mahjong_search::Mlp;
+use mahjong_search::{Mlp, PairNet};
 use mahjong_tiles::{Tile, TileCounts, NUM_KINDS};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
@@ -2107,5 +2107,153 @@ fn priced_draw_counts() {
     assert!(
         mixed >= 3 || MARKS.with(|m| m.get()),
         "only {mixed} steps with lines of both kinds"
+    );
+}
+
+/// A copy of `m` whose odds come from the search crate's small pair that is
+/// split by suit (`pair-tiny-suit.mjnn`), as `evkey seat_pair=` prices lines.
+fn paired(m: &Model) -> Model {
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../search/tests/data/pair-tiny-suit.mjnn");
+    m.with_pair(PairNet::load(file).expect("the small pair"))
+}
+
+/// The three other seats' lines at one choice of a position's player, with
+/// how much each line counts.
+type SeatLines = (Vec<Line>, Vec<f64>);
+
+/// One pass over the choices of a position's player, as `evkey cmd=carry`
+/// steps through them: new lines at the first choice, carried lines at each
+/// later one. Returns every seat's lines at every choice, the network calls
+/// made and how many of them took a shortcut. `None` if a seat's lines died.
+fn carried_pass(
+    p: &Position,
+    m: &Model,
+    cfg: &PopCfg,
+    adapt: bool,
+) -> Option<(Vec<SeatLines>, usize, usize)> {
+    let obs = record(p).observer;
+    let mut cuts = earlier_choices(RuleSet::default(), &p.wall, &p.actions, obs);
+    cuts.push(p.actions.len());
+    let mut rng = ChaCha8Rng::seed_from_u64(900 + p.id as u64);
+    let mut kept: [Option<(Vec<Kept>, Vec<Op>)>; 3] = [None, None, None];
+    let mut factors: [Factors; 3] = Default::default();
+    let mut was_unseen = TileCounts([0; NUM_KINDS]);
+    let (mut out, mut evals, mut shortcuts) = (Vec::new(), 0, 0);
+    for &upto in &cuts {
+        let Ok(rec) = Record::new(RuleSet::default(), &p.wall, &p.actions[..upto]) else {
+            continue;
+        };
+        let rec = if MARKS.with(|m| m.get()) {
+            rec
+        } else {
+            rec.without_marks()
+        };
+        let Ok(base) = Base::new(&rec, &mut rng) else {
+            continue;
+        };
+        let unseen = unseen_now(&rec);
+        for (r, s) in others(&rec).into_iter().enumerate() {
+            let guide = Guide::from(HandDist::prior(&unseen, base.size[s])?);
+            let mut seat = Seat::with_factors(&rec, m, &base, s, std::mem::take(&mut factors[r]));
+            seat.adapt = adapt;
+            let got = kept[r].as_ref().and_then(|(k, old)| {
+                seat.carry(k, old, &was_unseen, &unseen, &guide, cfg, &mut rng)
+            });
+            let (lines, lw) = match got {
+                Some((l, w, _)) => (l, w),
+                None => {
+                    let (l, _) = seat.population(&guide, &unseen, cfg, &mut rng)?;
+                    let w = vec![0.0; l.len()];
+                    (l, w)
+                }
+            };
+            kept[r] = Some((
+                lines
+                    .iter()
+                    .zip(&lw)
+                    .map(|(l, &w)| Kept::new(l, w))
+                    .collect(),
+                base.scripts[s].clone(),
+            ));
+            evals += seat.stats.evals;
+            shortcuts += seat.stats.shortcuts;
+            factors[r] = seat.into_factors();
+            out.push((lines, lw));
+        }
+        was_unseen = unseen;
+    }
+    Some((out, evals, shortcuts))
+}
+
+#[test]
+fn the_lean_way_draws_the_same_lines() {
+    // A pair that prices the lean way (plan 2026-11-16 Task 91) gives the
+    // same odds bit for bit, and a guessed hand's legal moves taken from its
+    // tile counts are the state's. So the same seed draws the same lines at
+    // every level, from one choice of the player to the next, with the mark
+    // and without it. The last model also checks every shortcut against the
+    // state it stands for (`Model::with_checked_shortcuts`).
+    let m = model(6, 1.2);
+    let levels = [
+        paired(&m),
+        paired(&m).with_lean(1),
+        paired(&m).with_lean(2),
+        paired(&m).with_lean(2).with_checked_shortcuts(),
+    ];
+    assert!(levels[1].lean() && levels[2].fast() && levels[3].checks());
+    let cfg = PopCfg { n: 12, ..QUICK };
+    let (mut passes, mut taken) = (0, 0);
+    for marks in [false, true] {
+        MARKS.with(|x| x.set(marks));
+        let mut done = 0;
+        for p in positions(&m, 16, 60, 30) {
+            if done >= 3 {
+                break;
+            }
+            if p.discards < 8 || p.discards > 24 {
+                // Short hands: the test build is slow.
+                continue;
+            }
+            let adapt = done % 2 == 1;
+            let Some((plain, calls, none)) = carried_pass(&p, &levels[0], &cfg, adapt) else {
+                continue;
+            };
+            assert_eq!(none, 0, "the plain way takes no shortcut");
+            for (level, lean) in levels.iter().enumerate().skip(1) {
+                let (got, evals, shortcuts) =
+                    carried_pass(&p, lean, &cfg, adapt).expect("the same lines live");
+                assert_eq!(evals, calls, "position {}, level {level}", p.id);
+                assert_eq!(shortcuts > 0, lean.fast(), "position {}", p.id);
+                if level == 3 {
+                    taken += shortcuts;
+                }
+                assert_eq!(got.len(), plain.len());
+                for ((a, aw), (b, bw)) in plain.iter().zip(&got) {
+                    assert_eq!(a.len(), b.len());
+                    for (x, y) in a.iter().zip(b) {
+                        assert_eq!(x.hand, y.hand, "position {}, level {level}", p.id);
+                        assert_eq!(x.draws, y.draws);
+                        assert_eq!(x.deal, y.deal);
+                        for (u, v) in [
+                            (x.log_like, y.log_like),
+                            (x.log_prop, y.log_prop),
+                            (x.log_mult, y.log_mult),
+                        ] {
+                            assert_eq!(u.to_bits(), v.to_bits(), "position {}", p.id);
+                        }
+                    }
+                    let bits = |w: &[f64]| w.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+                    assert_eq!(bits(aw), bits(bw), "position {}, level {level}", p.id);
+                }
+            }
+            done += 1;
+            passes += 1;
+        }
+        assert!(done >= 3, "only {done} positions with marks {marks}");
+    }
+    assert!(
+        passes >= 6 && taken > 200,
+        "{passes} passes, {taken} shortcuts"
     );
 }

@@ -1,6 +1,8 @@
 //! A model whose odds come from a network in two parts (plan 2026-11-16
 //! Task 83): the pair prices, the network plays, and the pair's public part
-//! runs once for a seen choice.
+//! runs once for a seen choice. A pair split by suit that reads the raw planes
+//! only can price the lean way too (plan Task 91): the same odds, bit for bit,
+//! from the guessed hand's tile counts.
 //!
 //! The files are the search crate's test data: small pairs with random
 //! weights (`pair-tiny-all.mjnn`, and `pair-tiny-suit.mjnn`, which is split by
@@ -208,4 +210,72 @@ fn a_split_pair_keeps_each_suits_work() {
     let (s, legal) = &asked[0];
     assert_eq!(second.log_probs(s, legal), seat.log_probs(s, legal));
     assert_eq!(second.pair_suit_runs(), Some(3));
+}
+
+#[test]
+fn the_lean_way_prices_a_guessed_hand_as_the_pair_does() {
+    let net = Arc::new(Mlp::load(data("ev-tiny-net.mjnn")).unwrap());
+    let model = Model::new(net);
+    let suit = || PairNet::load(data("pair-tiny-suit.mjnn")).unwrap();
+    let alone = suit();
+    // The lean way is a setting of the model. It needs a pair that is split
+    // by suit and whose hand part reads the raw planes only.
+    let plain = model.with_pair(suit());
+    assert!(!plain.lean() && !plain.fast() && !plain.checks());
+    let seat = plain.with_lean(1);
+    assert!(seat.lean() && !seat.fast());
+    assert!(plain.with_lean(2).fast());
+    assert!(plain.with_lean(2).with_checked_shortcuts().checks());
+    assert!(!model.with_lean(2).lean());
+    for other in ["pair-tiny-all.mjnn", "pair-tiny-raw.mjnn"] {
+        let unsplit = model.with_pair(PairNet::load(data(other)).unwrap());
+        assert!(!unsplit.with_lean(2).lean(), "{other}");
+    }
+
+    let mut rng = ChaCha8Rng::seed_from_u64(91);
+    let mut s = State::new_deal(RuleSet::default(), &mut rng);
+    let (mut asked, mut others) = (0u64, 0u64);
+    while !s.is_terminal() {
+        let legal = s.legal_actions_vec();
+        if !needs_no_network(&legal) {
+            let me = s.current_player().unwrap();
+            // The caller keeps the public part's work for the seen choice.
+            let public = seat.public(&s);
+            let want = log_odds(&alone.scores(&s, &legal));
+            assert_eq!(seat.log_probs_lean(&public, &s, &legal), want);
+            let at = seat.log_probs_lean_at(&public, s.hand(me), s.last_drawn(), &legal);
+            assert_eq!(at, want);
+            asked += 1;
+            // Other guessed hands at the same seen choice: the mover drew
+            // another tile. The kept work prices each of them, with no row.
+            if let Some(drawn) = s.last_drawn() {
+                for t in Tile::all_kinds().filter(|&t| t != drawn) {
+                    let Some(other) = s.with_drawn(t) else {
+                        continue;
+                    };
+                    let legal = other.legal_actions_vec();
+                    if needs_no_network(&legal) {
+                        continue;
+                    }
+                    assert!(public.fits(other.hand(me)));
+                    assert_eq!(
+                        seat.log_probs_lean(&public, &other, &legal),
+                        log_odds(&alone.scores(&other, &legal))
+                    );
+                    others += 1;
+                }
+            }
+        }
+        let a = model.choose_at(&s, &legal, rng.gen());
+        s.apply(a);
+    }
+    assert!(
+        asked > 20 && others > 100,
+        "{asked} decisions, {others} other hands"
+    );
+    // The public part ran once for each seen choice, and every pricing
+    // counts a guessed hand.
+    assert_eq!(seat.pair_counts(), Some((2 * asked + others, asked)));
+    // A level is a setting of a copy: the copies share the pricer.
+    assert_eq!(plain.pair_counts(), seat.pair_counts());
 }

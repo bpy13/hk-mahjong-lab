@@ -424,6 +424,24 @@ impl Dense {
         product::<R, O>(x, &at, self.inp, (&self.w, &self.b), &mut y, relu);
         y
     }
+
+    /// [`Self::apply`] in register tiles ([`product`]): the same numbers, bit
+    /// for bit, with each chunk of `x` loaded once for several outputs.
+    pub(crate) fn apply_tiled(&self, x: &[f32], y: &mut [f32], relu: bool) {
+        debug_assert_eq!(x.len(), self.inp);
+        let y = &mut y[..self.out];
+        product::<1, TILE_OUTS>(x, &[0], self.inp, (&self.w, &self.b), y, relu);
+    }
+}
+
+impl Conv {
+    /// [`Self::apply`] in register tiles ([`product`]): the same numbers, bit
+    /// for bit. `at[i]` is where position `i`'s window starts in `padded`,
+    /// `i` times the layer's inputs.
+    pub(crate) fn apply_tiled(&self, padded: &[f32], at: &[usize], y: &mut [f32]) {
+        let (n, y) = (self.k * self.inp, &mut y[..at.len() * self.out]);
+        product::<TILE_ROWS, TILE_OUTS>(padded, at, n, (&self.w, &self.b), y, false);
+    }
 }
 
 #[derive(Debug)]

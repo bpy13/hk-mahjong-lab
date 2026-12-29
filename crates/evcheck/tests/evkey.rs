@@ -3,9 +3,10 @@
 //! every joined layout, in a file of the key's shape; and a network that prices
 //! the lines apart from the one that plays; and the option that prices the
 //! kinds of a kept draw (plan Task 81); and a network in two parts that prices
-//! the lines (plan Task 83). A tiny network stands in for each and the
-//! populations are small, to keep the debug build quick. No figure is read
-//! against a key here.
+//! the lines (plan Task 83), the lean way too (plan Task 91); and the hand
+//! model's tables at the hand's decisions, with a late start (plan Task 93).
+//! A tiny network stands in for each and the populations are small, to keep
+//! the debug build quick. No figure is read against a key here.
 
 mod common;
 
@@ -160,5 +161,166 @@ fn carry_plays_its_layouts_in_the_keys_shape() {
         other_hands,
         "the pair's odds chose the same hands everywhere"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn carry_takes_the_lean_way_and_the_hand_models_tables() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let positions = root.join("tests/data/review-positions.jsonl");
+    let dir = std::env::temp_dir().join(format!("evkey-lean-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let net = dir.join("tiny.mjnn");
+    std::fs::write(&net, tiny_value_net()).unwrap();
+    let s = |p: &Path| p.to_string_lossy().into_owned();
+    // (the search crate's test data: a small pair with random weights that
+    // is split by suit and reads the raw planes only)
+    let pair = root.join("../search/tests/data/pair-tiny-suit.mjnn");
+    let args = |name: &str, extra: &[String]| -> Vec<String> {
+        let mut a = vec![
+            "cmd=carry".to_string(),
+            format!("net={}", s(&net)),
+            format!("seat_pair={}", s(&pair)),
+            format!("positions={}", s(&positions)),
+            format!("out={}", s(&dir.join(name))),
+            "n=8".into(),
+            "halves=1".into(),
+            format!("layouts={LAYOUTS}"),
+            "marks=0".into(),
+            // (short hands and one half: the debug build is slow)
+            "max_discards=13".into(),
+            "seed=3".into(),
+            "threads=4".into(),
+        ];
+        a.extend(extra.iter().cloned());
+        a
+    };
+    let carry = |name: &str, extra: &[String]| -> Vec<Value> {
+        run(env!("CARGO_BIN_EXE_evkey"), &args(name, extra));
+        written(&dir.join(name))
+    };
+    // The same hands, with what each layout weighs and the calls made.
+    let same = |a: &[Value], b: &[Value]| {
+        assert_eq!(a.len(), b.len());
+        for (x, y) in a.iter().zip(b) {
+            assert_eq!(x["id"], y["id"]);
+            let (hx, hy) = (
+                x["halves"].as_array().unwrap(),
+                y["halves"].as_array().unwrap(),
+            );
+            assert_eq!(hx.len(), hy.len());
+            for (p, q) in hx.iter().zip(hy) {
+                assert_eq!(p["hands"], q["hands"], "position {}", x["id"]);
+                assert_eq!(p["logw"], q["logw"], "position {}", x["id"]);
+                assert_eq!(p["calls"], q["calls"], "position {}", x["id"]);
+            }
+        }
+    };
+
+    // The lean way changes no hand: the file is the plain one. (Its first
+    // level is the library's test: `the_lean_way_draws_the_same_lines`.)
+    let plain = carry("plain", &[]);
+    assert!(plain.len() >= 3, "{} positions with hands", plain.len());
+    for v in &plain {
+        assert_eq!(v["seat_pair"], true);
+        assert!(v.get("table_offers").is_none() && v.get("cut_from").is_none());
+        for h in v["halves"].as_array().unwrap() {
+            assert_eq!(h["hands"].as_array().unwrap().len(), LAYOUTS);
+            assert!(h.get("table_cuts").is_none());
+        }
+    }
+    same(&carry("lean", &["lean=2".to_string()]), &plain);
+
+    // The decisions `carry` steps through, and a made-up table for each: it
+    // puts more copies of every kind in a hand than plain chance does.
+    let cuts_file = dir.join("cuts.jsonl");
+    run(
+        env!("CARGO_BIN_EXE_evkey"),
+        &[
+            "cmd=cuts".to_string(),
+            format!("positions={}", s(&positions)),
+            format!("out={}", s(&cuts_file)),
+        ],
+    );
+    let cuts: Vec<Value> = std::fs::read_to_string(&cuts_file)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let lasts = cuts.iter().filter(|c| c["last"] == true).count();
+    assert_eq!(lasts, 20, "one last line for each position of the file");
+    assert!(cuts.len() > 3 * lasts, "{} decisions", cuts.len());
+    let chances: Vec<f64> = [0.3, 0.3, 0.2, 0.15, 0.05].repeat(3 * 34);
+    let tables: Vec<String> = cuts
+        .iter()
+        .map(|c| {
+            let id = c["id"].as_u64().unwrap() * 100_000 + c["upto"].as_u64().unwrap();
+            serde_json::json!({ "id": id, "p": chances }).to_string()
+        })
+        .collect();
+    let tables_file = dir.join("tables.jsonl");
+    std::fs::write(&tables_file, tables.join("\n") + "\n").unwrap();
+
+    // With the table at the start and at offers, and a start at the 6th
+    // discard: the file says so, every decision read finds its table, and no
+    // earlier decision is read. The lean way still changes no hand.
+    let table = vec![
+        format!("cut_tables={}", s(&tables_file)),
+        "table_start=1".to_string(),
+        "table_offers=1".to_string(),
+        "cut_from=6".to_string(),
+    ];
+    let tabled = carry("tabled", &table);
+    let lean: Vec<String> = table
+        .iter()
+        .cloned()
+        .chain(["lean=2".to_string()])
+        .collect();
+    same(&carry("tabled-lean", &lean), &tabled);
+    assert_eq!(tabled.len(), plain.len());
+    let (mut other_hands, mut fewer) = (false, false);
+    for (v, p) in tabled.iter().zip(&plain) {
+        assert_eq!(v["id"], p["id"]);
+        assert_eq!(v["table_offers"], true);
+        assert_eq!(v["table_start"], true);
+        assert_eq!(v["cut_from"], 6);
+        let halves = v["halves"].as_array().unwrap();
+        for (h, q) in halves.iter().zip(p["halves"].as_array().unwrap()) {
+            assert_eq!(h["hands"].as_array().unwrap().len(), LAYOUTS);
+            let read = h["cuts"].as_array().unwrap();
+            assert_eq!(h["table_cuts"], read.len());
+            assert_eq!(h["no_table_cuts"], 0);
+            let (_, earlier) = read.split_last().unwrap();
+            assert!(earlier.iter().all(|c| c["discards"].as_u64().unwrap() >= 6));
+            fewer |= read.len() < q["cuts"].as_array().unwrap().len();
+            other_hands |= h["hands"] != q["hands"];
+        }
+    }
+    assert!(fewer, "no decision was stepped over");
+    assert!(other_hands, "the table chose the same hands everywhere");
+
+    // The table at the start only: the file says which of the two it took.
+    let start = carry("start", &[table[0].clone(), table[1].clone()]);
+    assert_eq!(start.len(), plain.len());
+    for v in &start {
+        assert_eq!(v["table_start"], true);
+        assert_eq!(v["table_offers"], false);
+        assert!(v.get("cut_from").is_none());
+    }
+
+    // An option that cannot be met is refused.
+    for (extra, why) in [
+        ("table_offers=1", "need cut_tables="),
+        ("lean=3", "lean= is 0, 1 or 2"),
+    ] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_evkey"))
+            .args(args("refused", &[extra.to_string()]))
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{extra}");
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(said.contains(why), "{extra}: {said}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -443,14 +443,24 @@ impl PairNet {
     /// # Panics
     /// Panics unless `input` has [`Self::input_len`] numbers and `s` is a suit.
     pub fn suit_key(&self, input: &[f32], s: usize) -> Vec<u32> {
+        let mut key = Vec::with_capacity(self.planes.len() * SUIT_LEN);
+        self.suit_key_into(input, s, &mut key);
+        key
+    }
+
+    /// [`Self::suit_key`] written into `key` (emptied first), so a caller that
+    /// asks one key after another allocates nothing.
+    ///
+    /// # Panics
+    /// As [`Self::suit_key`].
+    pub fn suit_key_into(&self, input: &[f32], s: usize, key: &mut Vec<u32>) {
         assert_eq!(input.len(), self.keep.len(), "the pair's input row");
         assert!(s < 3, "suit {s}");
-        let mut key = Vec::with_capacity(self.planes.len() * SUIT_LEN);
+        key.clear();
         for &at in &self.planes {
             let from = at + s * SUIT_LEN;
             key.extend(input[from..from + SUIT_LEN].iter().map(|v| v.to_bits()));
         }
-        key
     }
 
     /// For a pair split by suit: the hand part's work on suit `s` of the
@@ -482,6 +492,122 @@ impl PairNet {
         }
         let h = self.honours(input, handed);
         self.finish(handed, &h, y)
+    }
+
+    /// For a pair split by suit: how many numbers one suit's work has
+    /// ([`Self::suit_work`]).
+    pub fn suit_len(&self) -> usize {
+        SUIT_LEN * self.ch
+    }
+
+    /// The scratch space of [`Self::suit_work_into`] and [`Self::join_codes`].
+    pub fn lean(&self) -> Lean {
+        let (ch, hh, np) = (self.ch, self.rest1.out, self.planes.len());
+        let mut w = self.work();
+        w.at_stem = (0..SUIT_LEN).map(|i| i * np).collect();
+        w.at_block = (0..SUIT_LEN).map(|i| i * ch).collect();
+        Lean {
+            w,
+            pool: vec![0.0f32; 2 * ch + hh],
+            rest: vec![0.0f32; self.rest1.inp],
+            h: vec![0.0f32; hh],
+            z: vec![0.0f32; hh],
+            zq: vec![0.0f32; ch],
+            cell: vec![0.0f32; ch],
+        }
+    }
+
+    /// [`Self::suit_work`] written into `ys` ([`Self::suit_len`] numbers), bit
+    /// for bit. The layers run in register tiles and nothing is allocated, so
+    /// it is the way to price one guessed hand after another.
+    ///
+    /// # Panics
+    /// As [`Self::suit_work`], and unless `ys` has [`Self::suit_len`] numbers
+    /// and `lean` is this pair's ([`Self::lean`]).
+    pub fn suit_work_into(
+        &self,
+        input: &[f32],
+        handed: &Handed,
+        s: usize,
+        lean: &mut Lean,
+        ys: &mut [f32],
+    ) {
+        assert!(self.split, "an unsplit pair's suits work together");
+        assert_eq!(input.len(), self.keep.len(), "the pair's input row");
+        assert!(s < 3, "suit {s}");
+        assert_eq!(ys.len(), SUIT_LEN * self.ch, "a suit's work");
+        let ch = self.ch;
+        self.stem_suit(input, handed, s, &mut lean.w, ys);
+        for (n, blk) in self.blocks.iter().enumerate() {
+            own_pool_into(ys, ch, &mut lean.pool[..2 * ch]);
+            blk.ctx
+                .apply_tiled(&lean.pool[..2 * ch], &mut lean.w.ctx, false);
+            self.block_suit(n, handed, s, &mut lean.w, ys);
+        }
+    }
+
+    /// For a pair split by suit: the scores [`Self::join`] gives the action
+    /// codes `codes`, in their order and bit for bit, written into `out`
+    /// (emptied first). Only those scores are worked out, the layers run in
+    /// register tiles, and nothing is allocated once `out` has room.
+    ///
+    /// # Panics
+    /// As [`Self::join`]; also if a code is not an action code or `lean` is
+    /// not this pair's ([`Self::lean`]).
+    pub fn join_codes(
+        &self,
+        input: &[f32],
+        handed: &Handed,
+        y: [&[f32]; 3],
+        codes: impl IntoIterator<Item = usize>,
+        lean: &mut Lean,
+        out: &mut Vec<f32>,
+    ) {
+        assert!(self.split, "an unsplit pair's suits work together");
+        assert_eq!(input.len(), self.keep.len(), "the pair's input row");
+        for ys in y {
+            assert_eq!(ys.len(), SUIT_LEN * self.ch, "a suit's work");
+        }
+        let (ch, hh) = (self.ch, self.rest1.out);
+        // The honour side's first layer, as `honours` works it.
+        let mut n = 0;
+        for &at in &self.planes {
+            let part = &input[at + 3 * SUIT_LEN..at + NUM_KINDS];
+            lean.rest[n..n + part.len()].copy_from_slice(part);
+            n += part.len();
+        }
+        let more = self.scalars.len();
+        assert_eq!(n + more, self.rest1.inp, "the honour side's inputs");
+        for (v, &i) in lean.rest[n..].iter_mut().zip(&self.scalars) {
+            *v = input[i];
+        }
+        self.rest1.apply_tiled(&lean.rest, &mut lean.h, false);
+        for (j, v) in lean.h.iter_mut().enumerate() {
+            *v = (*v * handed.h_scale[j] + handed.h_shift[j]).max(0.0);
+        }
+        // The merge, as `finish` works it.
+        pool_into(y, &lean.h, ch, &mut lean.pool);
+        self.merge.apply_tiled(&lean.pool, &mut lean.z, false);
+        for (j, v) in lean.z.iter_mut().enumerate() {
+            *v = (*v * handed.z_scale[j] + handed.z_shift[j]).max(0.0);
+        }
+        self.zproj.apply_tiled(&lean.z, &mut lean.zq, false);
+        out.clear();
+        for code in codes {
+            out.push(match source(code) {
+                Source::Suited(tile, k) => {
+                    let (ys, i) = (y[tile / SUIT_LEN], tile % SUIT_LEN);
+                    for j in 0..ch {
+                        lean.cell[j] = (ys[i * ch + j] + lean.zq[j]).max(0.0);
+                    }
+                    let at = (tile * 4 + k) * ch;
+                    handed.suit_b[tile * 4 + k] + dot(&handed.suit_w[at..at + ch], &lean.cell)
+                }
+                Source::Honour(k) => {
+                    handed.honour_b[k] + dot(&handed.honour_w[k * hh..(k + 1) * hh], &lean.z)
+                }
+            });
+        }
     }
 
     /// The honour side's first layer for the guessed hand of `input`.
@@ -519,7 +645,11 @@ impl PairNet {
                 b[(pad + i) * np + q] = input[at + s * SUIT_LEN + i];
             }
         }
-        self.stem.apply(b, SUIT_LEN, ys);
+        if w.at_stem.is_empty() {
+            self.stem.apply(b, SUIT_LEN, ys);
+        } else {
+            self.stem.apply_tiled(b, &w.at_stem, ys);
+        }
         self.film(handed, 0, s, ys);
     }
 
@@ -535,10 +665,19 @@ impl PairNet {
                 b[(pad + i) * ch + j] = (ys[i * ch + j] + w.ctx[j]).max(0.0);
             }
         }
-        blk.conv1.apply(b, SUIT_LEN, &mut w.t1);
+        let tiled = !w.at_block.is_empty();
+        if tiled {
+            blk.conv1.apply_tiled(b, &w.at_block, &mut w.t1);
+        } else {
+            blk.conv1.apply(b, SUIT_LEN, &mut w.t1);
+        }
         self.film(handed, 1 + 2 * n, s, &mut w.t1);
         b[pad * ch..(pad + SUIT_LEN) * ch].copy_from_slice(&w.t1);
-        blk.conv2.apply(b, SUIT_LEN, &mut w.t2);
+        if tiled {
+            blk.conv2.apply_tiled(b, &w.at_block, &mut w.t2);
+        } else {
+            blk.conv2.apply(b, SUIT_LEN, &mut w.t2);
+        }
         for (v, d) in ys.iter_mut().zip(&w.t2) {
             *v += d;
         }
@@ -553,6 +692,8 @@ impl PairNet {
             ctx: vec![0.0f32; ch],
             t1: vec![0.0f32; SUIT_LEN * ch],
             t2: vec![0.0f32; SUIT_LEN * ch],
+            at_stem: Vec::new(),
+            at_block: Vec::new(),
         }
     }
 
@@ -652,6 +793,76 @@ struct Work {
     ctx: Vec<f32>,
     t1: Vec<f32>,
     t2: Vec<f32>,
+    /// Where each tile's window starts in the stem's padded input and in a
+    /// block's. Empty: the layers run one product at a time; filled
+    /// ([`PairNet::lean`]): in register tiles, with the same numbers.
+    at_stem: Vec<usize>,
+    at_block: Vec<usize>,
+}
+
+/// Scratch space for pricing one guessed hand after another without
+/// allocating ([`PairNet::lean`]).
+pub struct Lean {
+    w: Work,
+    /// A context layer's input: a suit's own summary, or the merge's.
+    pool: Vec<f32>,
+    /// The honour side's inputs, its first layer, the merged layer, its
+    /// projection and one tile's cell.
+    rest: Vec<f32>,
+    h: Vec<f32>,
+    z: Vec<f32>,
+    zq: Vec<f32>,
+    cell: Vec<f32>,
+}
+
+/// Where [`PairNet::finish`] takes an action code's score from.
+enum Source {
+    /// A suited tile (0 to 26) and its kind of move (the index in
+    /// [`SUITED_CODES`]).
+    Suited(usize, usize),
+    /// A row of the honour layer.
+    Honour(usize),
+}
+
+/// The source of action code `code`.
+///
+/// # Panics
+/// Panics if `code` is not an action code.
+fn source(code: usize) -> Source {
+    for (k, &first) in SUITED_CODES.iter().enumerate() {
+        if (first..first + 3 * SUIT_LEN).contains(&code) {
+            return Source::Suited(code - first, k);
+        }
+    }
+    for (k, &first) in SUITED_CODES[..3].iter().enumerate() {
+        let from = first + 3 * SUIT_LEN;
+        if (from..from + HONOUR_KINDS).contains(&code) {
+            return Source::Honour(k * HONOUR_KINDS + code - from);
+        }
+    }
+    let g = GLOBAL_CODES
+        .iter()
+        .position(|&c| c == code)
+        .unwrap_or_else(|| panic!("no action code {code}"));
+    Source::Honour(3 * HONOUR_KINDS + g)
+}
+
+/// [`pool`] written into `ctx` (`2 * ch + h.len()` numbers), bit for bit.
+fn pool_into(y: [&[f32]; 3], h: &[f32], ch: usize, ctx: &mut [f32]) {
+    let (sum, rest) = ctx.split_at_mut(ch);
+    let (top, tail) = rest.split_at_mut(ch);
+    for j in 0..ch {
+        let p: [f32; 3] = std::array::from_fn(|s| {
+            let mut v = 0.0f32;
+            for i in 0..SUIT_LEN {
+                v += y[s][i * ch + j];
+            }
+            v / SUIT_LEN as f32
+        });
+        sum[j] = p[0] + p[1] + p[2];
+        top[j] = p[0].max(p[1]).max(p[2]);
+    }
+    tail.copy_from_slice(h);
 }
 
 /// The context input `[sum over suits, max over suits, h]` of each suit's mean
@@ -678,7 +889,14 @@ fn pool(y: [&[f32]; 3], h: &[f32], ch: usize) -> Vec<f32> {
 /// each channel's largest value (`two_tower._own_pool`).
 fn own_pool(ys: &[f32], ch: usize) -> Vec<f32> {
     let mut out = vec![0.0f32; 2 * ch];
+    own_pool_into(ys, ch, &mut out);
+    out
+}
+
+/// [`own_pool`] written into `out` (`2 * ch` numbers).
+fn own_pool_into(ys: &[f32], ch: usize, out: &mut [f32]) {
     let (mean, top) = out.split_at_mut(ch);
+    mean.fill(0.0);
     top.fill(f32::NEG_INFINITY);
     for i in 0..SUIT_LEN {
         for j in 0..ch {
@@ -688,5 +906,4 @@ fn own_pool(ys: &[f32], ch: usize) -> Vec<f32> {
         }
     }
     mean.iter_mut().for_each(|v| *v /= SUIT_LEN as f32);
-    out
 }

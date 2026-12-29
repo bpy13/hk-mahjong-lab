@@ -85,7 +85,7 @@ pub use evnet::{EvNet, EvRule};
 pub use hand_model::HandModel;
 pub use net::{Mlp, NetAtTemperature, NetPolicy, ValueHead};
 pub use netsearch::{NetAnalysis, NetSearch, OptionScore, RolloutKind, SearchSettings};
-pub use pair::{Handed, PairNet};
+pub use pair::{Handed, Lean, PairNet};
 pub use pimc::{
     pimc, pimc_anchored, pimc_with, pimc_with_leaf, shortlist, shortlist_anchored, ActionStats,
     Analysis, LeafValue, PimcConfig, Rollout,

@@ -84,10 +84,10 @@
 //! they are proposals, and [`reweigh`] draws the joined layouts again by their
 //! whole weight on their own marks ([`Record::log_weight`]).
 
-use crate::model::Model;
+use crate::model::{Model, Public};
 use crate::record::{Cache, Outcome, Record, WALL};
 use mahjong_games::Game;
-use mahjong_hk::{Action, Event, RuleSet, State};
+use mahjong_hk::{Action, Event, MeldKind, RuleSet, State};
 use mahjong_tiles::{Tile, TileCounts, NUM_KINDS};
 use rand::Rng;
 use std::collections::{HashMap, HashSet};
@@ -563,6 +563,9 @@ pub struct SeatStats {
     pub exact_states: usize,
     /// The count passed [`Seat::list_cap`]: the seat was not listed.
     pub exact_over: bool,
+    /// Network calls priced without building the guessed hand's state (the
+    /// shortcuts of [`Model::fast`]). They count among `evals` too.
+    pub shortcuts: usize,
 }
 
 /// What [`Seat::carry`] keeps of one line from one decision of a hand to the
@@ -611,6 +614,9 @@ pub struct Seat<'a> {
     pub seat: usize,
     own: HashMap<OwnKey, f64>,
     win: HashMap<WinKey, f64>,
+    /// The lean way's kept work of the public part, by seen choice: the item,
+    /// and whether the factor is of the window after it ([`Seat::settle`]).
+    pubs: HashMap<(u32, bool), Public>,
     pub stats: SeatStats,
     /// How many factors not yet cached [`Seat::eval`] puts through the
     /// network at once ([`Seat::prefetch`]); a stage of
@@ -660,8 +666,42 @@ enum Miss {
     Win(usize, TileCounts),
 }
 
+/// The kinds a seat may not throw right after claiming `claimed` into a meld
+/// of `kind` that starts at `low`, as a mask (bit = tile index): the engine's
+/// own rule (`mahjong_hk::state`), which it keeps to itself.
+fn claim_ban(claimed: Tile, kind: MeldKind, low: Tile) -> u64 {
+    let bit = |t: Tile| 1u64 << t.index();
+    let mut ban = bit(claimed);
+    if kind == MeldKind::Chow {
+        let other_end = if claimed == low {
+            low.offset(3)
+        } else if Some(claimed) == low.offset(2) {
+            low.offset(-1)
+        } else {
+            None
+        };
+        if let Some(t) = other_end {
+            ban |= bit(t);
+        }
+    }
+    ban
+}
+
+/// Whether a shortcut's price is the one the state gives: the same value, or
+/// the same hand, drawn tile, legal moves and reading.
+fn same_price(fast: &Price, slow: &Price) -> bool {
+    match (fast, slow) {
+        (Price::Known(a), Price::Known(b)) => a.to_bits() == b.to_bits(),
+        (Price::Lean(hand, drawn, legal, read), Price::Net(st, l2, r2)) => {
+            let me = st.current_player().expect("a decision");
+            st.hand(me) == hand && st.last_drawn() == *drawn && legal == l2 && read == r2
+        }
+        _ => false,
+    }
+}
+
 /// How a factor is read from the network's log-probabilities of the legal moves.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Read {
     /// The log-probability of the move at this index.
     Move(usize),
@@ -674,6 +714,9 @@ enum Read {
 enum Price {
     Known(f64),
     Net(Box<State>, Vec<Action>, Read),
+    /// The lean way's shortcut: no state, only the guessed hand, the tile
+    /// drawn and the legal moves.
+    Lean(TileCounts, Option<Tile>, Vec<Action>, Read),
 }
 
 /// The factor `read` asks for, from the log-probabilities `lp` of `legal`.
@@ -699,6 +742,7 @@ impl<'a> Seat<'a> {
             seat,
             own: HashMap::new(),
             win: HashMap::new(),
+            pubs: HashMap::new(),
             stats: SeatStats::default(),
             look: 1,
             list_cap: usize::MAX,
@@ -722,6 +766,9 @@ impl<'a> Seat<'a> {
             seat,
             own: factors.own,
             win: factors.win,
+            // Not handed on: a new base layout has its own marks of the
+            // seat's own discards, so the public inputs are its own.
+            pubs: HashMap::new(),
             stats: SeatStats::default(),
             look: 1,
             list_cap: usize::MAX,
@@ -754,11 +801,111 @@ impl<'a> Seat<'a> {
 
     fn own_uncached(&mut self, item: usize, hand: &TileCounts, drawn: Option<Tile>) -> f64 {
         let p = self.own_price(item, hand, drawn);
-        self.settle(p)
+        self.settle(p, (item as u32, false))
     }
 
     /// What [`Seat::own_factor`] is, or what the network must be asked for it.
     fn own_price(&self, item: usize, hand: &TileCounts, drawn: Option<Tile>) -> Price {
+        if self.model.fast() {
+            if let Some(p) = self.own_price_fast(item, hand, drawn) {
+                if self.model.checks() {
+                    let q = self.own_price_state(item, hand, drawn);
+                    assert!(
+                        same_price(&p, &q),
+                        "turn of item {item}: the shortcut differs"
+                    );
+                }
+                return p;
+            }
+        }
+        self.own_price_state(item, hand, drawn)
+    }
+
+    /// [`Seat::own_price`] without building a state, for the lean way. `None`
+    /// where only the state can tell: the first guessed hand of a seen choice,
+    /// a complete hand after a draw, a turn that began neither with a draw
+    /// nor with the seat's own claim of a pung or chow.
+    fn own_price_fast(&self, item: usize, hand: &TileCounts, drawn: Option<Tile>) -> Option<Price> {
+        let public = self.pubs.get(&(item as u32, false))?;
+        let st0 = &self.base.before[item];
+        if st0.phase_name() != "turn" {
+            return None;
+        }
+        let seat = st0.current_player()?;
+        let base_drawn = st0.last_drawn();
+        let events = st0.events();
+        // The ban on the first discard after a claim; `None` after a draw.
+        let ban = match events.last() {
+            Some(&Event::Draw { seat: p, .. }) if p as usize == seat && base_drawn.is_some() => {
+                None
+            }
+            Some(&Event::Claim { seat: p, meld, .. })
+                if p as usize == seat && meld.kind != MeldKind::Kong && base_drawn.is_none() =>
+            {
+                let claimed = events[..events.len() - 1]
+                    .iter()
+                    .rev()
+                    .find_map(|e| match *e {
+                        Event::Discard { tile, .. } => Some(tile),
+                        _ => None,
+                    })?;
+                Some(claim_ban(claimed, meld.kind, meld.tile))
+            }
+            _ => return None,
+        };
+        let no = Some(Price::Known(f64::NEG_INFINITY));
+        // What `State::with_hand` asks of the hand.
+        if hand.total() != st0.hand(seat).total() {
+            return no;
+        }
+        match (base_drawn, drawn) {
+            (Some(_), Some(d)) if !d.is_bonus() && hand[d] > 0 => {}
+            (None, None) => {}
+            _ => return no,
+        }
+        if !public.fits(hand) {
+            return no;
+        }
+        let melds = st0.melds(seat);
+        // After a draw a complete hand may win: the state settles that.
+        if ban.is_none() && mahjong_hk::hand::is_complete(hand, melds.len()) {
+            return None;
+        }
+        let mut legal = Vec::with_capacity(16);
+        if st0.wall_remaining() > 0 {
+            legal.extend(
+                hand.kinds()
+                    .filter(|&t| hand[t] == 4)
+                    .map(Action::ConcealedKong),
+            );
+            for m in melds.iter() {
+                if m.kind == MeldKind::Pung && hand[m.tile] > 0 {
+                    legal.push(Action::AddedKong(m.tile));
+                }
+            }
+        }
+        let bit = |t: Tile| 1u64 << t.index();
+        let mut ban = ban.unwrap_or(0);
+        if hand.kinds().all(|t| ban & bit(t) != 0) {
+            ban = 0;
+        }
+        legal.extend(
+            hand.kinds()
+                .filter(|&t| ban & bit(t) == 0)
+                .map(Action::Discard),
+        );
+        let a = self.rec.items[item].action;
+        let Some(i) = legal.iter().position(|&x| x == a) else {
+            return no;
+        };
+        if legal.len() < 2 {
+            return Some(Price::Known(0.0));
+        }
+        Some(Price::Lean(*hand, drawn, legal, Read::Move(i)))
+    }
+
+    /// [`Seat::own_price`] from the state the guessed hand makes.
+    fn own_price_state(&self, item: usize, hand: &TileCounts, drawn: Option<Tile>) -> Price {
         let Some(st) = self.base.before[item].with_hand(*hand, drawn) else {
             return Price::Known(f64::NEG_INFINITY);
         };
@@ -778,12 +925,28 @@ impl<'a> Seat<'a> {
     }
 
     /// The value of a priced factor, asking the network if it must.
-    fn settle(&mut self, p: Price) -> f64 {
+    /// `choice` names the seen choice: the item, and whether the factor is of
+    /// the window after it. The lean way keeps the public part's work by it.
+    fn settle(&mut self, p: Price, choice: (u32, bool)) -> f64 {
         match p {
             Price::Known(v) => v,
             Price::Net(st, legal, read) => {
                 self.stats.evals += 1;
-                read_lp(read, &legal, &self.model.log_probs(&st, &legal))
+                let lp = if self.model.lean() {
+                    let model = self.model;
+                    let public = self.pubs.entry(choice).or_insert_with(|| model.public(&st));
+                    model.log_probs_lean(public, &st, &legal)
+                } else {
+                    self.model.log_probs(&st, &legal)
+                };
+                read_lp(read, &legal, &lp)
+            }
+            Price::Lean(hand, drawn, legal, read) => {
+                self.stats.evals += 1;
+                self.stats.shortcuts += 1;
+                let public = self.pubs.get(&choice).expect("a shortcut's seen choice");
+                let lp = self.model.log_probs_lean_at(public, &hand, drawn, &legal);
+                read_lp(read, &legal, &lp)
             }
         }
     }
@@ -948,11 +1111,153 @@ impl<'a> Seat<'a> {
 
     fn window_uncached(&mut self, item: usize, hand: &TileCounts) -> f64 {
         let p = self.window_price(item, hand);
-        self.settle(p)
+        self.settle(p, (item as u32, true))
     }
 
     /// What [`Seat::window_factor`] is, or what the network must be asked for it.
     fn window_price(&mut self, item: usize, hand: &TileCounts) -> Price {
+        if self.model.fast() && self.may_be_asked(item, hand) {
+            if let Some(p) = self.window_price_fast(item, hand) {
+                if self.model.checks() {
+                    let q = self.window_price_state(item, hand);
+                    assert!(
+                        same_price(&p, &q),
+                        "window after item {item}: the shortcut differs"
+                    );
+                }
+                return p;
+            }
+        }
+        self.window_price_state(item, hand)
+    }
+
+    /// [`Seat::window_price`] past its cheap test without building a state,
+    /// for the lean way. `None` where only the state can tell: the first
+    /// guessed hand of a seen choice, a window that no discard opened, a hand
+    /// the tile completes, or a hand that needs a tile of the acting seat.
+    fn window_price_fast(&self, item: usize, hand: &TileCounts) -> Option<Price> {
+        let public = self.pubs.get(&(item as u32, true))?;
+        let it = &self.rec.items[item];
+        let Action::Discard(t) = it.action else {
+            return None;
+        };
+        let (r, s, obs) = (it.seat as usize, self.seat, self.rec.observer);
+        let st0 = &self.base.before[item];
+        if r == s || obs == s || st0.phase_name() != "turn" || st0.current_player() != Some(r) {
+            return None;
+        }
+        if hand.total() > 13 || hand[t] >= 4 {
+            return None;
+        }
+        let mine = match it.outcome {
+            Outcome::Claim { seat, action } if seat as usize == s => Some(action),
+            _ => None,
+        };
+        // Not asked: fine unless the record says this seat claimed.
+        let not_asked = || {
+            Some(Price::Known(if mine.is_some() {
+                f64::NEG_INFINITY
+            } else {
+                0.0
+            }))
+        };
+        let old = st0.hand(s);
+        if old.total() != hand.total() {
+            return not_asked();
+        }
+        // Each tile that comes into the hand must lie in the wall or with a
+        // seat that is neither the acting one nor the observer. If one does
+        // not, the state settles it.
+        let (actor, seen) = (st0.hand(r), st0.hand(obs));
+        for k in Tile::all_kinds() {
+            if hand[k] > old[k] {
+                let known = i32::from(actor[k]) + if obs != r { i32::from(seen[k]) } else { 0 };
+                let free = i32::from(public.pool(k)) + i32::from(k == t) - known;
+                if i32::from(hand[k]) > free {
+                    return None;
+                }
+            }
+        }
+        let mut with = *hand;
+        with.add(t);
+        let melds = st0.melds(s).len();
+        if mahjong_hk::hand::is_complete(&with, melds)
+            || mahjong_hk::hand::is_complete(&with, (13 - hand.total()) / 3)
+        {
+            return None;
+        }
+        // The last discard allows only a win.
+        if st0.wall_remaining() == 0 {
+            return not_asked();
+        }
+        let bit = |x: Tile| 1u64 << x.index();
+        let leaves = |used: &[Tile], ban: u64| {
+            let mut rest = *hand;
+            for &x in used {
+                rest.remove(x);
+            }
+            let any = rest.kinds().any(|x| ban & bit(x) == 0);
+            any
+        };
+        let mut legal = Vec::with_capacity(6);
+        let have = hand[t];
+        if have >= 2 && leaves(&[t, t], claim_ban(t, MeldKind::Pung, t)) {
+            legal.push(Action::Pung);
+        }
+        if have >= 3 {
+            legal.push(Action::ClaimKong);
+        }
+        if s == (r + 1) % 4 && t.is_suited() {
+            for start in -2i8..=0 {
+                let (Some(a), Some(b), Some(c)) =
+                    (t.offset(start), t.offset(start + 1), t.offset(start + 2))
+                else {
+                    continue;
+                };
+                let tiles = [a, b, c];
+                if tiles.iter().all(|&x| x == t || hand[x] > 0) {
+                    let used: Vec<Tile> = tiles.iter().copied().filter(|&x| x != t).collect();
+                    if leaves(&used, claim_ban(t, MeldKind::Chow, a)) {
+                        legal.push(Action::Chow(a));
+                    }
+                }
+            }
+        }
+        if legal.is_empty() {
+            return not_asked();
+        }
+        legal.push(Action::Pass);
+        let ask = |legal: Vec<Action>, a: Action| -> Price {
+            let Some(i) = legal.iter().position(|&x| x == a) else {
+                return Price::Known(f64::NEG_INFINITY);
+            };
+            if legal.len() < 2 {
+                return Price::Known(0.0);
+            }
+            Price::Lean(*hand, None, legal, Read::Move(i))
+        };
+        Some(match it.outcome {
+            Outcome::Nobody => ask(legal, Action::Pass),
+            Outcome::Claim { action, .. } if mine.is_some() => ask(legal, action),
+            Outcome::Claim {
+                action: Action::Chow(_),
+                ..
+            } => {
+                if legal
+                    .iter()
+                    .any(|a| matches!(a, Action::Pung | Action::ClaimKong))
+                {
+                    Price::Lean(*hand, None, legal, Read::NotMeld)
+                } else {
+                    Price::Known(0.0)
+                }
+            }
+            Outcome::Claim { .. } => Price::Known(0.0),
+        })
+    }
+
+    /// [`Seat::window_price`] from the state the guessed hand makes.
+    fn window_price_state(&mut self, item: usize, hand: &TileCounts) -> Price {
         let outcome = self.rec.items[item].outcome;
         let s = self.seat;
         let mine = match outcome {
@@ -1024,9 +1329,20 @@ impl<'a> Seat<'a> {
                 Miss::Own(item, h, d) => self.own_price(item, &h, d),
                 Miss::Win(item, h) => self.window_price(item, &h),
             };
+            let choice = match m {
+                Miss::Own(item, ..) => (item as u32, false),
+                Miss::Win(item, _) => (item as u32, true),
+            };
             match p {
                 Price::Known(v) => self.store(m, v),
+                // The lean way prices one guessed hand at a time, in the
+                // order asked.
+                p if self.model.lean() => {
+                    let v = self.settle(p, choice);
+                    self.store(m, v);
+                }
                 Price::Net(st, legal, read) => ask.push((m, st, legal, read)),
+                Price::Lean(..) => unreachable!("a shortcut without the lean way"),
             }
         }
         if ask.is_empty() {
