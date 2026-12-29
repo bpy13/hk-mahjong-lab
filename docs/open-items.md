@@ -118,6 +118,15 @@ with their defaults.
   of the time: `crates/app-api` (15 minutes: `tests/api.rs` 494 s, its unit tests 333 s) and
   `crates/evcheck` (13 minutes: `tests/hands.rs` 373 s, `tests/sampler.rs` 175 s, the `evgrid`
   unit tests 162 s). Making these two faster is left for later.
+- Follow-ups of the whole-hand EV form (plan Tasks 103 to 107, 2026-12-30). None is started.
+  - Time a hand on a real phone. The stated times are the lab's rule: three times the time in
+    Node, over the load factor.
+  - Test smaller number formats for its five networks. They are 45.3 MB in 32-bit floats.
+  - Try many small sets of guessed hands in place of a few large ones. A decision would wait
+    less for its figures at the same cost.
+  - Give the app's own review the exact speed-ups. It uses the same sampler and network code.
+  - Check the app's own review against the drawn-tile rule. In the lab's code its guessed deals
+    keep the real record's marks, and its play-out network reads them.
 
 ## From the review-fix and race-bot run (plan 2026-11-09)
 - **`faan_shanten` calls four pin pungs plus a lone Green "ready for a full flush"**; the true

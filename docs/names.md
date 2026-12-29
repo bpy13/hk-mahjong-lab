@@ -36,3 +36,9 @@ _Avoid_: (e) lines, thresholds
 
 **The review sum**: the review's second way to price moves (Task 51): the network's liking, a short look-ahead and play-outs to the end, added with fitted weights.
 _Avoid_: `review`, `review-no-value`, evgrid sum
+
+**The answer key**: the lab's slow, careful estimate of what every move is worth; it judges the faster readings and never runs in the app.
+_Avoid_: `m0`, evkey
+
+**The whole-hand form**: a slower review a phone could run, not in the app: from the 24th discard on it guesses the hidden hands, carries the guesses to the seat's next decision and plays each guessed deal to the end.
+_Avoid_: `evform`, the routine, passes and layouts
