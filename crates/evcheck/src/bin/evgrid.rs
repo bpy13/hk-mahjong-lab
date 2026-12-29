@@ -158,8 +158,8 @@ use mahjong_app_api::solver::{ranked_with, search_spec, SearchSpec};
 use mahjong_evcheck::layouts as layout_file;
 use mahjong_evcheck::positions::Position;
 use mahjong_evcheck::readings::{
-    finish_all, net_marks_all_by, net_marks_by, net_plans_all_by, read_due, search_seed,
-    to_observer, world_rng, Cost, Marks, PlanRun, Players, Run,
+    finish_all, net_marks_all_by, net_marks_by, net_plans_all_by, read_due, readings_json, round3,
+    search_seed, to_observer, world_rng, Cost, Marks, PlanRun, Players, Run,
 };
 use mahjong_evcheck::seq::{seq_sample, SeqSpec};
 use mahjong_evcheck::{keyed, mix, record_walk, Model, Record, RecordTarget, Target, Walk};
@@ -762,44 +762,6 @@ impl Cfg {
             None => Players::one(model),
         }
     }
-}
-
-fn round3(x: f64) -> f64 {
-    (x * 1000.0).round() / 1000.0
-}
-
-/// `rows[layout][move]` of one reading out of `all[layout][move] = (readings, end)`.
-fn column(all: &[Vec<(Vec<f64>, Option<f64>)>], k: Option<usize>) -> Value {
-    json!(all
-        .iter()
-        .map(|row| row
-            .iter()
-            .map(|(marks, end)| round3(match k {
-                Some(k) => marks[k],
-                None => end.expect("a play-out to the end"),
-            }))
-            .collect::<Vec<f64>>())
-        .collect::<Vec<_>>())
-}
-
-/// The readings of a source: one column a depth over the first `read_n` layouts
-/// (the others read no depth, `read_layouts`), and with `full` the hand's end
-/// over all of them.
-fn readings_json(
-    all: &[Vec<(Vec<f64>, Option<f64>)>],
-    depths: &[usize],
-    full: bool,
-    read_n: usize,
-) -> Value {
-    let mut obj = serde_json::Map::new();
-    let read = &all[..all.len().min(read_n)];
-    for (k, d) in depths.iter().enumerate() {
-        obj.insert(format!("d{d}"), column(read, Some(k)));
-    }
-    if full {
-        obj.insert("full".into(), column(all, None));
-    }
-    Value::Object(obj)
 }
 
 /// Values `moves` in every layout of source `source` (0 belief, 1 + w walk `w`):

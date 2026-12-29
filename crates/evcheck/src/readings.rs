@@ -276,14 +276,16 @@ pub fn read_due(runs: &mut [Run<'_>], leaf: &LeafValue, cost: &mut Cost) -> f64 
     read_s
 }
 
+/// A move's play-out: its value reads, one a depth, and the hand's end where it
+/// was played to it.
+pub type Reading = (Vec<f64>, Option<f64>);
+
+/// A layout's play-outs, one for each move.
+pub type Row = Vec<Reading>;
+
 /// The end of a family played in step: each run's readings (the real points
 /// for the depths its hand ended before) and, with `full`, its real points.
-pub fn finish_all(
-    runs: Vec<Run<'_>>,
-    observer: usize,
-    full: bool,
-    cost: &mut Cost,
-) -> Vec<(Vec<f64>, Option<f64>)> {
+pub fn finish_all(runs: Vec<Run<'_>>, observer: usize, full: bool, cost: &mut Cost) -> Row {
     runs.into_iter()
         .map(|mut r| {
             let end = r.s.result().map(|x| x.deltas[observer] as f64);
@@ -315,7 +317,7 @@ pub fn net_marks_all_by(
     depths: &[usize],
     full: bool,
     cost: &mut Cost,
-) -> Vec<(Vec<f64>, Option<f64>)> {
+) -> Row {
     let pairs: Vec<(Action, Option<Action>)> = moves.iter().map(|&mv| (mv, None)).collect();
     net_plans_all_by(
         state,
@@ -503,7 +505,7 @@ pub fn net_marks_by(
     depths: &[usize],
     full: bool,
     cost: &mut Cost,
-) -> (Vec<f64>, Option<f64>) {
+) -> Reading {
     assert_eq!(state.current_player(), Some(observer), "the observer acts");
     let t0 = Instant::now();
     let mut marks = Marks::new(leaf, depths, observer);
@@ -540,4 +542,38 @@ pub fn net_marks_by(
     cost.read_s += marks.read_s;
     cost.play_s += t0.elapsed().as_secs_f64() - marks.read_s;
     (marks.values, if full { end } else { None })
+}
+
+/// `x` to three decimals.
+pub fn round3(x: f64) -> f64 {
+    (x * 1000.0).round() / 1000.0
+}
+
+/// `rows[layout][move]` of one reading out of `all[layout][move] = (readings, end)`.
+fn column(all: &[Row], k: Option<usize>) -> Value {
+    json!(all
+        .iter()
+        .map(|row| row
+            .iter()
+            .map(|(marks, end)| round3(match k {
+                Some(k) => marks[k],
+                None => end.expect("a play-out to the end"),
+            }))
+            .collect::<Vec<f64>>())
+        .collect::<Vec<_>>())
+}
+
+/// The readings of a source: one column a depth over the first `read_n` layouts
+/// (the others read no depth, `read_layouts`), and with `full` the hand's end
+/// over all of them.
+pub fn readings_json(all: &[Row], depths: &[usize], full: bool, read_n: usize) -> Value {
+    let mut obj = serde_json::Map::new();
+    let read = &all[..all.len().min(read_n)];
+    for (k, d) in depths.iter().enumerate() {
+        obj.insert(format!("d{d}"), column(read, Some(k)));
+    }
+    if full {
+        obj.insert("full".into(), column(all, None));
+    }
+    Value::Object(obj)
 }

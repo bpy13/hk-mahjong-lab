@@ -2714,38 +2714,10 @@ fn carry_position(p: &Position, model: &Model, seat: Option<&Model>, cfg: &Carry
         let Some(mut h) = out else {
             return fail_json(format!("half {half}: the position was not reached"));
         };
-        let cut_json: Vec<Value> = pass
-            .cuts
-            .iter()
-            .map(|c| {
-                let seats: Vec<Value> = c
-                    .seats
-                    .iter()
-                    .map(|s| {
-                        let st = &s.stats;
-                        json!({
-                            "seat": s.seat, "size": s.size, "how": s.how, "evals": s.evals,
-                            "lines": s.lines, "lines_eff": s.lines_eff, "distinct": st.distinct,
-                            "resampled": st.resamples, "ess_before": st.min_ess, "log_z": st.log_z,
-                            "rep_tried": st.rep_tried, "rep_ok": st.rep_ok,
-                            "time_tried": st.time_tried, "time_ok": st.time_ok,
-                            "swap_tried": st.swap_tried, "swap_ok": st.swap_ok,
-                            "thrown": st.thrown, "held": st.held, "held_weight": st.held_weight,
-                        })
-                    })
-                    .collect();
-                json!({ "actions": c.actions, "discards": c.discards, "seats": seats })
-            })
-            .collect();
-        h["cuts"] = json!(cut_json);
-        h["calls"] = json!(pass.calls);
-        h["fresh_runs"] = json!(pass.fresh_runs);
-        h["carried_steps"] = json!(pass.carried_steps);
+        h.as_object_mut()
+            .expect("an object")
+            .extend(pass.report(cfg.cut_tables.is_some()));
         h["seconds"] = json!(t0.elapsed().as_secs_f64());
-        if cfg.cut_tables.is_some() {
-            h["table_cuts"] = json!(pass.table_cuts);
-            h["no_table_cuts"] = json!(pass.no_table_cuts);
-        }
         halves.push(h);
     }
     let mut out = json!({

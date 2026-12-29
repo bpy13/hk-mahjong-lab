@@ -25,6 +25,7 @@ use mahjong_hk::{Action, Event, RuleSet};
 use mahjong_tiles::{Tile, TileCounts, NUM_KINDS};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
+use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 
 /// The hand model's chances for one seat: for each tile kind, of holding 0 to
@@ -253,6 +254,20 @@ pub enum Stop {
     Dead(usize),
     /// An earlier step ended the pass.
     Ended,
+}
+
+impl std::fmt::Display for Stop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Stop::Record(why) | Stop::Base(why) => f.write_str(why),
+            Stop::Observer => f.write_str("another seat is to act"),
+            Stop::Early => f.write_str("the decision lies before the pass's start"),
+            Stop::Layout => f.write_str("no layout fits the public facts"),
+            Stop::Guide(seat, _) => write!(f, "no guide for seat {seat}"),
+            Stop::Dead(seat) => write!(f, "every hand of seat {seat} died"),
+            Stop::Ended => f.write_str("an earlier step ended the pass"),
+        }
+    }
 }
 
 /// What one seat's sampler did at a decision.
@@ -582,5 +597,43 @@ impl Pass {
         count: usize,
     ) -> Result<Option<Joined>, Stop> {
         self.step(at, cfg, pricer, |cut, mut rng| cut.join(count, &mut rng))
+    }
+
+    /// The pass's counters as the tools write them; with `tables` those of the
+    /// decisions with a table and without one too.
+    pub fn report(&self, tables: bool) -> Map<String, Value> {
+        let cuts: Vec<Value> = self
+            .cuts
+            .iter()
+            .map(|c| {
+                let seats: Vec<Value> = c
+                    .seats
+                    .iter()
+                    .map(|s| {
+                        let st = &s.stats;
+                        json!({
+                            "seat": s.seat, "size": s.size, "how": s.how, "evals": s.evals,
+                            "lines": s.lines, "lines_eff": s.lines_eff, "distinct": st.distinct,
+                            "resampled": st.resamples, "ess_before": st.min_ess, "log_z": st.log_z,
+                            "rep_tried": st.rep_tried, "rep_ok": st.rep_ok,
+                            "time_tried": st.time_tried, "time_ok": st.time_ok,
+                            "swap_tried": st.swap_tried, "swap_ok": st.swap_ok,
+                            "thrown": st.thrown, "held": st.held, "held_weight": st.held_weight,
+                        })
+                    })
+                    .collect();
+                json!({ "actions": c.actions, "discards": c.discards, "seats": seats })
+            })
+            .collect();
+        let mut out = Map::new();
+        out.insert("cuts".into(), json!(cuts));
+        out.insert("calls".into(), json!(self.calls));
+        out.insert("fresh_runs".into(), json!(self.fresh_runs));
+        out.insert("carried_steps".into(), json!(self.carried_steps));
+        if tables {
+            out.insert("table_cuts".into(), json!(self.table_cuts));
+            out.insert("no_table_cuts".into(), json!(self.no_table_cuts));
+        }
+        out
     }
 }

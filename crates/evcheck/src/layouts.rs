@@ -115,7 +115,6 @@ pub fn layout_world<R: Rng + ?Sized>(
 
 /// The three other seats' concealed hands of `state` as [`layout_world`] reads
 /// them.
-#[cfg(test)]
 pub fn layout_digits(state: &State, obs: usize) -> String {
     (1..4)
         .flat_map(|r| state.hand((obs + r) % 4).0)

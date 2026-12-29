@@ -21,12 +21,14 @@
 //! * [`playout`]: a move played out in a layout.
 //! * [`layouts`]: layouts of the hidden tiles as text, and the world of one.
 //! * [`readings`]: a move's play-outs in a layout with value reads along them.
+//! * [`form`]: the whole-hand form: a seat's hand read decision by decision.
 //!
 //! Nothing here is used by the app: the crate only reads the app's own search
 //! through `mahjong_app_api::solver::ranked`.
 
 pub mod batch;
 pub mod carry;
+pub mod form;
 pub mod hands;
 pub mod layouts;
 pub mod model;
