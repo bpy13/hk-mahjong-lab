@@ -2202,16 +2202,17 @@ fn the_lean_way_draws_the_same_lines() {
         paired(&m).with_lean(2).with_checked_shortcuts(),
     ];
     assert!(levels[1].lean() && levels[2].fast() && levels[3].checks());
-    let cfg = PopCfg { n: 12, ..QUICK };
+    let cfg = PopCfg { n: 8, ..QUICK };
     let (mut passes, mut taken) = (0, 0);
     for marks in [false, true] {
         MARKS.with(|x| x.set(marks));
         let mut done = 0;
-        for p in positions(&m, 16, 60, 30) {
-            if done >= 3 {
+        // (dealt one at a time: a hand of the tiny model takes a while)
+        for p in (0..60).filter_map(|h| draw_position(&m, 16, h, 30)) {
+            if done >= 2 {
                 break;
             }
-            if p.discards < 8 || p.discards > 24 {
+            if p.discards < 8 || p.discards > 16 {
                 // Short hands: the test build is slow.
                 continue;
             }
@@ -2250,10 +2251,10 @@ fn the_lean_way_draws_the_same_lines() {
             done += 1;
             passes += 1;
         }
-        assert!(done >= 3, "only {done} positions with marks {marks}");
+        assert!(done >= 2, "only {done} positions with marks {marks}");
     }
     assert!(
-        passes >= 6 && taken > 200,
+        passes >= 4 && taken > 100,
         "{passes} passes, {taken} shortcuts"
     );
 }

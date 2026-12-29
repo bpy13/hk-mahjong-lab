@@ -141,9 +141,13 @@
 //! (`pos-00012.json`); written positions are skipped, so the same command
 //! resumes.
 
+use mahjong_evcheck::carry::{
+    ess, guide_of as guide_with, hand_digits, log_sum_exp, parse_tables, At, Pass, PassCfg, Stop,
+    TableAt, Tables,
+};
 use mahjong_evcheck::hands::{
     assemble, earlier_choices, fitting_pairs, join, ln_fact, replay_seat, resample, unseen_now,
-    Base, Factors, Guide, HandDist, Kept, Line, Op, PopCfg, Seat,
+    Base, Guide, HandDist, Line, PopCfg, Seat,
 };
 use mahjong_evcheck::playout::{
     play_move, play_move_ahead, play_move_plan_with, Ahead, AheadRun, Later,
@@ -216,31 +220,11 @@ fn load_positions(path: &str) -> Vec<Position> {
         .collect()
 }
 
-/// The table file: position id to the three seats' count chances (the seat
-/// after the player, across, before; 34 kinds; counts 0 to 4).
-type Tables = HashMap<usize, Vec<[[f64; 5]; NUM_KINDS]>>;
-
+/// The table file ([`Tables`]): position id to the three seats' count chances
+/// (the seat after the player, across, before; 34 kinds; counts 0 to 4).
 fn load_tables(path: &str) -> Tables {
     let text = std::fs::read_to_string(path).unwrap_or_else(|e| fail(&format!("{path}: {e}")));
-    let mut out = Tables::new();
-    for l in text.lines().filter(|l| !l.trim().is_empty()) {
-        let v: Value = serde_json::from_str(l).unwrap_or_else(|e| fail(&format!("{path}: {e}")));
-        let id = v["id"]
-            .as_u64()
-            .unwrap_or_else(|| fail("a table line without id")) as usize;
-        let p = v["p"]
-            .as_array()
-            .unwrap_or_else(|| fail("a table line without p"));
-        if p.len() != 3 * NUM_KINDS * 5 {
-            fail("a table line of the wrong length");
-        }
-        let mut seats = vec![[[0.0; 5]; NUM_KINDS]; 3];
-        for (i, x) in p.iter().enumerate() {
-            seats[i / (NUM_KINDS * 5)][(i / 5) % NUM_KINDS][i % 5] = x.as_f64().unwrap_or(0.0);
-        }
-        out.insert(id, seats);
-    }
-    out
+    parse_tables(&text).unwrap_or_else(|e| fail(&format!("{path}: {e}")))
 }
 
 fn parallel(n: usize, threads: usize, work: impl Fn(usize) + Sync) {
@@ -262,24 +246,6 @@ fn write_atomic(path: &Path, v: &Value) {
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, serde_json::to_string(v).expect("json")).expect("write");
     std::fs::rename(&tmp, path).expect("rename");
-}
-
-fn log_sum_exp(x: &[f64]) -> f64 {
-    let top = x.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    if !top.is_finite() {
-        return top;
-    }
-    top + x.iter().map(|v| (v - top).exp()).sum::<f64>().ln()
-}
-
-/// The effective number of draws behind log weights `lw`.
-fn ess(lw: &[f64]) -> f64 {
-    if lw.is_empty() {
-        return 0.0;
-    }
-    let a = log_sum_exp(lw);
-    let b = log_sum_exp(&lw.iter().map(|v| 2.0 * v).collect::<Vec<_>>());
-    (2.0 * a - b).exp()
 }
 
 /// The proposal of final hands: the table's distribution mixed with the prior.
@@ -572,92 +538,16 @@ fn record_new(rules: RuleSet, wall: &[Tile], actions: &[Action]) -> Result<Recor
 /// The share of [`guide_of`]'s shaped parts in the guide (`shape=`; 0: none).
 static SHAPE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// The guide of [`Seat::population`] over hands of `size` tiles. Its first
-/// part: the table's chances of each kind's count, mixed kind by kind with
-/// the plain chances at `eps` (the plain chances alone with no table). The
-/// other parts, `shape=` of the whole between them, lean the same chances
-/// toward the hands a product of kinds seldom draws: pairs and sets, one suit
-/// with honours (three parts), and one of each terminal and honour. They only
-/// say where the first hands come from; the population's weights take their
-/// pull off again.
+/// The guide of [`Seat::population`] over hands of `size` tiles
+/// ([`guide_with`]) at the command line's share of shaped parts (`shape=`).
 fn guide_of(
     table: Option<&[[f64; 5]; NUM_KINDS]>,
     unseen: &TileCounts,
     size: usize,
     eps: f64,
 ) -> Option<Guide> {
-    let total = unseen.total().max(1) as f64;
-    let p = (size as f64 / total).clamp(1e-6, 1.0 - 1e-6);
-    let mut t = [[0.0f64; 5]; NUM_KINDS];
-    for k in 0..NUM_KINDS {
-        let r = (unseen.0[k] as usize).min(4);
-        // The plain chance of holding c of the r hidden copies.
-        let mut plain = [0.0f64; 5];
-        let mut choose = 1.0f64;
-        for (c, x) in plain.iter_mut().enumerate().take(r + 1) {
-            *x = choose * p.powi(c as i32) * (1.0 - p).powi((r - c) as i32);
-            choose = choose * (r - c) as f64 / (c + 1) as f64;
-        }
-        let sum: f64 = table.map_or(0.0, |t| t[k].iter().take(r + 1).sum());
-        for c in 0..=r {
-            let model = match table {
-                Some(t) if sum > 0.0 => t[k][c] / sum,
-                _ => plain[c],
-            };
-            t[k][c] = (1.0 - eps) * model + eps * plain[c];
-        }
-    }
-    let first = HandDist::new(&t, unseen, size)?;
     let shape = f64::from_bits(SHAPE.load(Ordering::Relaxed));
-    let mut parts = vec![(1.0 - shape, first)];
-    if shape > 0.0 {
-        let lean = |f: &dyn Fn(usize) -> [f64; 5]| -> Option<HandDist> {
-            let mut t2 = t;
-            for (k, row) in t2.iter_mut().enumerate() {
-                let m = f(k);
-                for (x, y) in row.iter_mut().zip(m) {
-                    *x *= y;
-                }
-            }
-            HandDist::new(&t2, unseen, size)
-        };
-        let mut shaped: Vec<(f64, Option<HandDist>)> = Vec::new();
-        // Pairs and sets.
-        shaped.push((3.0, lean(&|_| [1.0, 0.15, 2.5, 6.0, 1.0])));
-        // One suit and honours.
-        for suit in 0..3usize {
-            shaped.push((
-                1.0,
-                lean(&|k| {
-                    if k >= 27 || k / 9 == suit {
-                        [1.0, 1.5, 1.5, 1.5, 1.0]
-                    } else {
-                        [1.0, 0.05, 0.01, 0.001, 0.0001]
-                    }
-                }),
-            ));
-        }
-        // One of each terminal and honour.
-        if size >= 13 {
-            shaped.push((
-                1.0,
-                lean(&|k| {
-                    if Tile::from_index(k as u8).is_terminal_or_honour() {
-                        [0.3, 3.0, 1.5, 0.2, 0.05]
-                    } else {
-                        [1.0, 0.05, 0.01, 0.001, 0.0001]
-                    }
-                }),
-            ));
-        }
-        let sum: f64 = shaped.iter().filter(|s| s.1.is_some()).map(|s| s.0).sum();
-        for (w, d) in shaped {
-            if let Some(d) = d {
-                parts.push((shape * w / sum, d));
-            }
-        }
-    }
-    Guide::new(parts)
+    guide_with(table, unseen, size, eps, shape)
 }
 
 fn overlap(a: &TileCounts, b: &TileCounts) -> f64 {
@@ -1228,18 +1118,6 @@ fn sample_seats<'a>(
         listed: listed.try_into().map_err(|_| three())?,
         report,
     })
-}
-
-/// The three other seats' concealed hands of one layout as 102 digits: the
-/// seat after the observer, the one across and the one before; for each, the
-/// count of each of the 34 tile kinds. `evgrid` and `evdanger` read such
-/// layouts with `layouts_dir` (`shared/layout_file.rs`).
-fn hand_digits(lines: [&Line; 3]) -> String {
-    lines
-        .iter()
-        .flat_map(|l| l.hand.0)
-        .map(|c| char::from(b'0' + c))
-        .collect()
 }
 
 /// Which seat [`rescue`] draws again.
@@ -2703,192 +2581,67 @@ fn carry_position(p: &Position, model: &Model, seat: Option<&Model>, cfg: &Carry
     // The player's earlier choices in the hand, then the position itself.
     let mut cuts = earlier_choices(rules, &p.wall, &p.actions, obs);
     cuts.push(p.actions.len());
+    let pass_cfg = PassCfg {
+        pop: cfg.pop,
+        step: cfg.step,
+        eps: cfg.eps,
+        shape: f64::from_bits(SHAPE.load(Ordering::Relaxed)),
+        adapt: cfg.adapt,
+        marks: MARKS.load(Ordering::Relaxed),
+        table_offers: cfg.table_offers,
+        table_start: cfg.table_start,
+        cut_from: cfg.cut_from,
+    };
     let mut halves = Vec::new();
     for half in 0..cfg.halves {
         let t0 = Instant::now();
-        let mut rng = ChaCha8Rng::seed_from_u64(keyed(cfg.seed, p.id as u64, half as u64, 21));
-        let mut kept: [Option<(Vec<Kept>, Vec<Op>)>; 3] = [None, None, None];
-        let mut factors: [Factors; 3] = Default::default();
-        let mut was_unseen = TileCounts([0; NUM_KINDS]);
-        let mut cut_json = Vec::new();
-        let (mut calls, mut fresh_runs, mut carried_steps) = (0usize, 0usize, 0usize);
-        let (mut table_cuts, mut no_table_cuts) = (0usize, 0usize);
+        // The pass is the library's ([`Pass`]): one step a choice. A choice
+        // the pass cannot stop at is stepped over, and the lines wait.
+        let mut pass = Pass::new(cfg.seed, p.id as u64, half as u64);
         let mut out = None;
         for (c, &upto) in cuts.iter().enumerate() {
             let last = c + 1 == cuts.len();
-            // A choice the record cannot be cut at (a win was passed, say) is
-            // stepped over: the lines wait for the next one.
-            let mut rec = match record_new(rules, &p.wall, &p.actions[..upto]) {
-                Ok(r) if r.observer == obs => r,
-                Ok(_) => continue,
-                Err(e) if last => return fail_json(format!("half {half}: {e}")),
-                Err(_) => continue,
-            };
-            // A late start steps over the earlier decisions (plan Task 93).
-            if !last && cfg.cut_from > 0 {
-                let d = rec
-                    .events
-                    .iter()
-                    .filter(|e| matches!(e, Event::Discard { .. }))
-                    .count();
-                if d < cfg.cut_from {
-                    continue;
-                }
-            }
-            // No hidden tile of the real deal from here on, as in `run`.
-            let mut r0 = ChaCha8Rng::seed_from_u64(keyed(
-                cfg.seed,
-                p.id as u64,
-                (half * 4096 + c) as u64,
-                7,
-            ));
-            match rec.free_layout(&mut r0, 20_000) {
-                Some(w) => rec.wall = w,
-                None if last => return fail_json("no layout fits the public facts".to_string()),
-                None => continue,
-            }
-            let base = match Base::new(&rec, &mut rng) {
-                Ok(b) => b,
-                Err(e) if last => return fail_json(format!("half {half}: {e}")),
-                Err(_) => continue,
-            };
-            let unseen = unseen_now(&rec);
-            let discards = rec
-                .events
-                .iter()
-                .filter(|e| matches!(e, Event::Discard { .. }))
-                .count();
-            let mut seats: Vec<Seat> = Vec::with_capacity(3);
-            let mut pops: Vec<Vec<Line>> = Vec::with_capacity(3);
-            let mut lws: Vec<Vec<f64>> = Vec::with_capacity(3);
-            let mut seat_json = Vec::with_capacity(3);
             // The hand model's table at this decision (plan Task 93).
-            let table = cfg
-                .cut_tables
-                .as_ref()
-                .and_then(|t| t.get(&(p.id * 100_000 + upto)))
-                .map(Vec::as_slice);
-            if cfg.cut_tables.is_some() {
-                if table.is_some() {
-                    table_cuts += 1;
-                } else {
-                    no_table_cuts += 1;
+            let table = match &cfg.cut_tables {
+                None => TableAt::Unused,
+                Some(t) => match t.get(&(p.id * 100_000 + upto)) {
+                    Some(t) => TableAt::At(t),
+                    None => TableAt::Missing,
+                },
+            };
+            let at = At {
+                rules,
+                wall: &p.wall,
+                actions: &p.actions[..upto],
+                observer: obs,
+                index: c,
+                last,
+                table,
+            };
+            let stepped = pass.step(&at, &pass_cfg, pricer, |cut, mut rng| {
+                if !last {
+                    return Ok(None);
                 }
-            }
-            for rel in 1..4usize {
-                let s = (obs + rel) % 4;
-                let tab = table.map(|t| &t[rel - 1]);
-                let Some(guide) = guide_of(
-                    tab.filter(|_| cfg.table_offers),
-                    &unseen,
-                    base.size[s],
-                    cfg.eps,
-                ) else {
-                    return fail_json(format!("half {half} seat {s}: no guide"));
-                };
-                // The guide of a seat's new lines, where it is not the tries' own.
-                let first_guide = if cfg.table_start == cfg.table_offers {
-                    None
-                } else {
-                    match guide_of(
-                        tab.filter(|_| cfg.table_start),
-                        &unseen,
-                        base.size[s],
-                        cfg.eps,
-                    ) {
-                        Some(g) => Some(g),
-                        None => return fail_json(format!("half {half} seat {s}: no first guide")),
-                    }
-                };
-                let first_guide = first_guide.as_ref().unwrap_or(&guide);
-                let mut seat = Seat::with_factors(
-                    &rec,
-                    pricer,
-                    &base,
-                    s,
-                    std::mem::take(&mut factors[rel - 1]),
-                );
-                seat.adapt = cfg.adapt;
-                let carried = kept[rel - 1].as_ref().and_then(|(k, old)| {
-                    seat.carry(k, old, &was_unseen, &unseen, &guide, &cfg.step, &mut rng)
-                });
-                let (lines, lw, st, how) = match carried {
-                    Some((l, w, st)) => {
-                        carried_steps += 1;
-                        (l, w, st, "carried")
-                    }
-                    None => match seat.population(first_guide, &unseen, &cfg.pop, &mut rng) {
-                        Some((l, st)) => {
-                            fresh_runs += 1;
-                            let w = vec![0.0; l.len()];
-                            (l, w, st, "fresh")
-                        }
-                        None if last => {
-                            return fail_json(format!("half {half} seat {s}: every hand died"))
-                        }
-                        None => (Vec::new(), Vec::new(), Default::default(), "dead"),
-                    },
-                };
-                calls += seat.stats.evals;
-                seat_json.push(json!({
-                    "seat": s, "size": base.size[s], "how": how, "evals": seat.stats.evals,
-                    "lines": lines.len(), "lines_eff": ess(&lw), "distinct": st.distinct,
-                    "resampled": st.resamples, "ess_before": st.min_ess, "log_z": st.log_z,
-                    "rep_tried": st.rep_tried, "rep_ok": st.rep_ok,
-                    "time_tried": st.time_tried, "time_ok": st.time_ok,
-                    "swap_tried": st.swap_tried, "swap_ok": st.swap_ok,
-                    "thrown": st.thrown, "held": st.held, "held_weight": st.held_weight,
-                }));
-                kept[rel - 1] = (!lines.is_empty()).then(|| {
-                    (
-                        lines
-                            .iter()
-                            .zip(&lw)
-                            .map(|(l, &w)| Kept::new(l, w))
-                            .collect(),
-                        base.scripts[s].clone(),
-                    )
-                });
-                seats.push(seat);
-                pops.push(lines);
-                lws.push(lw);
-            }
-            was_unseen = unseen;
-            cut_json.push(json!({ "actions": upto, "discards": discards, "seats": seat_json }));
-            if last {
                 // The three seats' lines joined, as in `run`.
-                let Some((picks, triples)) = join(
-                    &unseen,
-                    [&pops[0], &pops[1], &pops[2]],
-                    [&lws[0], &lws[1], &lws[2]],
-                    cfg.layouts,
-                    &mut rng,
-                ) else {
-                    return fail_json(format!("half {half}: no three hands fit together"));
+                let Some(j) = cut.join(cfg.layouts, &mut rng) else {
+                    return Err(format!("half {half}: no three hands fit together"));
                 };
-                let joined: std::collections::HashSet<[usize; 3]> = picks.iter().copied().collect();
-                let Ok(three): Result<[Seat; 3], _> = seats.try_into() else {
-                    return fail_json("three seats".to_string());
-                };
-                let mut hands: Vec<String> = Vec::with_capacity(cfg.layouts);
-                let mut logw: Vec<f64> = Vec::with_capacity(cfg.layouts);
+                let joined: std::collections::HashSet<[usize; 3]> =
+                    j.picks.iter().copied().collect();
                 let mut points: Vec<Vec<i32>> = Vec::new();
                 let (mut ok, mut bad, mut worst) = (0usize, 0usize, 0.0f64);
                 sample_s += t0.elapsed().as_secs_f64();
-                for (l, ix) in picks.iter().enumerate() {
-                    let lines = [&pops[0][ix[0]], &pops[1][ix[1]], &pops[2][ix[2]]];
-                    hands.push(hand_digits(lines));
-                    let like: f64 = lines.iter().map(|x| x.log_like).sum();
-                    logw.push(like);
+                for (l, ix) in j.picks.iter().enumerate() {
                     // (without the mark the lines only propose, as in `run`)
-                    let check = rec.marks && l < cfg.checks;
+                    let check = cut.rec.marks && l < cfg.checks;
                     if !check && !cfg.play {
                         continue;
                     }
-                    let wall = assemble(&rec, &base, &three, lines, &mut rng);
+                    let like = j.logw[l];
+                    let wall = assemble(cut.rec, cut.base, &cut.seats, cut.picked(ix), &mut rng);
                     if check {
                         // The whole layout's weight by the trusted replay.
-                        match wall.as_ref().and_then(|w| rec.log_weight(pricer, w)) {
+                        match wall.as_ref().and_then(|w| cut.rec.log_weight(pricer, w)) {
                             Some(v) if (v - like).abs() < 1e-6 => ok += 1,
                             Some(v) => {
                                 bad += 1;
@@ -2902,8 +2655,8 @@ fn carry_position(p: &Position, model: &Model, seat: Option<&Model>, cfg: &Carry
                     }
                     if cfg.play {
                         // Every legal move played to the end on the layout, as in `run`.
-                        let Some(state) = wall.as_ref().and_then(|w| rec.state_in(w)) else {
-                            return fail_json(format!(
+                        let Some(state) = wall.as_ref().and_then(|w| cut.rec.state_in(w)) else {
+                            return Err(format!(
                                 "half {half} layout {l}: the layout does not replay"
                             ));
                         };
@@ -2921,36 +2674,77 @@ fn carry_position(p: &Position, model: &Model, seat: Option<&Model>, cfg: &Carry
                     }
                 }
                 if bad > 0 {
-                    return fail_json(format!(
+                    return Err(format!(
                         "half {half}: {bad} of {} checked layouts weigh otherwise by the replay (worst {worst})",
                         ok + bad
                     ));
                 }
                 let mut h = json!({
-                    "hands": hands, "logw": logw, "joined": joined.len(), "triples": triples,
+                    "hands": j.hands, "logw": j.logw, "joined": joined.len(), "triples": j.triples,
                     "checked": ok,
                 });
                 if cfg.play {
                     h["points"] = json!(points);
                 }
-                out = Some(h);
-                break;
-            }
-            for (rel, seat) in seats.into_iter().enumerate() {
-                factors[rel] = seat.into_factors();
+                Ok(Some(h))
+            });
+            match stepped {
+                Ok(Ok(Some(h))) => {
+                    out = Some(h);
+                    break;
+                }
+                Ok(Ok(None)) => {}
+                Ok(Err(why)) => return fail_json(why),
+                Err(Stop::Guide(s, first)) => {
+                    let which = if first { "first guide" } else { "guide" };
+                    return fail_json(format!("half {half} seat {s}: no {which}"));
+                }
+                Err(Stop::Record(e) | Stop::Base(e)) if last => {
+                    return fail_json(format!("half {half}: {e}"))
+                }
+                Err(Stop::Layout) if last => {
+                    return fail_json("no layout fits the public facts".to_string())
+                }
+                Err(Stop::Dead(s)) if last => {
+                    return fail_json(format!("half {half} seat {s}: every hand died"))
+                }
+                Err(_) => {}
             }
         }
         let Some(mut h) = out else {
             return fail_json(format!("half {half}: the position was not reached"));
         };
+        let cut_json: Vec<Value> = pass
+            .cuts
+            .iter()
+            .map(|c| {
+                let seats: Vec<Value> = c
+                    .seats
+                    .iter()
+                    .map(|s| {
+                        let st = &s.stats;
+                        json!({
+                            "seat": s.seat, "size": s.size, "how": s.how, "evals": s.evals,
+                            "lines": s.lines, "lines_eff": s.lines_eff, "distinct": st.distinct,
+                            "resampled": st.resamples, "ess_before": st.min_ess, "log_z": st.log_z,
+                            "rep_tried": st.rep_tried, "rep_ok": st.rep_ok,
+                            "time_tried": st.time_tried, "time_ok": st.time_ok,
+                            "swap_tried": st.swap_tried, "swap_ok": st.swap_ok,
+                            "thrown": st.thrown, "held": st.held, "held_weight": st.held_weight,
+                        })
+                    })
+                    .collect();
+                json!({ "actions": c.actions, "discards": c.discards, "seats": seats })
+            })
+            .collect();
         h["cuts"] = json!(cut_json);
-        h["calls"] = json!(calls);
-        h["fresh_runs"] = json!(fresh_runs);
-        h["carried_steps"] = json!(carried_steps);
+        h["calls"] = json!(pass.calls);
+        h["fresh_runs"] = json!(pass.fresh_runs);
+        h["carried_steps"] = json!(pass.carried_steps);
         h["seconds"] = json!(t0.elapsed().as_secs_f64());
         if cfg.cut_tables.is_some() {
-            h["table_cuts"] = json!(table_cuts);
-            h["no_table_cuts"] = json!(no_table_cuts);
+            h["table_cuts"] = json!(pass.table_cuts);
+            h["no_table_cuts"] = json!(pass.no_table_cuts);
         }
         halves.push(h);
     }

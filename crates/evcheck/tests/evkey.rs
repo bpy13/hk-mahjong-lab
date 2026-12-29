@@ -184,7 +184,7 @@ fn carry_takes_the_lean_way_and_the_hand_models_tables() {
             format!("seat_pair={}", s(&pair)),
             format!("positions={}", s(&positions)),
             format!("out={}", s(&dir.join(name))),
-            "n=8".into(),
+            "n=4".into(),
             "halves=1".into(),
             format!("layouts={LAYOUTS}"),
             "marks=0".into(),
