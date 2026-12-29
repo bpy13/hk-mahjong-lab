@@ -1,11 +1,13 @@
 //! The hand-drawing network's port against PyTorch (plan 2026-11-16 Task 59):
-//! the log chance of fixed layouts, and the tile counts of many draws.
+//! the log chance of fixed layouts, the tile counts of many draws, and the
+//! one-at-a-time guess.
 //!
 //! The data comes from `experiments/hand_model.py fixture` on benchmark
 //! position 53: a small model with random weights in half precision (committed),
 //! its input row as PyTorch read it, the log chance PyTorch gives 12 layouts
-//! (8 drawn jointly, 4 one count at a time), and the mean and spread of each of
-//! the 102 counts over 10,000 PyTorch draws with 8 tries a hand.
+//! (8 drawn jointly, 4 one count at a time), the mean and spread of each of
+//! the 102 counts over 10,000 PyTorch draws with 8 tries a hand, and the
+//! one-at-a-time head's chances (`table`).
 
 use mahjong_search::hand_model::{HandModel, Layout, KINDS, SEATS, STEPS};
 use rand::SeedableRng;
@@ -23,11 +25,22 @@ fn layout(digits: &str) -> Layout {
     std::array::from_fn(|j| std::array::from_fn(|k| d[j * KINDS + k]))
 }
 
+/// A fixture's file, and the input row it holds.
+fn read_fixture(fixture: &Path, inputs: usize) -> (Value, Vec<f32>) {
+    let d: Value = serde_json::from_str(&std::fs::read_to_string(fixture).unwrap()).unwrap();
+    let mut row = vec![0.0f32; inputs];
+    let list = |k: &str| d[k].as_array().unwrap().iter();
+    for (i, v) in list("row_idx").zip(list("row_val")) {
+        row[i.as_u64().unwrap() as usize] += v.as_f64().unwrap() as f32;
+    }
+    (d, row)
+}
+
 /// Checks the model against its fixture: the largest log-chance gap, and the
 /// largest gap of a count's mean in standard errors of the difference.
 fn check(fixture: &Path, model: &Path) -> (f64, f64) {
     let m = HandModel::load(model).unwrap();
-    let d: Value = serde_json::from_str(&std::fs::read_to_string(fixture).unwrap()).unwrap();
+    let (d, row) = read_fixture(fixture, m.input_len());
     let nums = |k: &str| -> Vec<f64> {
         d[k].as_array()
             .unwrap()
@@ -35,10 +48,6 @@ fn check(fixture: &Path, model: &Path) -> (f64, f64) {
             .map(|x| x.as_f64().unwrap())
             .collect()
     };
-    let mut row = vec![0.0f32; m.input_len()];
-    for (i, v) in nums("row_idx").iter().zip(nums("row_val")) {
-        row[*i as usize] += v as f32;
-    }
     let unseen: [u8; KINDS] = std::array::from_fn(|k| nums("unseen")[k] as u8);
     let sizes: [u8; SEATS] = std::array::from_fn(|j| nums("sizes")[j] as u8);
     let prep = m.prepare(&row);
@@ -103,6 +112,31 @@ fn the_rust_draw_matches_pytorch_on_a_small_model() {
     assert!(logq < 1e-4, "log chance off by {logq}");
     // 102 counts: the largest of 102 normal gaps passes 4.5 once in about 70,000.
     assert!(z < 4.5, "a count's mean is {z} standard errors off");
+}
+
+#[test]
+fn the_table_is_pytorchs_one_at_a_time_guess() {
+    let m = HandModel::load(data("tests/data/hand-tiny.mjhm")).unwrap();
+    let (d, mut row) = read_fixture(&data("tests/data/hand-tiny.json"), m.input_len());
+    let table = m.table(&row);
+    let want = d["table"].as_array().unwrap();
+    assert_eq!(want.len(), STEPS * 5);
+    let mut worst = 0.0f64;
+    for (i, w) in want.iter().enumerate() {
+        let got = table[i / (KINDS * 5)][i / 5 % KINDS][i % 5];
+        worst = worst.max((got - w.as_f64().unwrap()).abs());
+    }
+    assert!(worst < 1e-5, "a chance is {worst} off");
+    for odds in table.iter().flatten() {
+        assert!((odds.iter().sum::<f64>() - 1.0).abs() < 1e-12);
+    }
+    // The small model is blind: another seat's drawn-tile mark moves nothing.
+    // Input 933 is the first of them (`MARK_INPUTS` in hand_model.py); input 0 is no mark.
+    assert!(m.blind());
+    row[933] += 1.0;
+    assert_eq!(m.table(&row), table);
+    row[0] += 1.0;
+    assert_ne!(m.table(&row), table);
 }
 
 /// The same check on the study's model i (`hand_model.py fixture --tag i`, files

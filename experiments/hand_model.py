@@ -52,8 +52,9 @@ at once; `pay`: the player's points then).
 `HandModel::from_bytes`; `--half` stores the weights as half-precision numbers). `fixture`
 writes the engine's parity test data for one position of a `positions.jsonl` file: the model
 (`--tag`, or with `--tiny` a small model with random weights, rounded to half precision), its
-input row, the log chance PyTorch gives a few fixed layouts, and the mean and spread of every
-count over `--draws` draws with `--tries` (`crates/search/tests/hand_model.rs`).
+input row, the log chance PyTorch gives a few fixed layouts, the mean and spread of every
+count over `--draws` draws with `--tries`, and the one-at-a-time chances `tables` states
+(`crates/search/tests/hand_model.rs`).
 
     python experiments/hand_model.py export --out <dir> --tag i --to <file.mjhm> [--half]
     python experiments/hand_model.py fixture --out <dir> (--tag i | --tiny) --positions <file>
@@ -62,7 +63,8 @@ count over `--draws` draws with `--tries` (`crates/search/tests/hand_model.rs`).
 `tables` writes one line a position to `<to>` (a `.jsonl` file): `p`, the one-at-a-time
 guess as 102 rows of five chances (the seat after the player, across, before; 34 kinds
 each; a count of 0 to 4). The answer key's hand sampler draws its candidate hands from them
-(`crates/evcheck/src/hands.rs`); nothing in them reads a hidden tile.
+(`crates/evcheck/src/hands.rs`); nothing in them reads a hidden tile. The engine states the
+same rows (`HandModel::table`).
 """
 
 from __future__ import annotations
@@ -752,6 +754,7 @@ def fixture(
             model, h.expand(n, -1), fixed, u.expand(n, -1), STEPS, cls if model.ready else None
         )
         many, _ = draw_layouts(model, h, u, z, draws, gen, tries=tries)
+        table = torch.softmax(model.heads(h)[2], dim=-1).reshape(-1)
     many = many.numpy().reshape(draws, STEPS)
     note = {
         "id": pid,
@@ -767,6 +770,7 @@ def fixture(
         "draws": draws,
         "mean": [round(float(x), 6) for x in many.mean(0)],
         "sd": [round(float(x), 6) for x in many.std(0)],
+        "table": [round(float(x), 7) for x in table],
     }
     to.write_text(json.dumps(note), encoding="utf-8")
     size = model_to.stat().st_size

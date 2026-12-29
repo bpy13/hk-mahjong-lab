@@ -45,6 +45,9 @@ const SCAN: usize = 3 * VALUES + 4 + 6;
 
 /// The three other hands of a layout, in fill order, as counts a kind.
 pub type Layout = [[u8; KINDS]; SEATS];
+/// The one-at-a-time guess: for each other hand, in fill order, and each tile
+/// kind the chance that the hand holds 0 to 4 of it ([`HandModel::table`]).
+pub type Table = [[[f64; VALUES]; KINDS]; SEATS];
 
 /// A dense layer, weights row-major (`out` rows of `inp`).
 #[derive(Debug)]
@@ -524,11 +527,8 @@ impl HandModel {
         self.keep.is_some()
     }
 
-    /// `encode` and `heads` of an input row, with the decoder's per-position part.
-    ///
-    /// # Panics
-    /// Panics unless `row` has [`HandModel::input_len`] numbers.
-    pub fn prepare(&self, row: &[f32]) -> Prepared {
+    /// `encode`: the hidden layer an input row gives.
+    fn encode(&self, row: &[f32]) -> Vec<f32> {
         assert_eq!(row.len(), self.inputs, "the hand model's input row");
         let mut h0 = self.bias.clone();
         for (i, &v) in row.iter().enumerate() {
@@ -544,6 +544,37 @@ impl HandModel {
         let mut h = vec![0.0; self.width];
         self.mid.apply(&h0, &mut h);
         h.iter_mut().for_each(|x| *x = x.max(0.0));
+        h
+    }
+
+    /// The one-at-a-time guess of an input row, as `hand_model.py tables` states
+    /// it. Each chance stands alone: the hidden tiles and the hands' sizes do not
+    /// bound it.
+    ///
+    /// # Panics
+    /// Panics unless `row` has [`HandModel::input_len`] numbers.
+    pub fn table(&self, row: &[f32]) -> Table {
+        let mut marg = [0.0; STEPS * VALUES];
+        self.marg.apply(&self.encode(row), &mut marg);
+        let mut table = [[[0.0; VALUES]; KINDS]; SEATS];
+        for (step, logits) in marg.chunks_exact(VALUES).enumerate() {
+            let odds = &mut table[step / KINDS][step % KINDS];
+            let top = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            for (p, &x) in odds.iter_mut().zip(logits) {
+                *p = f64::from(x - top).exp();
+            }
+            let sum: f64 = odds.iter().sum();
+            odds.iter_mut().for_each(|p| *p /= sum);
+        }
+        table
+    }
+
+    /// `encode` and `heads` of an input row, with the decoder's per-position part.
+    ///
+    /// # Panics
+    /// Panics unless `row` has [`HandModel::input_len`] numbers.
+    pub fn prepare(&self, row: &[f32]) -> Prepared {
+        let h = self.encode(row);
         let mut pos = vec![0.0; STEPS * self.ctx];
         self.pos.apply(&h, &mut pos);
         let mut glob = vec![0.0; self.glob_width];
