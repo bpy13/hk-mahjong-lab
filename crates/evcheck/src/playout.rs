@@ -8,7 +8,7 @@ use mahjong_search::{NetSearch, RolloutKind, SearchSettings};
 use std::sync::Arc;
 
 /// A uniform number in `[0, 1)` from 64 hashed bits.
-fn unit(bits: u64) -> f64 {
+pub(crate) fn unit(bits: u64) -> f64 {
     (bits >> 11) as f64 / (1u64 << 53) as f64
 }
 

@@ -73,7 +73,7 @@
 //! `checks` layouts a half are weighed again by `Record::replay`; a position
 //! that fails is written as `err-*.json`. A half holds, per layout, `points`
 //! (every legal move's result), `logw` (the layout's log weight) and `hands`
-//! (the three other hands as `shared/layout_file.rs` reads them, so that a
+//! (the three other hands as `mahjong_evcheck::layouts` reads them, so that a
 //! review's own reading can be made on the key's layouts: `evgrid` and
 //! `evdanger` with `layouts_dir`). `old` names earlier key folders
 //! whose files state the app's own answers (`stated`); they are copied, since

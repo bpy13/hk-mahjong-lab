@@ -1,8 +1,8 @@
-//! Layouts of the hidden tiles read from a file a position: the option
-//! `layouts_dir` of `evgrid` and `evdanger`. A guess of the other hands made
-//! outside these programs (`experiments/hand_real.py sample`) is then valued and
-//! measured as the app's own guess is (study of 2026-12-15,
-//! `docs/study-results/2026-12-15-review-late.md`).
+//! Layouts of the hidden tiles as text: the option `layouts_dir` of `evgrid`
+//! and `evdanger`, and the worlds of the whole-hand routine. A guess of the
+//! other hands made outside these programs (`experiments/hand_real.py sample`,
+//! `evkey cmd=carry`) is then valued and measured as the app's own guess is
+//! (study of 2026-12-15, `docs/study-results/2026-12-15-review-late.md`).
 //!
 //! `<dir>/pos-<id:05>.json` holds `layouts`: a layout, the three other seats'
 //! concealed hands as 102 digits (the seat after the observer, the one across

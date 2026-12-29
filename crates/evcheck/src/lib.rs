@@ -19,6 +19,8 @@
 //!   a hand.
 //! * [`positions`]: self-play hands of the model and the decisions drawn from them.
 //! * [`playout`]: a move played out in a layout.
+//! * [`layouts`]: layouts of the hidden tiles as text, and the world of one.
+//! * [`readings`]: a move's play-outs in a layout with value reads along them.
 //!
 //! Nothing here is used by the app: the crate only reads the app's own search
 //! through `mahjong_app_api::solver::ranked`.
@@ -26,9 +28,11 @@
 pub mod batch;
 pub mod carry;
 pub mod hands;
+pub mod layouts;
 pub mod model;
 pub mod playout;
 pub mod positions;
+pub mod readings;
 pub mod record;
 pub mod seq;
 pub mod walk;

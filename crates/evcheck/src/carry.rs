@@ -166,7 +166,7 @@ pub fn guide_of(
 /// The three other seats' concealed hands of one layout as 102 digits: the
 /// seat after the observer, the one across and the one before; for each, the
 /// count of each of the 34 tile kinds. `evgrid` and `evdanger` read such
-/// layouts with `layouts_dir` (`bin/shared/layout_file.rs`).
+/// layouts with `layouts_dir` ([`crate::layouts`]).
 pub fn hand_digits(lines: [&Line; 3]) -> String {
     lines
         .iter()

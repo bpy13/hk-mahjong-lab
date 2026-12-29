@@ -33,11 +33,12 @@
 //!   digit a discard: 1 when it is won at once), so a stored `evgrid` reading
 //!   of the same worlds can be split into the hands that end at once and the
 //!   rest. `layouts_dir` adds the entry `file`: the same numbers for the layouts
-//!   of another guess, read from a file a position (`shared/layout_file.rs`), as
+//!   of another guess, read from a file a position (`mahjong_evcheck::layouts`), as
 //!   `evgrid` reads them.
 //!
 //! Nothing here is used by the app.
 
+use mahjong_evcheck::layouts as layout_file;
 use mahjong_evcheck::positions::Position;
 use mahjong_evcheck::{keyed, Record};
 use mahjong_games::Game;
@@ -54,9 +55,6 @@ use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-
-#[path = "shared/layout_file.rs"]
-mod layout_file;
 
 struct Args(HashMap<String, String>);
 
