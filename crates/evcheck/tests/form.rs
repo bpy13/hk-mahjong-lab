@@ -9,10 +9,12 @@
 
 use mahjong_evcheck::carry::Tables;
 use mahjong_evcheck::form::{
-    figures, parse_stretches, Answer, Form, FormCfg, Hand, Nets, Past, TableSource, STRETCHES,
+    figures, parse_stretches, Answer, Form, FormCfg, Given, Hand, Nets, Past, TableSource,
+    STRETCHES,
 };
 use mahjong_evcheck::hands::PopCfg;
 use mahjong_evcheck::positions::{draw_position, Position};
+use mahjong_evcheck::readings::Row;
 use mahjong_evcheck::record::Outcome;
 use mahjong_evcheck::{Model, Record};
 use mahjong_games::Game;
@@ -141,9 +143,15 @@ fn hand(p: &Position) -> Hand<'_> {
     }
 }
 
+/// Figures that every pass has a part in.
+fn of_all_passes(moves: Vec<f64>) -> Answer {
+    let failed = Vec::new();
+    Answer::Figures { moves, failed }
+}
+
 /// How many of the answers hold figures.
 fn figured(answers: &[(usize, Answer)]) -> usize {
-    let is = |a: &&(usize, Answer)| matches!(a.1, Answer::Figures(_));
+    let is = |a: &&(usize, Answer)| matches!(a.1, Answer::Figures { .. });
     answers.iter().filter(is).count()
 }
 
@@ -170,7 +178,7 @@ fn a_decision_asked_alone_reads_as_within_the_whole_hand() {
         let all = t.early.figures(state);
         let of = |a: &Action| f64::from(all[usize::from(a.code())]);
         let want = d.moves.iter().map(of).collect();
-        assert_eq!(answer, &Answer::Figures(want), "decision {i}");
+        assert_eq!(answer, &of_all_passes(want), "decision {i}");
     }
     let early = all.len() - in_stretch[0].len() - in_stretch[1].len();
     assert!(early > 0 && in_stretch.iter().all(|s| s.len() > 1));
@@ -310,11 +318,85 @@ fn the_engines_tables_serve_as_stored_ones_do() {
         },
         ..t.nets()
     };
-    let refused = Form::new(hand, &cfg, nets, true).err().unwrap();
-    assert!(refused.contains("threw their tiles"), "{refused}");
+    // Nor is a per-move model with one mark let through, or a pricing by the
+    // record's marks.
+    let mut bytes = std::fs::read(data("ev-tiny.mjnn")).unwrap();
+    let name = b"moves.keep";
+    let named = bytes.windows(name.len()).position(|w| w == name).unwrap();
+    let keep = named + name.len() + 12; // (its type, how many sizes, its size)
+    let mark = keep + 4 * t.early.blind_inputs()[300];
+    bytes[mark..mark + 4].copy_from_slice(&1.0f32.to_le_bytes());
+    let ev = Arc::new(EvNet::from_bytes(&bytes).unwrap());
+    let early = EvRule::new(Arc::clone(&t.net), ev, 0.0).unwrap();
+    let early = Nets {
+        early: Some(&early),
+        ..t.nets()
+    };
+    let mut priced = cfg.clone();
+    priced.pass.marks = true;
     let mut record = cfg.clone();
     record.past = Past::Record;
+    for (cfg, nets, reader) in [
+        (&cfg, nets, "the hand model reads"),
+        (&cfg, early, "the per-move model reads"),
+        (&priced, t.nets(), "the pricing of the guessed hands reads"),
+    ] {
+        let refused = Form::new(hand, cfg, nets, true).err().unwrap();
+        assert!(refused.contains(reader), "{refused}");
+        assert!(refused.contains("threw their tiles"), "{refused}");
+    }
+    assert!(Form::new(hand, &cfg, t.nets(), true).is_ok());
     assert!(Form::new(hand, &record, nets, true).is_ok());
+}
+
+#[test]
+fn the_passes_join_in_any_order_and_a_failed_one_is_named() {
+    let t = Tiny::new();
+    let cfg = small("24:3x1");
+    let p = t.position(32, 36);
+    let form = Form::new(hand(&p), &cfg, t.nets(), false).unwrap();
+    let i = form.decisions.len() - 1;
+    let moves = form.decisions[i].moves.len();
+    // Made-up play-outs, one deal a pass: nothing is played.
+    let mut rng = ChaCha8Rng::seed_from_u64(9);
+    let mut deal = || -> Row {
+        let mut end = |_| (Vec::new(), Some(rng.gen_range(-30.0..30.0)));
+        (0..moves).map(&mut end).collect()
+    };
+    let deals = [[deal()], [deal()], [deal()]];
+    let pass = |number: usize| Given {
+        stretch: 0,
+        number,
+        reads: vec![(i, Ok(&deals[number][..]))],
+    };
+    let join = |numbers: &[usize]| form.answers_from(numbers.iter().map(|&n| pass(n)).collect());
+    let want = join(&[0, 1, 2]).unwrap();
+    let mean = figures(&[&deals[0], &deals[1], &deals[2]], None);
+    assert_eq!(want, [(i, of_all_passes(mean))]);
+    assert!(form.json(&want)[0].get("failed").is_none());
+    for order in [[0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+        assert_eq!(join(&order).unwrap(), want, "{order:?}");
+    }
+
+    let with = |read: Result<&[Row], &str>| {
+        let reads = vec![(i, read)];
+        form.answers_from(vec![pass(2), Given { reads, ..pass(1) }, pass(0)])
+    };
+    let dry = with(Err("no hands fit")).unwrap();
+    let failed = vec!["pass 1: no hands fit".to_string()];
+    let moves = figures(&[&deals[0], &deals[2]], None);
+    assert_eq!(form.json(&dry)[0]["failed"], serde_json::json!(failed));
+    assert_eq!(dry, [(i, Answer::Figures { moves, failed })]);
+
+    // Not this hand's passes, each of them once.
+    assert!(join(&[0, 1]).is_err());
+    assert!(join(&[0, 1, 1, 2]).is_err());
+    assert!(with(Ok(&[vec![(Vec::new(), Some(0.0))]])).is_err());
+    let none = Given {
+        reads: Vec::new(),
+        ..pass(1)
+    };
+    assert!(form.answers_from(vec![pass(0), none, pass(2)]).is_err());
 }
 
 #[test]
@@ -368,7 +450,7 @@ fn a_win_on_offer_gets_no_figure() {
     for (i, answer) in &answers {
         assert_eq!(form.decisions[*i].win, *answer == Answer::Win);
     }
-    assert!(matches!(&answers.last().unwrap().1, Answer::Figures(_)));
+    assert_eq!(figured(&answers[answers.len() - 1..]), 1);
 }
 
 #[test]

@@ -19,7 +19,8 @@
 //! plan Task 91). The caller keeps the public part's work for a seen choice
 //! ([`Model::public`]), and the hand part reads its few planes straight from
 //! the guessed hand's tile counts ([`Model::log_probs_lean`]): no input row is
-//! made and nothing is allocated. The odds are the same, bit for bit.
+//! made and nothing but the answer is allocated. The odds are the same, bit for
+//! bit.
 
 use mahjong_games::Game;
 use mahjong_hk::{Action, State};

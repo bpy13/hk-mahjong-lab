@@ -34,7 +34,7 @@ fn name(b: &mut Vec<u8>, s: &str) {
     b.extend(s.as_bytes());
 }
 
-fn tensor_list(c: usize, passed: bool, history: bool) -> Vec<(String, Vec<usize>)> {
+fn tensor_list(c: usize, k: usize, passed: bool, history: bool) -> Vec<(String, Vec<usize>)> {
     let (mut rest, mut planes) = if passed {
         (REST + PASSED_PLANES * 7 + 12, PLANES + PASSED_PLANES)
     } else {
@@ -49,14 +49,14 @@ fn tensor_list(c: usize, passed: bool, history: bool) -> Vec<(String, Vec<usize>
         ("honour1.bias".into(), vec![HH]),
         ("honour2.weight".into(), vec![HH, HH]),
         ("honour2.bias".into(), vec![HH]),
-        ("stem.weight".into(), vec![c, planes, K]),
+        ("stem.weight".into(), vec![c, planes, k]),
         ("stem.bias".into(), vec![c]),
     ];
     for i in 0..BLOCKS {
         t.push((format!("blocks.{i}.ctx.weight"), vec![c, 2 * c + HH]));
         t.push((format!("blocks.{i}.ctx.bias"), vec![c]));
         for conv in ["conv1", "conv2"] {
-            t.push((format!("blocks.{i}.{conv}.weight"), vec![c, c, K]));
+            t.push((format!("blocks.{i}.{conv}.weight"), vec![c, c, k]));
             t.push((format!("blocks.{i}.{conv}.bias"), vec![c]));
         }
     }
@@ -109,12 +109,12 @@ fn file_blocks(
     history: bool,
     edit: impl Fn(&mut Vec<(String, Vec<usize>)>),
 ) -> Vec<u8> {
-    file_of(C, int8, arch, passed, history, edit)
+    file_of((C, K), int8, arch, passed, history, edit)
 }
 
-/// [`file_blocks`] with `c` channels.
+/// [`file_blocks`] with `c` channels and a kernel of `k` cells.
 fn file_of(
-    c: usize,
+    (c, k): (usize, usize),
     int8: bool,
     arch: &str,
     passed: Passed,
@@ -151,7 +151,7 @@ fn file_of(
     let mut hp = vec![
         ("channels", c),
         ("blocks", BLOCKS),
-        ("kernel", K),
+        ("kernel", k),
         ("honour_hidden", HH),
         ("merge", M),
         ("value_hidden", VH),
@@ -167,7 +167,7 @@ fn file_of(
         name(&mut b, n);
         b.extend((v as u32).to_le_bytes());
     }
-    let mut tensors = tensor_list(c, passed != Passed::No, history);
+    let mut tensors = tensor_list(c, k, passed != Passed::No, history);
     edit(&mut tensors);
     b.extend((tensors.len() as u32).to_le_bytes());
     for (n, dims) in tensors {
@@ -663,22 +663,25 @@ fn a_pass_without_the_zeros_gives_the_same_outputs() {
     // networks of other sizes (a thread keeps its working memory), and for a
     // caller that asks for some of the outputs only. The layers have 4 to 32
     // outputs, so blocks of every width are used, and the honour branch reads
-    // 341 and 1,209 inputs, so the sums' tails are covered too.
+    // 341 and 1,209 inputs, so the sums' tails are covered too. A kernel of 5
+    // looks two cells past a suit's ends, one of 1 at none.
     skip_zeros(true);
     let states = live_states(23, 4);
     let mut rng = SmallRng::seed_from_u64(77);
     let mut nets = Vec::new();
     // The last two cannot leave the zeros out: a cell's channels or its planes
     // are not whole chunks of eight. They run densely.
-    for (c, int8, passed, history, ready) in [
-        (8, false, Passed::Yes, false, true),
-        (32, true, Passed::Yes, true, true),
-        (16, false, Passed::Yes, true, true),
-        (24, true, Passed::Yes, false, true),
-        (6, false, Passed::Yes, true, false),
-        (8, false, Passed::No, false, false),
+    for (size, int8, passed, history, ready) in [
+        ((8, 3), false, Passed::Yes, false, true),
+        ((32, 3), true, Passed::Yes, true, true),
+        ((16, 5), false, Passed::Yes, true, true),
+        ((24, 3), true, Passed::Yes, false, true),
+        ((8, 1), false, Passed::Yes, false, true),
+        ((6, 3), false, Passed::Yes, true, false),
+        ((8, 3), false, Passed::No, false, false),
     ] {
-        let net = Mlp::from_bytes(&file_of(c, int8, "suitcnn-1", passed, history, |_| {})).unwrap();
+        let bytes = file_of(size, int8, "suitcnn-1", passed, history, |_| {});
+        let net = Mlp::from_bytes(&bytes).unwrap();
         assert_eq!(net.cnn().expect("a suit-shared CNN").sparse_ready(), ready);
         let mut xs: Vec<Vec<f32>> = states.iter().map(|s| net.encode_input(s)).collect();
         let n = xs[0].len();
@@ -712,7 +715,7 @@ fn a_pass_without_the_zeros_gives_the_same_outputs() {
                 let whole = 0..OUTPUT_LEN;
                 for (name, ys, part) in [
                     ("asked for all", cnn.forward_batch(chunk), whole.clone()),
-                    ("dense", cnn.forward_tiled_with::<2, 4>(chunk, false), whole),
+                    ("dense", cnn.forward_tiled::<2, 4>(chunk), whole),
                     (
                         "policy",
                         cnn.forward_asked(chunk, Asked::Policy),
@@ -736,6 +739,29 @@ fn a_pass_without_the_zeros_gives_the_same_outputs() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn a_batch_with_a_short_row_panics_and_spoils_nothing() {
+    // A thread keeps its working memory between batches.
+    skip_zeros(true);
+    let bytes = file_of((8, K), false, "suitcnn-1", Passed::Yes, false, |_| {});
+    let net = Mlp::from_bytes(&bytes).unwrap();
+    let cnn = net.cnn().expect("a suit-shared CNN");
+    assert!(cnn.sparse_ready());
+    let xs: Vec<Vec<f32>> = live_states(3, 4)
+        .iter()
+        .map(|s| net.encode_input(s))
+        .collect();
+    let refs: Vec<&[f32]> = xs.iter().map(Vec::as_slice).collect();
+    let cut = [refs[0], &refs[1][1..]];
+    let batch = std::panic::AssertUnwindSafe(|| cnn.forward_batch(&cut));
+    let why = std::panic::catch_unwind(batch).unwrap_err();
+    let why = why.downcast_ref::<&str>();
+    assert_eq!(why, Some(&"an input row is too short"));
+    for (y, x) in cnn.forward_batch(&refs).iter().zip(&refs) {
+        assert_eq!(bits(y), bits(&net.forward(x)));
     }
 }
 

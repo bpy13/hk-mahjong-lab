@@ -338,10 +338,11 @@ fn kind_bit(t: Tile) -> u64 {
 }
 
 /// The tile kinds banned from the discard right after claiming `claimed` into
-/// a meld of `kind` starting at `low` (§4.1.4 食換), as a kind mask: the
-/// claimed kind; after a chow also the kind that re-forms it with the two
-/// tiles from the hand (claim 4 with 5-6: 4 and 7; with 3-5: 4 only).
-fn claim_ban(claimed: Tile, kind: MeldKind, low: Tile) -> u64 {
+/// a meld of `kind` starting at `low` (§4.1.4 食換), as a mask (a bit for each
+/// tile index): the claimed kind; after a chow also the kind that re-forms it
+/// with the two tiles from the hand (claim 4 with 5-6: 4 and 7; with 3-5: 4
+/// only).
+pub fn claim_ban(claimed: Tile, kind: MeldKind, low: Tile) -> u64 {
     let mut ban = kind_bit(claimed);
     if kind == MeldKind::Chow {
         let other_end = if claimed == low {

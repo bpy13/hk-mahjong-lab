@@ -316,8 +316,13 @@ pub struct Decision<'a> {
 /// What the form states at a decision.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Answer {
-    /// A figure in points for each legal move ([`Decision::moves`]).
-    Figures(Vec<f64>),
+    Figures {
+        /// A figure in points for each legal move ([`Decision::moves`]).
+        moves: Vec<f64>,
+        /// The passes that read nothing here, and why: the figures are the
+        /// others' mean.
+        failed: Vec<String>,
+    },
     /// A win is on offer.
     Win,
     /// Why there is no figure.
@@ -356,9 +361,15 @@ impl PassRun {
     }
 }
 
-/// What a pass gives the answers at a decision (its place in
-/// [`Form::decisions`]): its deals' play-outs, or why it has none.
-pub type Given<'r> = (usize, Result<&'r [Row], &'r str>);
+/// What a pass gives the answers.
+pub struct Given<'r> {
+    pub stretch: usize,
+    /// The pass's number in the stretch.
+    pub number: usize,
+    /// At each decision that figures are asked for (its place in
+    /// [`Form::decisions`]): its deals' play-outs, or why it has none.
+    pub reads: Vec<(usize, Result<&'r [Row], &'r str>)>,
+}
 
 /// The form at work on one hand (module docs).
 pub struct Form<'a> {
@@ -381,9 +392,17 @@ impl<'a> Form<'a> {
         every: bool,
     ) -> Result<Form<'a>, String> {
         cfg.check()?;
-        if let TableSource::Engine { model, .. } = nets.tables {
-            if cfg.past == Past::Guess && !model.blind() {
-                return Err("the hand model reads how the other seats threw their tiles".into());
+        if cfg.past == Past::Guess {
+            let hands = matches!(nets.tables, TableSource::Engine { model, .. } if !model.blind());
+            let readers = [
+                (cfg.pass.marks, "the pricing of the guessed hands"),
+                (hands, "the hand model"),
+                (nets.early.is_some_and(|e| !e.blind()), "the per-move model"),
+            ];
+            if let Some((_, reader)) = readers.iter().find(|(reads, _)| *reads) {
+                return Err(format!(
+                    "{reader} reads how the other seats threw their tiles"
+                ));
             }
         }
         let (seat, states) = hand.decisions()?;
@@ -547,29 +566,43 @@ impl<'a> Form<'a> {
     }
 
     /// What the form states at every asked decision (its place in
-    /// [`Form::decisions`]), from the passes of [`Form::jobs`]. A pass that
-    /// read nothing at a decision is left out there.
+    /// [`Form::decisions`]). A pass that read nothing at a decision is left
+    /// out there ([`Answer::Figures`]).
+    ///
+    /// # Panics
+    /// Panics unless `runs` holds every pass of [`Form::jobs`] once.
     pub fn answers(&self, runs: &[PassRun]) -> Vec<(usize, Answer)> {
-        let given: Vec<Given> = runs
-            .iter()
-            .flat_map(|run| &run.reads)
-            .map(|(i, read)| match read {
-                Ok(read) => (*i, Ok(read.rows.as_slice())),
-                Err(why) => (*i, Err(why.as_str())),
-            })
-            .collect();
-        self.answers_from(&given)
+        let given = runs.iter().map(|run| Given {
+            stretch: run.stretch,
+            number: run.number,
+            reads: run
+                .reads
+                .iter()
+                .map(|(i, read)| match read {
+                    Ok(read) => (*i, Ok(read.rows.as_slice())),
+                    Err(why) => (*i, Err(why.as_str())),
+                })
+                .collect(),
+        });
+        self.answers_from(given.collect())
+            .expect("every pass of the form, once")
     }
 
-    /// [`Form::answers`] from passes that ran elsewhere. A pass may give the
-    /// mean of its deals ([`mean_row`]) in their place: the figures are the
-    /// same, bit for bit.
-    pub fn answers_from(&self, given: &[Given]) -> Vec<(usize, Answer)> {
+    /// [`Form::answers`] from passes that ran elsewhere, in any order: the
+    /// figures are the same, bit for bit. A pass may give the mean of its
+    /// deals ([`mean_row`]) in their place. An error unless they are this
+    /// hand's passes, every one of them once.
+    pub fn answers_from(&self, mut given: Vec<Given>) -> Result<Vec<(usize, Answer)>, String> {
+        given.sort_by_key(|g| (g.stretch, g.number));
+        let are: Vec<_> = given.iter().map(|g| (g.stretch, g.number)).collect();
+        if are != self.jobs() {
+            return Err(format!("the passes {are:?} are not {:?}", self.jobs()));
+        }
         self.decisions
             .iter()
             .enumerate()
             .filter(|(_, d)| d.asked)
-            .map(|(i, d)| (i, self.answer(i, d, given)))
+            .map(|(i, d)| Ok((i, self.answer(i, d, &given)?)))
             .collect()
     }
 
@@ -582,8 +615,11 @@ impl<'a> Form<'a> {
                 "actions": d.actions, "discards": d.discards, "moves": moves, "stretch": d.stretch,
             });
             match answer {
-                Answer::Figures(x) => {
-                    v["figures"] = json!(x.iter().map(|&x| round3(x)).collect::<Vec<f64>>())
+                Answer::Figures { moves, failed } => {
+                    v["figures"] = json!(moves.iter().map(|&x| round3(x)).collect::<Vec<f64>>());
+                    if !failed.is_empty() {
+                        v["failed"] = json!(failed);
+                    }
                 }
                 Answer::Win => v["win_legal"] = json!(true),
                 Answer::Failed(why) => v["error"] = json!(why),
@@ -593,32 +629,40 @@ impl<'a> Form<'a> {
         answers.iter().map(of).collect()
     }
 
-    fn answer(&self, i: usize, d: &Decision, given: &[Given]) -> Answer {
+    fn answer(&self, i: usize, d: &Decision, given: &[Given]) -> Result<Answer, String> {
         if d.win {
-            return Answer::Win;
+            return Ok(Answer::Win);
         }
         let Some(stretch) = d.stretch else {
             let Some(early) = self.nets.early else {
-                return Answer::Failed("no per-move model was given".into());
+                return Ok(Answer::Failed("no per-move model was given".into()));
             };
             let all = early.figures(&d.state);
             let of = |a: &Action| f64::from(all[usize::from(a.code())]);
-            return Answer::Figures(d.moves.iter().map(of).collect());
+            return Ok(Answer::Figures {
+                moves: d.moves.iter().map(of).collect(),
+                failed: Vec::new(),
+            });
         };
-        let mut passes = Vec::new();
-        let mut why = "no pass was run";
-        for (_, read) in given.iter().filter(|(at, _)| *at == i) {
-            match read {
-                Ok(rows) => passes.push(*rows),
-                Err(e) => why = e,
+        let (mut passes, mut failed) = (Vec::new(), Vec::new());
+        for g in given.iter().filter(|g| g.stretch == stretch) {
+            match g.reads.iter().find(|(at, _)| *at == i) {
+                Some((_, Ok(rows))) if rows.first().is_some_and(|r| r.len() == d.moves.len()) => {
+                    passes.push(*rows)
+                }
+                Some((_, Err(why))) => failed.push(format!("pass {}: {why}", g.number)),
+                _ => return Err(format!("pass {} is not of this hand", g.number)),
             }
         }
         if passes.is_empty() {
-            return Answer::Failed(why.to_string());
+            return Ok(Answer::Failed(failed.join("; ")));
         }
         let s = &self.cfg.stretches[stretch];
         let gaps = s.gaps.and_then(|g| s.depths.iter().position(|&x| x == g));
-        Answer::Figures(figures(&passes, gaps))
+        Ok(Answer::Figures {
+            moves: figures(&passes, gaps),
+            failed,
+        })
     }
 
     /// Every pass in turn, then the answers.

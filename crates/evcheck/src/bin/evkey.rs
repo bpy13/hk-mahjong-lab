@@ -78,7 +78,9 @@
 //! `evdanger` with `layouts_dir`). `old` names earlier key folders
 //! whose files state the app's own answers (`stated`); they are copied, since
 //! they are no part of the truth. Positions the scorer leaves out (a win is
-//! legal, one move) are not made.
+//! legal, one move) are not made. A seat's `hits` leave out the windows that
+//! ask it nothing (`hands::SeatStats`); files made before 30 December 2026
+//! count them.
 //!
 //! `diff` compares every factor of such layouts with `Record::replay`.
 //! `rank` and `pop truth=1` are tests for positions outside every key: they
@@ -830,12 +832,15 @@ fn seat_model(args: &Args, model: &Model) -> Option<Model> {
     if net.is_some() && pair.is_some() {
         fail("seat_net and seat_pair both price the lines: give one of them");
     }
+    let lean = args.num("lean", 0u8);
+    if lean > 2 {
+        fail("lean= is 0, 1 or 2");
+    }
+    if lean > 0 && pair.is_none() {
+        fail("lean= is a way to price with seat_pair=: give one");
+    }
     if let Some(p) = pair {
         let pair = PairNet::load(p).unwrap_or_else(|e| fail(&format!("seat pair: {e}")));
-        let lean = args.num("lean", 0u8);
-        if lean > 2 {
-            fail("lean= is 0, 1 or 2");
-        }
         return Some(model.with_pair(pair).with_lean(lean));
     }
     net.map(|p| {

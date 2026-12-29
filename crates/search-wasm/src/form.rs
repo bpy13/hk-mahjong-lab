@@ -23,13 +23,15 @@ use mahjong_hk::RuleSet;
 use mahjong_search::{EvNet, HandModel, Mlp, PairNet};
 use serde_json::{json, Value};
 
-/// A pass as numbers. For each decision it came to: the decision's place in
-/// the hand, the seconds it took, the seconds of them that its deals'
-/// play-outs took, how many moves follow (0 if nothing was read there), and
-/// for each move the mean over the deals of every read on the way and of the
-/// end.
+/// A pass as numbers: its stretch, its number in it, and how many decisions
+/// it came to. Then for each of them: the decision's place in the hand, the
+/// seconds it took, the seconds of them that its deals' play-outs took, how
+/// many moves follow (0 if nothing was read there), and for each move the mean
+/// over the deals of every read on the way and of the end.
 pub fn numbers(run: &PassRun) -> Result<Vec<f64>, String> {
-    let mut out = Vec::new();
+    let mut out = [run.stretch, run.number, run.steps.len()]
+        .map(|x| x as f64)
+        .to_vec();
     for &(i, seconds) in &run.steps {
         let (played, row) = match run.reads.iter().find(|(at, _)| *at == i) {
             Some((_, Ok(read))) => (read.seconds, mean_row(&read.rows)),
@@ -115,7 +117,8 @@ impl Former {
     }
 
     /// The hand's answers from the numbers of all its passes, one after the
-    /// other in any order.
+    /// other in any order. An error if a pass is missing, there twice, cut
+    /// short or another hand's.
     pub fn answers(&self, position: &str, passes: &[f64]) -> Result<Vec<(usize, Answer)>, String> {
         self.on(position, |form| self.join(form, passes))
     }
@@ -129,28 +132,36 @@ impl Former {
     }
 
     fn join(&self, form: &Form, mut passes: &[f64]) -> Result<Vec<(usize, Answer)>, String> {
-        let mut rows: Vec<(usize, Row)> = Vec::new();
-        while let Some((&[i, _, _, moves], rest)) = passes.split_first_chunk::<4>() {
-            let (i, moves) = (i as usize, moves as usize);
-            let stretch = form.decisions.get(i).and_then(|d| d.stretch);
-            let wide = self.cfg.stretches[stretch.ok_or("a pass of another hand")?]
-                .depths
-                .len()
-                + 1;
-            let (row, rest) = rest
-                .split_at_checked(moves * wide)
-                .ok_or("a pass was cut short")?;
-            let reading = |x: &[f64]| (x[..wide - 1].to_vec(), Some(x[wide - 1]));
-            rows.push((i, row.chunks(wide).map(reading).collect()));
+        const SHORT: &str = "a pass was cut short";
+        let mut runs: Vec<(usize, usize, Vec<(usize, Row)>)> = Vec::new();
+        while !passes.is_empty() {
+            let (&[stretch, number, steps], rest) = passes.split_first_chunk().ok_or(SHORT)?;
             passes = rest;
+            let stretch = stretch as usize;
+            let s = self.cfg.stretches.get(stretch);
+            let wide = s.ok_or("a pass of another form")?.depths.len() + 1;
+            let mut rows = Vec::new();
+            for _ in 0..steps as usize {
+                let (&[i, _, _, moves], rest) = passes.split_first_chunk().ok_or(SHORT)?;
+                let long = (moves as usize).saturating_mul(wide);
+                let (row, rest) = rest.split_at_checked(long).ok_or(SHORT)?;
+                let reading = |x: &[f64]| (x[..wide - 1].to_vec(), Some(x[wide - 1]));
+                rows.push((i as usize, row.chunks(wide).map(reading).collect()));
+                passes = rest;
+            }
+            runs.push((stretch, number as usize, rows));
         }
-        let given: Vec<Given> = rows
-            .iter()
-            .map(|(i, row)| match row.is_empty() {
-                false => (*i, Ok(std::slice::from_ref(row))),
-                true => (*i, Err("a pass read nothing here")),
-            })
-            .collect();
-        Ok(form.answers_from(&given))
+        let given = runs.iter().map(|(stretch, number, rows)| Given {
+            stretch: *stretch,
+            number: *number,
+            reads: rows
+                .iter()
+                .map(|(i, row)| match row.is_empty() {
+                    false => (*i, Ok(std::slice::from_ref(row))),
+                    true => (*i, Err("nothing was read here")),
+                })
+                .collect(),
+        });
+        form.answers_from(given.collect())
     }
 }

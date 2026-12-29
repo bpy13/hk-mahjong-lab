@@ -20,6 +20,6 @@ pub use meld::{Meld, MeldKind};
 pub use position::{PositionError, PositionPhase, PositionSpec};
 pub use rules::{MultipleWinners, Payout, RuleSet, DISCARD_SHARES, ROBBED_KONG_SHARES};
 pub use state::{
-    Action, Event, HandResult, Liability, RiverEntry, SeatSpec, State, WinRecord, DEALER,
-    NUM_ACTION_CODES,
+    claim_ban, Action, Event, HandResult, Liability, RiverEntry, SeatSpec, State, WinRecord,
+    DEALER, NUM_ACTION_CODES,
 };

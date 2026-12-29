@@ -15,6 +15,7 @@ use mahjong_tiles::{Suit, Tile, TileCounts};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
+use std::marker::PhantomData;
 
 /// Which meld shapes a target hand may use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -61,9 +62,10 @@ fn combined(a: &Most, b: &Most) -> Most {
 
 /// A frontier ([`Most`]) by its number among those this thread has met.
 ///
-/// There are few: whatever a suit or the honours hold, a group has one of 221
-/// frontiers, and groups together one of 444 (a test counts them). So what two
-/// of them combine to and the shanten each stands for are kept in tables.
+/// There are few: whatever a suit or the honours hold of a hand's 14 tiles, a
+/// group has one of 221 frontiers, and groups together one of 444 (a test counts
+/// them). So what two of them combine to and the shanten each stands for are
+/// kept in tables.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Frontier(u16);
 
@@ -410,6 +412,9 @@ pub struct Swaps {
     rest2: [[Frontier; 4]; 4],
     /// `[tile]`: the tile's group with one more copy of it, once asked for.
     plus: [Option<Frontier>; 34],
+    /// A frontier is a number in this thread's own list ([`Frontier`]), so no
+    /// other thread may read it: neither `Send` nor `Sync`.
+    here: PhantomData<*const ()>,
 }
 
 impl Swaps {
@@ -438,6 +443,7 @@ impl Swaps {
             rest3,
             rest2,
             plus: [None; 34],
+            here: PhantomData,
         }
     }
 
@@ -617,13 +623,14 @@ mod tests {
     #[ignore = "slow in a debug build: cargo test --release -p mahjong-analysis frontiers -- --ignored"]
     fn frontiers_are_few() {
         use std::collections::HashSet;
-        let mut all: HashSet<Most> = HashSet::new();
+        let none: Most = [[0, -1, -1, -1, -1], [-1; 5]];
+        let (mut all, mut in_a_hand) = (HashSet::new(), HashSet::from([none]));
         for structure in [Structure::Any, Structure::AllPungs, Structure::AllChows] {
             for honours in [false, true] {
                 let len = if honours { 7 } else { 9 };
                 let chows = !honours && structure != Structure::AllPungs;
                 let pungs = structure != Structure::AllChows;
-                let mut kept: Vec<Most> = vec![[[0, -1, -1, -1, -1], [-1; 5]]];
+                let mut kept: Vec<Most> = vec![none];
                 for code in 1..5u32.pow(len as u32) {
                     let c = |k: usize| if k < len { code / FIVES[k] % 5 } else { 0 };
                     let i = (0..len).find(|&k| c(k) > 0).expect("a tile");
@@ -657,9 +664,13 @@ mod tests {
                             take(&[i, i + 1, i + 2], 1, 0, 0);
                         }
                     }
-                    if code % 997 == 0 && (0..len).map(c).sum::<u32>() <= 14 {
-                        let counts = std::array::from_fn(|k| c(k) as u8);
-                        assert_eq!(out, group_search(&counts, honours, structure), "{counts:?}");
+                    if (0..len).map(c).sum::<u32>() <= 14 {
+                        in_a_hand.insert(out);
+                        if code % 997 == 0 {
+                            let counts = std::array::from_fn(|k| c(k) as u8);
+                            let found = group_search(&counts, honours, structure);
+                            assert_eq!(out, found, "{counts:?}");
+                        }
                     }
                     kept.push(out);
                 }
@@ -667,7 +678,7 @@ mod tests {
             }
         }
         let ones: Vec<Most> = all.iter().copied().collect();
-        println!("{} frontiers of one group", ones.len());
+        assert_eq!(in_a_hand.len(), 221, "frontiers of one group in a hand");
         let mut edge = ones.clone();
         while !edge.is_empty() {
             let pairs = edge.iter().flat_map(|a| ones.iter().map(move |b| (a, b)));
@@ -676,8 +687,8 @@ mod tests {
                 .filter(|&f| all.insert(f))
                 .collect();
         }
-        println!("{} in all", all.len());
-        assert!(all.len() <= LIMIT, "{}", all.len());
+        assert_eq!(all.len(), 444, "frontiers in all");
+        assert!(all.len() <= LIMIT);
     }
 
     /// Thirteen-orphans shanten by the fixed list is that by every tile's own

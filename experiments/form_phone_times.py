@@ -104,19 +104,25 @@ def native(rows, folders):
         pairs.append(("a second native run", runs[1], runs[0]))
     for name, a, b in pairs:
         both = sorted(set(a) & set(b))
-        gaps = [[], [], [], []]
+        gaps, alone = [[], [], [], []], 0
         for h in both:
             assert len(a[h]) == len(b[h]), f"hand {h} has other decisions"
             for x, y in zip(a[h], b[h], strict=True):
-                assert x["actions"] == y["actions"] and ("figures" in x) == ("figures" in y)
-                if "figures" in x:
+                assert x["actions"] == y["actions"] and ("win_legal" in x) == ("win_legal" in y)
+                if "figures" in x and "figures" in y:
                     s = 0 if x["stretch"] is None else x["stretch"] + 1
                     gaps[s].append(np.subtract(x["figures"], y["figures"]))
+                alone += ("figures" in x) != ("figures" in y)
         text = []
         for part, g in zip(("early", *NAMES), gaps, strict=True):
+            if not g:
+                text.append(f"{part} no decision")
+                continue
             level = np.array([x.mean() for x in g])
             rms = np.sqrt(np.mean(np.concatenate(g) ** 2))
             text.append(f"{part} {rms:.3f} (level {level.mean():+.2f}, {len(g)} decisions)")
+        if alone:
+            text.append(f"{alone} decisions have figures in one run only")
         print(f"  {name}, {len(both)} hands, rms difference in points: " + "; ".join(text))
 
 

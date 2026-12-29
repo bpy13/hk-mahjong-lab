@@ -604,19 +604,16 @@ impl Turned {
         }
     }
 
-    /// The layer's outputs before any ReLU. `x`: its inputs from input `at` on;
-    /// the others are zeros. Where some are left out, `at` and the length of `x`
-    /// must be whole chunks of eight.
+    /// The layer's outputs for its inputs `x`, before any ReLU.
     #[inline]
-    pub(crate) fn apply(&self, x: &[f32], at: usize, y: &mut [f32]) {
-        assert!(at + x.len() <= self.inp, "a layer's inputs");
-        assert!(x.len() == self.inp || (at % 8 == 0 && x.len() % 8 == 0));
-        each_block!(self.apply_block(x, at, y));
+    pub(crate) fn apply(&self, x: &[f32], y: &mut [f32]) {
+        assert_eq!(x.len(), self.inp, "a layer's inputs");
+        each_block!(self.apply_block(x, y));
     }
 
     /// [`Self::apply`] for the `Q` vectors of outputs from `from` on.
     #[inline(always)]
-    fn apply_block<const Q: usize>(&self, from: usize, x: &[f32], at: usize, y: &mut [f32]) {
+    fn apply_block<const Q: usize>(&self, from: usize, x: &[f32], y: &mut [f32]) {
         use lane4::{add, load, mul_add, splat, zero, V};
         let w = &self.w[from * self.inp..(from + 4 * Q) * self.inp];
         // Adds the products of the number `j` of `x`, whose weights are the
@@ -631,20 +628,20 @@ impl Turned {
                 *a = mul_add(*a, unsafe { load(w.as_ptr().add(4 * (i * Q + q))) }, v);
             }
         };
-        let (each, whole) = (self.inp / 8, x.len() / 8);
+        let each = self.inp / 8;
         let mut total = [zero(); Q];
         for k in 0..8 {
             let mut acc = [zero(); Q];
-            for t in 0..whole {
-                one(&mut acc, k * each + at / 8 + t, 8 * t + k);
+            for t in 0..each {
+                one(&mut acc, k * each + t, 8 * t + k);
             }
             for (t, a) in total.iter_mut().zip(acc) {
                 *t = add(*t, a);
             }
         }
-        if x.len() % 8 > 0 {
+        if self.inp % 8 > 0 {
             let mut acc = [zero(); Q];
-            for j in 8 * whole..x.len() {
+            for j in 8 * each..self.inp {
                 one(&mut acc, j, j);
             }
             for (t, a) in total.iter_mut().zip(acc) {
@@ -777,6 +774,8 @@ impl Lists {
         for l in lists.iter_mut() {
             (l.rows, l.n) = (rows, n);
             l.start.resize(SUMS * (rows + 1), 0);
+            // A panic in mid-listing leaves what it had found.
+            l.found.clear();
         }
         lists
     }
@@ -953,9 +952,14 @@ static SPARSE: AtomicBool = AtomicBool::new(false);
 /// Lets [`SuitCnn::forward_batch`] leave out every product by a zero, or not,
 /// for the whole process (off at the start). An input row is mostly zeros, and
 /// so is much of what a large network's layers read after their ReLUs; the
-/// outputs are the same either way, bit for bit
-/// ([`SuitCnn::forward_tiled_with`]). The network keeps a second copy of its
-/// weights for it, turned.
+/// outputs are the same either way, bit for bit. The network keeps a second
+/// copy of its weights for it, turned.
+///
+/// A network whose channels or input planes are not whole chunks of eight, or
+/// that holds a weight that is not finite, runs densely all the same
+/// ([`SuitCnn::sparse_ready`]). The planes are 26 without the passed block and
+/// 122 with the history block alone; 40 with the passed block, and 136 with
+/// both, are whole chunks.
 pub fn skip_zeros(on: bool) {
     SPARSE.store(on, Ordering::Relaxed);
 }
@@ -1358,6 +1362,8 @@ impl SuitCnn {
         if inputs.is_empty() {
             return Vec::new();
         }
+        let whole = |x: &&[f32]| x.len() >= self.input_len();
+        assert!(inputs.iter().all(whole), "an input row is too short");
         DESK.with_borrow_mut(|desk| self.forward_at(desk, net, inputs, asked))
     }
 
@@ -1484,7 +1490,7 @@ impl SuitCnn {
             net.zproj.listed(zs, &WHOLE, totals, ctx);
             plus(y, ctx, x1);
             for (x, l) in x1.chunks_exact(c).zip(logits.chunks_exact_mut(4)) {
-                net.suit_policy.apply(x, 0, l);
+                net.suit_policy.apply(x, l);
             }
             net.honour_policy.listed(zs, &WHOLE, totals, hp);
         }
@@ -1493,7 +1499,7 @@ impl SuitCnn {
             for ((p, f), i) in suits.chunks_exact(c).zip(f6.chunks_exact_mut(6)).zip(0..) {
                 x[..c].copy_from_slice(p);
                 x[c..].copy_from_slice(&z[i / 3 * m..(i / 3 + 1) * m]);
-                net.flush_target.apply(&x, 0, f);
+                net.flush_target.apply(&x, f);
             }
             net.other_target.listed(zs, &WHOLE, totals, o9);
         }
@@ -1502,7 +1508,7 @@ impl SuitCnn {
             net.value1.listed(zs, &WHOLE, totals, v1);
             relus(v1);
             for (x, v) in v1.chunks_exact(vh).zip(v4.chunks_exact_mut(VALUE_LEN)) {
-                net.value2.apply(x, 0, v);
+                net.value2.apply(x, v);
             }
         }
         join_heads(nb, logits, hp, f6, o9, v4)
@@ -1749,6 +1755,9 @@ impl SuitCnn {
     }
 
     /// [`Self::forward_batch`] for a caller that reads only the outputs `asked`.
+    ///
+    /// # Panics
+    /// As [`Self::forward_batch`].
     pub fn forward_asked(&self, inputs: &[&[f32]], asked: Asked) -> Vec<Vec<f32>> {
         let sparse = SPARSE.load(Ordering::Relaxed);
         if let Some(net) = sparse.then(|| self.sparse()).flatten() {
@@ -1758,27 +1767,13 @@ impl SuitCnn {
     }
 
     /// [`Self::forward_batch`] with a chosen tile (`R` rows × `O` outputs), for
-    /// timing the choice.
+    /// timing the choice. It works out every product, whatever [`skip_zeros`]
+    /// said.
     #[doc(hidden)]
     pub fn forward_tiled<const R: usize, const O: usize>(
         &self,
         inputs: &[&[f32]],
     ) -> Vec<Vec<f32>> {
-        self.forward_tiled_with::<R, O>(inputs, SPARSE.load(Ordering::Relaxed))
-    }
-
-    /// [`Self::forward_tiled`] with the zeros' products left out (`sparse`,
-    /// where the network can: [`Self::sparse_ready`]) or not; the same outputs
-    /// either way, bit for bit.
-    #[doc(hidden)]
-    pub fn forward_tiled_with<const R: usize, const O: usize>(
-        &self,
-        inputs: &[&[f32]],
-        sparse: bool,
-    ) -> Vec<Vec<f32>> {
-        if let Some(net) = sparse.then(|| self.sparse()).flatten() {
-            return self.forward_sparse(net, inputs, Asked::All);
-        }
         let nb = inputs.len();
         let (c, k) = (self.channels, self.kernel);
         let pad = k / 2;
@@ -1981,4 +1976,20 @@ fn outputs(logits: &[f32], hp: &[f32], f6: &[f32], o9: &[f32], v4: &[f32]) -> Ve
         *o = x - mean;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Lists, SUMS};
+
+    #[test]
+    fn a_listing_cut_short_leaves_nothing_behind() {
+        let mut kept = Vec::new();
+        Lists::set(&mut kept, 1, 1, 8)[0].push(0, 3, 5.0); // (and no `sort`)
+        let list = &mut Lists::set(&mut kept, 1, 1, 8)[0];
+        list.push(0, 1, 2.0);
+        list.sort();
+        let all: Vec<_> = (0..SUMS).flat_map(|k| list.of(k, 0, 1)).collect();
+        assert_eq!(all, [&(0, 2.0)]);
+    }
 }

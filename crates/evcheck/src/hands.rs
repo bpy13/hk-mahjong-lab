@@ -87,7 +87,7 @@
 use crate::model::{pack8, Model, Public};
 use crate::record::{Cache, Outcome, Record, WALL};
 use mahjong_games::Game;
-use mahjong_hk::{Action, Event, MeldKind, RuleSet, State};
+use mahjong_hk::{claim_ban, Action, Event, MeldKind, RuleSet, State};
 use mahjong_tiles::{Tile, TileCounts, NUM_KINDS};
 use rand::Rng;
 use std::collections::{HashMap, HashSet};
@@ -561,7 +561,9 @@ pub struct SeatStats {
     /// Network calls made (with `look` above 1, also those for factors
     /// priced ahead that no line used in the end).
     pub evals: usize,
-    /// Factors answered from the cache.
+    /// Factors answered from the cache. A window that asks the seat nothing is
+    /// not looked up and not counted; files made before 30 December 2026 count
+    /// those too, and with `look` above 1 their `evals` may differ a little.
     pub hits: usize,
     /// Window factors computed for which the acting seat's own hand had to
     /// change (see [`Seat::window_factor`]); like `evals`, a count of work.
@@ -723,27 +725,6 @@ enum Miss {
     Own(usize, TileCounts, Option<Tile>),
     /// The window after an item, with the hand.
     Win(usize, TileCounts),
-}
-
-/// The kinds a seat may not throw right after claiming `claimed` into a meld
-/// of `kind` that starts at `low`, as a mask (bit = tile index): the engine's
-/// own rule (`mahjong_hk::state`), which it keeps to itself.
-fn claim_ban(claimed: Tile, kind: MeldKind, low: Tile) -> u64 {
-    let bit = |t: Tile| 1u64 << t.index();
-    let mut ban = bit(claimed);
-    if kind == MeldKind::Chow {
-        let other_end = if claimed == low {
-            low.offset(3)
-        } else if Some(claimed) == low.offset(2) {
-            low.offset(-1)
-        } else {
-            None
-        };
-        if let Some(t) = other_end {
-            ban |= bit(t);
-        }
-    }
-    ban
 }
 
 /// Whether a shortcut's price is the one the state gives: the same value, or

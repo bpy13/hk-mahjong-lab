@@ -226,7 +226,8 @@ fn the_form_writes_what_the_labs_programs_write() {
 
     // Every decision of the hand, the last one from the same play-outs.
     let early = arg("early", &data("ev-tiny.mjnn"));
-    form("hand", "hands", &with(&["past=record".into(), early]));
+    let whole = ["past=record".to_string(), early];
+    form("hand", "hands", &with(&whole));
     for id in ids {
         let v = read(dir.join(format!("hands/hand-{id:05}.json")));
         let decisions = v["decisions"].as_array().unwrap();
@@ -268,19 +269,23 @@ fn the_form_writes_what_the_labs_programs_write() {
         assert_eq!(rows.len(), n);
     }
 
-    // An option that cannot be met is refused.
-    for (extra, why) in [
-        ("form=40:2x3@12", "a bad stretch"),
-        ("seeds=3,4", "one seed, or one for each stretch"),
-        ("past=both", "guess or record"),
+    // An option that cannot be met is refused, and so are files of another
+    // form in a folder; the folder's own command goes on where it stopped.
+    form("hand", "hands", &with(&whole));
+    for (out, extra, why) in [
+        ("refused", "form=40:2x3@12", "a bad stretch"),
+        ("refused", "seeds=3,4", "one seed, or one for each stretch"),
+        ("refused", "past=both", "guess or record"),
+        ("hands", "seeds=4", "made with other options"),
     ] {
         let mut a = vec![
             "cmd=hand".to_string(),
             positions.clone(),
-            arg("out", &dir.join("refused")),
+            arg("out", &dir.join(out)),
             arg("value", &value),
         ];
-        a.extend(with(&[extra.to_string()]));
+        a.extend(with(&whole));
+        a.push(extra.to_string());
         let out = std::process::Command::new(env!("CARGO_BIN_EXE_evform"))
             .args(a)
             .output()

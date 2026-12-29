@@ -111,7 +111,8 @@
 //!
 //! `sparse_first=1` lets a suit network's batched calls leave out every product
 //! by a zero (`mahjong_search::cnn::skip_zeros`; at first only its first layers
-//! did): the same figures, bit for bit, in less time.
+//! did): the same figures, bit for bit, in less time. A network that cannot
+//! runs densely, which the tool says.
 //!
 //! A decision inside a claim window is valued from where the observer is to act,
 //! as in `evsplit` (its module docs): seats asked first declare as in
@@ -1525,10 +1526,6 @@ fn label_run(
 
 fn main() {
     let args = Args::parse();
-    if args.num("sparse_first", 0u8) != 0 {
-        mahjong_search::cnn::skip_zeros(true);
-        eprintln!("evgrid: sparse_first=1, products by a zero left out");
-    }
     let model = Model::new(load_net(&args.text("net")));
     let belief = Arc::new(
         BeliefModel::load(args.text("belief")).unwrap_or_else(|e| fail(&format!("belief: {e}"))),
@@ -1570,6 +1567,17 @@ fn main() {
     };
     if cfg.play_own && cfg.play.is_none() {
         fail("play_own=1 needs play_net=");
+    }
+    if args.num("sparse_first", 0u8) != 0 {
+        mahjong_search::cnn::skip_zeros(true);
+        let play = cfg.play.iter().map(|(_, m)| ("play_net", m));
+        for (name, m) in std::iter::once(("net", &model)).chain(play) {
+            let how = match m.net().cnn().is_some_and(|c| c.sparse_ready()) {
+                true => "products by a zero left out",
+                false => "no whole chunks of eight in its layers, so it runs densely",
+            };
+            eprintln!("evgrid: sparse_first=1, {name}: {how}");
+        }
     }
     if (cfg.plan_layouts > 0) != !cfg.plan_sets.is_empty() {
         fail("plans_file= and plan_layouts= go together");

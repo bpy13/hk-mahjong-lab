@@ -443,24 +443,14 @@ impl PairNet {
     /// # Panics
     /// Panics unless `input` has [`Self::input_len`] numbers and `s` is a suit.
     pub fn suit_key(&self, input: &[f32], s: usize) -> Vec<u32> {
-        let mut key = Vec::with_capacity(self.planes.len() * SUIT_LEN);
-        self.suit_key_into(input, s, &mut key);
-        key
-    }
-
-    /// [`Self::suit_key`] written into `key` (emptied first), so a caller that
-    /// asks one key after another allocates nothing.
-    ///
-    /// # Panics
-    /// As [`Self::suit_key`].
-    pub fn suit_key_into(&self, input: &[f32], s: usize, key: &mut Vec<u32>) {
         assert_eq!(input.len(), self.keep.len(), "the pair's input row");
         assert!(s < 3, "suit {s}");
-        key.clear();
+        let mut key = Vec::with_capacity(self.planes.len() * SUIT_LEN);
         for &at in &self.planes {
             let from = at + s * SUIT_LEN;
             key.extend(input[from..from + SUIT_LEN].iter().map(|v| v.to_bits()));
         }
+        key
     }
 
     /// For a pair split by suit: the hand part's work on suit `s` of the
@@ -525,11 +515,11 @@ impl PairNet {
 
     /// [`Self::suit_work`] written into `ys` ([`Self::suit_len`] numbers), bit
     /// for bit. The layers' weights are turned and nothing is allocated, so it
-    /// is the way to price one guessed hand after another.
+    /// is the way to price one guessed hand after another. `lean` must be this
+    /// pair's ([`Self::lean`]), which is not checked.
     ///
     /// # Panics
-    /// As [`Self::suit_work`], and unless `ys` has [`Self::suit_len`] numbers
-    /// and `lean` is this pair's ([`Self::lean`]).
+    /// As [`Self::suit_work`], and unless `ys` has [`Self::suit_len`] numbers.
     pub fn suit_work_into(
         &self,
         input: &[f32],
@@ -546,7 +536,7 @@ impl PairNet {
         self.stem_suit(input, handed, s, Some(&lean.stem), &mut lean.w, ys);
         for (n, turned) in lean.blocks.iter().enumerate() {
             own_pool_into(ys, ch, &mut lean.pool[..2 * ch]);
-            turned[0].apply(&lean.pool[..2 * ch], 0, &mut lean.w.ctx);
+            turned[0].apply(&lean.pool[..2 * ch], &mut lean.w.ctx);
             let convs = Some([&turned[1], &turned[2]]);
             self.block_suit(n, handed, s, convs, &mut lean.w, ys);
         }
@@ -555,11 +545,11 @@ impl PairNet {
     /// For a pair split by suit: the scores [`Self::join`] gives the action
     /// codes `codes`, in their order and bit for bit, written into `out`
     /// (emptied first). Only those scores are worked out, the layers' weights
-    /// are turned, and nothing is allocated once `out` has room.
+    /// are turned, and nothing is allocated once `out` has room. `lean` must be
+    /// this pair's ([`Self::lean`]), which is not checked.
     ///
     /// # Panics
-    /// As [`Self::join`]; also if a code is not an action code or `lean` is
-    /// not this pair's ([`Self::lean`]).
+    /// As [`Self::join`]; also if a code is not an action code.
     pub fn join_codes(
         &self,
         input: &[f32],
@@ -587,13 +577,13 @@ impl PairNet {
         for (v, &i) in lean.rest[n..].iter_mut().zip(&self.scalars) {
             *v = input[i];
         }
-        lean.rest1.apply(&lean.rest, 0, &mut lean.h);
+        lean.rest1.apply(&lean.rest, &mut lean.h);
         film(&mut lean.h, &handed.h_scale, &handed.h_shift);
         // The merge, as `finish` works it.
         pool_into(y, &lean.h, ch, &mut lean.pool);
-        lean.merge.apply(&lean.pool, 0, &mut lean.z);
+        lean.merge.apply(&lean.pool, &mut lean.z);
         film(&mut lean.z, &handed.z_scale, &handed.z_shift);
-        lean.zproj.apply(&lean.z, 0, &mut lean.zq);
+        lean.zproj.apply(&lean.z, &mut lean.zq);
         out.clear();
         for code in codes {
             out.push(match source(code) {
@@ -864,7 +854,7 @@ fn slide(conv: &Conv, turned: Option<&Turned>, padded: &[f32], inp: usize, y: &m
     };
     let out = y.len() / SUIT_LEN;
     for (i, y) in y.chunks_exact_mut(out).enumerate() {
-        turned.apply(&padded[i * inp..(i + KERNEL) * inp], 0, y);
+        turned.apply(&padded[i * inp..(i + KERNEL) * inp], y);
     }
 }
 

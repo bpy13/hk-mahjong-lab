@@ -38,7 +38,7 @@
 
 use crate::cnn::{Conv, Dense, SuitCnn, GLOBAL_CODES, HONOUR_POLICY, POLICY_LEN};
 use crate::features::{HONOUR_KINDS, SUIT_LEN};
-use crate::net::{cnn_inputs, read_slices, Mlp, Slice};
+use crate::net::{cnn_inputs, mark_inputs, read_slices, Mlp, Slice};
 use mahjong_games::Policy;
 use mahjong_hk::{Action, State};
 use rand::Rng;
@@ -157,6 +157,13 @@ impl EvNet {
             .collect()
     }
 
+    /// Whether the model reads none of the other seats' drawn-tile marks
+    /// ([`mark_inputs`]).
+    pub fn blind(&self) -> bool {
+        let marks = mark_inputs(&self.inputs);
+        marks.iter().all(|&i| self.keep[i] == 0.0)
+    }
+
     /// The figure of every action code (134, in points) for an input row
     /// ([`Mlp::encode_input`] of the playing network).
     ///
@@ -245,6 +252,11 @@ impl EvRule {
     /// The inputs the EV model does not read ([`EvNet::blind_inputs`]).
     pub fn blind_inputs(&self) -> Vec<usize> {
         self.ev.blind_inputs()
+    }
+
+    /// Whether the EV model is blind to the marks ([`EvNet::blind`]).
+    pub fn blind(&self) -> bool {
+        self.ev.blind()
     }
 
     /// The EV model's figure of every action code for the player to act.

@@ -78,7 +78,7 @@ fn passes_joined_equal_the_routines_own_figures() {
     let want = form.answers(&runs);
     let figured = |s: Option<usize>| {
         let is = |(i, a): &&(usize, Answer)| {
-            form.decisions[*i].stretch == s && matches!(a, Answer::Figures(_))
+            form.decisions[*i].stretch == s && matches!(a, Answer::Figures { .. })
         };
         want.iter().filter(is).count()
     };
@@ -99,13 +99,15 @@ fn passes_joined_equal_the_routines_own_figures() {
     let mut again = former.pass(&line, 1, 1).unwrap();
     let decisions = runs[2].steps.len();
     assert_eq!(decisions, 1, "the seconds stand once in the numbers");
-    again[1..3].copy_from_slice(&passes[0][1..3]);
+    again[4..6].copy_from_slice(&passes[0][4..6]);
     assert_eq!(again, passes[0]);
 
-    // Without a pass the figures are the others'; numbers cut short are
-    // refused, and so is a pass the hand does not have.
-    assert_ne!(former.answers(&line, &passes[1..].concat()).unwrap(), want);
-    assert!(former.answers(&line, &all[..all.len() - 1]).is_err());
+    // A pass that is missing, there twice or cut short is refused, and so is
+    // one the hand does not have.
+    let refused = |numbers: &[f64]| former.answers(&line, numbers).unwrap_err();
+    assert!(refused(&passes[1..].concat()).contains("[(0, 0), (1, 0)]"));
+    assert!(refused(&[&all[..], &passes[0]].concat()).contains("(1, 1), (1, 1)"));
+    assert!(refused(&all[..all.len() - 1]).contains("cut short"));
     assert!(former.pass(&line, 1, 2).is_err());
 }
 

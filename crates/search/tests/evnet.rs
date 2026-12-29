@@ -8,6 +8,7 @@
 
 use mahjong_games::{Game, Policy};
 use mahjong_hk::{Action, RuleSet, State};
+use mahjong_search::net::mark_inputs;
 use mahjong_search::{Agent, Bot, EvNet, EvRule, Mlp, NetPolicy};
 use rand::rngs::SmallRng;
 use rand::SeedableRng;
@@ -90,6 +91,8 @@ fn drawn_tile_marks_are_not_read() {
     let mut rising = marks.clone();
     rising.sort_unstable();
     assert_eq!(ev.blind_inputs(), rising);
+    assert_eq!(mark_inputs(ev.inputs()), rising);
+    assert!(ev.blind());
     let (row, _) = rows(&d, ev.input_len()).remove(0);
     assert!(
         marks.iter().any(|&i| row[i] != 0.0),

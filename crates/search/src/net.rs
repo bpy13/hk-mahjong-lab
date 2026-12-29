@@ -41,7 +41,7 @@
 use crate::cnn::{Asked, SuitCnn, OUTPUT_LEN};
 use crate::features::{encode_for, encode_passed_for, ORACLE_LEN, PASSED_LEN, STATE_LEN};
 use crate::features::{encode_history_for, encode_order_for, HISTORY_LEN, ORDER_LEN};
-use crate::features::{encode_suits_for, SUITS_LEN};
+use crate::features::{encode_suits_for, HISTORY_DEPTH, HISTORY_PLANES, PASSED_PLANES, SUITS_LEN};
 use crate::risk_net::{encode_risk, RISK_LEN};
 use mahjong_games::{Game, Policy};
 use mahjong_hk::{Action, Event, State, NUM_ACTION_CODES};
@@ -162,6 +162,30 @@ pub(crate) fn cnn_inputs(cnn: &SuitCnn) -> Vec<Slice> {
         });
     }
     want
+}
+
+/// The inputs of a row with these slices that say how the *other* seats threw
+/// their tiles, just drawn or from the hand, in rising order. The owner ruled
+/// that nobody can tell that at a table (2026-11-20). They lie in `passed` (all
+/// but the reader's own plane 9, its lock and its three flags) and in `history`.
+pub fn mark_inputs(slices: &[Slice]) -> Vec<usize> {
+    let mut out = Vec::new();
+    for s in slices {
+        let at = s.range.start;
+        match s.name.as_str() {
+            "passed" => {
+                let planes = (0..9).chain(10..13);
+                out.extend(planes.flat_map(|p| at + p * NUM_KINDS..at + (p + 1) * NUM_KINDS));
+                out.extend(at + PASSED_PLANES * NUM_KINDS + 3..at + PASSED_LEN);
+            }
+            "history" => {
+                let flags = at + HISTORY_PLANES * NUM_KINDS;
+                out.extend((HISTORY_DEPTH..HISTORY_PLANES).map(|slot| flags + 2 * slot));
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Each opponent's last [`DISCARD_HISTORY`] discards as one-hot tiles into `out`

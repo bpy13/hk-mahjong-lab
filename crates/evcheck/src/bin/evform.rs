@@ -15,7 +15,9 @@
 //! `pair` prices the guessed hands (`mahjong_search::pair`), and `value` is
 //! the value read on the way. The other seats' tables are a file's
 //! (`experiments/hand_model.py tables` on the hand's decisions) or the engine's
-//! hand model on `value`'s input row.
+//! hand model on `value`'s input row. A file's tables are taken as they are:
+//! only its maker knows whether they rest on how the other seats threw their
+//! tiles.
 //!
 //! `form` lists the stretches: `24:3x48@12` reads the decisions from the 24th
 //! discard on with 3 passes of 48 layouts and takes the gaps between the moves
@@ -36,7 +38,8 @@
 //! With `past=record` the hands are `evkey cmd=carry`'s for the same seed and
 //! the readings `evgrid`'s for the same layouts. `table` writes the engine's
 //! table at every decision of each hand, a line each as `hand_model.py tables`
-//! does. A position whose file exists is skipped.
+//! does. A position whose file exists is skipped. `<out>/options.json` states
+//! what a folder's files were made with; a run with other options is refused.
 
 use mahjong_evcheck::carry::{parse_tables, Tables};
 use mahjong_evcheck::form::{
@@ -144,7 +147,7 @@ fn parallel(n: usize, threads: usize, work: impl Fn(usize) + Sync) {
 }
 
 fn write_atomic(path: &Path, v: &Value) {
-    let tmp = path.with_extension("tmp");
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
     std::fs::write(&tmp, serde_json::to_string(v).expect("json")).expect("write");
     std::fs::rename(&tmp, path).expect("rename");
 }
@@ -229,6 +232,26 @@ fn form_cfg(args: &Args) -> FormCfg {
     cfg.pass.step = *pop;
     cfg.check().unwrap_or_else(|e| fail(&e));
     cfg
+}
+
+/// Keeps a folder to one set of options, so that its files stand for one form.
+/// `held`: it holds files of the asked positions already.
+fn keep_options(args: &Args, cfg: &FormCfg, out: &Path, held: bool) {
+    let mut options = json!({ "form": format!("{cfg:?}") });
+    for k in "cmd positions player pair value tables hand_model early".split(' ') {
+        if let Some(v) = args.0.get(k) {
+            options[k] = json!(v);
+        }
+    }
+    let path = out.join("options.json");
+    match std::fs::read_to_string(&path) {
+        Ok(text) if serde_json::from_str(&text).ok() == Some(options.clone()) => {}
+        Err(_) if !held => write_atomic(&path, &options),
+        _ => fail(&format!(
+            "{}: its files were made with other options",
+            out.display()
+        )),
+    }
 }
 
 fn hand_of(p: &Position) -> Hand<'_> {
@@ -402,6 +425,7 @@ fn main() {
         .iter()
         .filter(|p| !file(first, p).exists())
         .collect();
+    keep_options(&args, &cfg, &out, todo.len() < positions.len());
     let threads = args.threads();
     eprintln!(
         "{cmd}: {} of {} positions to do; {:?}, {:?}, {threads} threads",
