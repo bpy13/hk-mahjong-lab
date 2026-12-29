@@ -11,6 +11,9 @@
 //! (`review_*` calls below; the pool and the hand's queue are `js/review-pool.mjs`,
 //! the timing `experiments/review_phone_timing.mjs`).
 //!
+//! [`form`] (plan 2026-11-16 Task 106): the whole-hand form split the same way
+//! (`form_*` calls; the timing `experiments/form_phone_timing.mjs`).
+//!
 //! Build: `wasm-pack build crates/search-wasm --target nodejs --release --out-dir <dir>`;
 //! run: `node experiments/search_budget_timing.mjs <dir> <net.mjnn> <belief.mjnn|none>
 //! <setting> <count> <seed>`.
@@ -18,6 +21,7 @@ use mahjong_search::budget::{time_agent, timing_json, timing_positions, Setting}
 use mahjong_search::{Agent, BeliefModel, EvNet, EvRule, Mlp};
 use std::sync::Arc;
 
+pub mod form;
 pub mod review;
 
 /// Times `setting` on `count` positions from `seed`; `belief` empty means best-of-K.
@@ -275,5 +279,68 @@ mod bindings {
     #[wasm_bindgen]
     pub fn review_fast_choices(position: &str, playouts: usize) -> Result<usize, JsError> {
         with(|r| Ok(r.fast_choices(&Reviewer::decision(position, 0)?, playouts)))
+    }
+}
+
+/// The `form_*` calls: one [`form::Former`] an instance (a worker thread).
+#[cfg(target_arch = "wasm32")]
+mod form_bindings {
+    use crate::form::Former;
+    use std::cell::RefCell;
+    use wasm_bindgen::prelude::*;
+
+    thread_local! {
+        static FORMER: RefCell<Option<Former>> = const { RefCell::new(None) };
+    }
+
+    fn with<T>(f: impl FnOnce(&Former) -> Result<T, String>) -> Result<T, JsError> {
+        FORMER.with(|r| match r.borrow().as_ref() {
+            Some(r) => f(r).map_err(|e| JsError::new(&e)),
+            None => Err(JsError::new("call form_init first")),
+        })
+    }
+
+    /// Loads the networks and the form ([`Former::new`]), and drops the ones it
+    /// held before.
+    #[wasm_bindgen]
+    pub fn form_init(
+        player: &[u8],
+        pair: &[u8],
+        value: &[u8],
+        hand_model: &[u8],
+        early: &[u8],
+        stretches: &str,
+    ) -> Result<(), JsError> {
+        FORMER.with(|cell| {
+            *cell.borrow_mut() = None;
+            let f = Former::new(player, pair, value, hand_model, early, stretches)
+                .map_err(|e| JsError::new(&e))?;
+            *cell.borrow_mut() = Some(f);
+            Ok(())
+        })
+    }
+
+    /// The passes of a position line's hand: stretch, number, stretch, ...
+    #[wasm_bindgen]
+    pub fn form_jobs(position: &str) -> Result<Vec<usize>, JsError> {
+        with(|f| f.jobs(position))
+    }
+
+    /// One pass as numbers ([`Former::pass`]).
+    #[wasm_bindgen]
+    pub fn form_pass(position: &str, stretch: usize, number: usize) -> Result<Vec<f64>, JsError> {
+        with(|f| f.pass(position, stretch, number))
+    }
+
+    /// The hand's figures as JSON from the numbers of all its passes.
+    #[wasm_bindgen]
+    pub fn form_figures(position: &str, passes: &[f64]) -> Result<String, JsError> {
+        with(|f| f.figures(position, passes))
+    }
+
+    /// This instance's memory in bytes (it grows and never shrinks).
+    #[wasm_bindgen]
+    pub fn form_memory() -> f64 {
+        core::arch::wasm32::memory_size::<0>() as f64 * 65536.0
     }
 }

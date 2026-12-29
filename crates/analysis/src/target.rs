@@ -17,10 +17,15 @@
 
 #[cfg(test)]
 use crate::shanten::standard_shanten;
-use crate::shanten::{group_frontier, orphans_shanten, shanten_of, Frontier, Structure};
+use crate::shanten::{
+    group_frontier, hand_code, orphans_shanten, shanten_of, touching, Frontier, Structure, FIVES,
+    ORPHANS,
+};
 use mahjong_hk::faan;
 use mahjong_hk::{Meld, MeldKind, RuleSet};
 use mahjong_tiles::{Suit, Tile, TileCounts};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 /// What one player knows about their own hand.
 #[derive(Clone, Copy, Debug)]
@@ -176,10 +181,25 @@ impl Tiles {
     }
 }
 
-/// The work [`plan_shanten`] shares between the targets of one hand: the
-/// frontier of each suit under each structure, filled in when first needed.
+/// What a plan leaves of the honours: the counts it may still shape, with the
+/// planned pungs set aside.
+struct Honours {
+    /// Their code ([`crate::shanten::code_of`]) and number.
+    code: u32,
+    held: usize,
+    /// The melds on the table and planned together.
+    melds: usize,
+    /// The tiles the planned pungs still miss.
+    missing: i8,
+}
+
+/// The work the plans of one hand share: the frontier of each suit under each
+/// structure, filled in when first needed.
 struct PlanShanten<'v, 'a> {
     view: &'v HandView<'a>,
+    /// Each suit's code and the honours', and the tiles held in each.
+    codes: [u32; 4],
+    held: [usize; 4],
     /// `[structure][suit]`.
     suits: [[Option<Frontier>; 3]; 3],
     /// `[structure]`: the three suits combined (the mixed plan).
@@ -190,32 +210,67 @@ impl<'v, 'a> PlanShanten<'v, 'a> {
     fn new(view: &'v HandView<'a>) -> Self {
         PlanShanten {
             view,
+            codes: std::array::from_fn(|g| hand_code(view.concealed, g)),
+            held: held(view.concealed),
             suits: [[None; 3]; 3],
             mixed: [None; 3],
         }
     }
 
-    fn suit(&mut self, structure: Structure, suit: Suit) -> Frontier {
-        let concealed = self.view.concealed;
-        *self.suits[structure as usize][suit as usize]
-            .get_or_insert_with(|| group_frontier(&concealed.suit_counts(suit), false, structure))
+    /// The honours under a plan with these `pungs` still to be made, or `None`
+    /// if it is impossible.
+    fn honours(&self, plan: SuitPlan, pungs: &[Tile]) -> Option<Honours> {
+        // Honours are allowed by every plan here except a full flush.
+        let (code, held) = match plan {
+            SuitPlan::FullFlush(_) => (0, 0),
+            _ => (self.codes[3], self.held[3]),
+        };
+        let mut left = Honours {
+            code,
+            held,
+            melds: self.view.melds.len() + pungs.len(),
+            missing: 0,
+        };
+        for &t in pungs {
+            debug_assert!(t.is_honour() && plan.allows(t), "scoring pungs are honours");
+            let copy = FIVES[t.index() as usize - 27];
+            let take = (left.code / copy % 5).min(3);
+            let missing = 3 - take as u8;
+            if self.view.unseen[t] < missing {
+                return None;
+            }
+            left.code -= take * copy;
+            left.held -= take as usize;
+            left.missing += missing as i8;
+        }
+        (left.melds <= 4).then_some(left)
     }
 
-    /// The combined frontier of the suit tiles the plan keeps.
-    fn suits_of(&mut self, plan: SuitPlan, structure: Structure) -> Frontier {
+    fn suit(&mut self, structure: Structure, suit: Suit) -> Frontier {
+        let code = self.codes[suit as usize];
+        *self.suits[structure as usize][suit as usize]
+            .get_or_insert_with(|| group_frontier(code, false, structure))
+    }
+
+    /// The combined frontier of the suit tiles the plan keeps, and their number.
+    fn suits_of(&mut self, plan: SuitPlan, structure: Structure) -> (Frontier, usize) {
         match plan {
             SuitPlan::Mixed => {
-                if let Some(f) = self.mixed[structure as usize] {
-                    return f;
-                }
-                // The empty start changed nothing, so the suits combine as before.
-                let [a, b, c] = Suit::ALL.map(|s| self.suit(structure, s));
-                let f = a.combine(&b).combine(&c);
-                self.mixed[structure as usize] = Some(f);
-                f
+                let f = match self.mixed[structure as usize] {
+                    Some(f) => f,
+                    None => {
+                        let [a, b, c] = Suit::ALL.map(|s| self.suit(structure, s));
+                        let f = a.combine(b).combine(c);
+                        self.mixed[structure as usize] = Some(f);
+                        f
+                    }
+                };
+                (f, self.held[..3].iter().sum())
             }
-            SuitPlan::HalfFlush(s) | SuitPlan::FullFlush(s) => self.suit(structure, s),
-            SuitPlan::Honours | SuitPlan::Orphans => Frontier::ZERO,
+            SuitPlan::HalfFlush(s) | SuitPlan::FullFlush(s) => {
+                (self.suit(structure, s), self.held[s as usize])
+            }
+            SuitPlan::Honours | SuitPlan::Orphans => (Frontier::ZERO, 0),
         }
     }
 
@@ -225,58 +280,101 @@ impl<'v, 'a> PlanShanten<'v, 'a> {
     /// forbids taken out and the planned pungs set aside (the pungs are all
     /// honours, so only the honour group changes from target to target).
     fn get(&mut self, plan: SuitPlan, structure: Structure, pungs: &[Tile]) -> Option<i8> {
-        let view = self.view;
+        let melds = self.view.melds;
+        if !melds_fit(melds, plan, structure) || plan == SuitPlan::Orphans && !melds.is_empty() {
+            return None;
+        }
+        let mut to_make = Tiles::new();
+        for &t in pungs.iter().filter(|&&t| !on_table(melds, t)) {
+            to_make.push(t);
+        }
+        self.toward(plan, structure, to_make.as_slice())
+    }
+
+    /// [`PlanShanten::get`] for a plan that the melds fit, with the `pungs` that
+    /// are not on the table yet.
+    fn toward(&mut self, plan: SuitPlan, structure: Structure, pungs: &[Tile]) -> Option<i8> {
         if plan == SuitPlan::Orphans {
-            return view
-                .melds
-                .is_empty()
-                .then(|| orphans_shanten(view.concealed));
+            return Some(orphans_shanten(self.view.concealed));
         }
-        if !melds_fit(view.melds, plan, structure) {
-            return None;
-        }
-        // Honours are allowed by every plan here except a full flush.
-        let mut honours = [0u8; 7];
-        if !matches!(plan, SuitPlan::FullFlush(_)) {
-            honours.copy_from_slice(&view.concealed.0[27..34]);
-        }
-        let mut melds = view.melds.len();
-        let mut extra = 0i8;
-        for &t in pungs {
-            if view.melds.iter().any(|m| m.is_pung_like() && m.tile == t) {
-                continue;
-            }
-            debug_assert!(t.is_honour() && plan.allows(t), "scoring pungs are honours");
-            let h = &mut honours[t.index() as usize - 27];
-            let take = (*h).min(3);
-            let missing = 3 - take;
-            if view.unseen[t] < missing {
-                return None;
-            }
-            *h -= take;
-            melds += 1;
-            extra += missing as i8;
-        }
-        if melds > 4 {
-            return None;
-        }
-        let f = group_frontier(&honours, true, structure).combine(&self.suits_of(plan, structure));
+        let left = self.honours(plan, pungs)?;
+        let (suits, held) = self.suits_of(plan, structure);
+        let f = group_frontier(left.code, true, structure).combine(suits);
         // The tiles the plan keeps (see `shanten_of`: they may leave nothing to pair).
-        let suited: usize = match plan {
-            SuitPlan::Mixed => Suit::ALL
-                .into_iter()
-                .map(|s| suit_total(view.concealed, s))
-                .sum(),
-            SuitPlan::HalfFlush(s) | SuitPlan::FullFlush(s) => suit_total(view.concealed, s),
-            SuitPlan::Honours | SuitPlan::Orphans => 0,
+        Some(shanten_of(f, left.melds, held + left.held) + left.missing)
+    }
+
+    /// The tiles of `ask`, a copy of which is still unseen, that bring a plan
+    /// below `base`, where [`PlanShanten::toward`] puts it without them.
+    /// `touch` is [`touching`] of the hand.
+    fn lowered(&mut self, x: &Listed, base: i8, ask: u64, touch: u64) -> u64 {
+        let hand = self.view.concealed;
+        if x.plan == SuitPlan::Orphans {
+            // A kind not held yet, or the first pair.
+            let pair = ORPHANS.iter().any(|&i| hand.0[i] >= 2);
+            let low = ORPHANS.iter().filter(|&&i| hand.0[i] == 0 || !pair);
+            return ask & low.fold(0, |m, &i| m | 1 << i);
+        }
+        let Some(left) = self.honours(x.plan, x.to_make()) else {
+            return 0;
         };
-        let kept = suited + honours.iter().map(|&c| c as usize).sum::<usize>();
-        Some(shanten_of(&f, melds, kept) + extra)
+        // The groups the plan keeps tiles of, and those tiles.
+        let suits = match x.plan {
+            SuitPlan::Mixed => 0..3,
+            SuitPlan::HalfFlush(s) | SuitPlan::FullFlush(s) => s as usize..s as usize + 1,
+            SuitPlan::Honours | SuitPlan::Orphans => 0..0,
+        };
+        let mut kept = left.held;
+        let mut groups = [Frontier::ZERO; 4];
+        let mut open = 0u64;
+        for s in suits {
+            kept += self.held[s];
+            groups[s] = self.suit(x.structure, Suit::ALL[s]);
+            open |= 0x1FF << (9 * s);
+        }
+        if !matches!(x.plan, SuitPlan::FullFlush(_)) {
+            groups[3] = group_frontier(left.code, true, x.structure);
+            open |= HONOURS;
+        }
+        let ask = ask & open;
+        let below = |f| shanten_of(f, left.melds, kept + 1) + left.missing < base;
+        let two = [groups[0].combine(groups[1]), groups[2].combine(groups[3])];
+        // A tile that touches nothing the plan keeps only adds a leftover tile.
+        // Where that is enough, any tile is.
+        if below(two[0].combine(two[1])) {
+            return ask;
+        }
+        // A planned pung short of a tile takes it, and misses one less.
+        let short = x.to_make().iter().filter(|&&t| hand[t] < 3);
+        let mut low = ask & short.fold(0, |m, t| m | 1 << t.index());
+        let mut asked = ask & touch & !low;
+        while asked != 0 {
+            let i = asked.trailing_zeros() as usize;
+            asked &= asked - 1;
+            let g = i / 9;
+            let code = if g < 3 { self.codes[g] } else { left.code };
+            let f = group_frontier(code + FIVES[i % 9], g == 3, x.structure);
+            let rest = groups[g ^ 1].combine(two[1 - g / 2]);
+            low |= (below(rest.combine(f)) as u64) << i;
+        }
+        low
     }
 }
 
-fn suit_total(c: &TileCounts, suit: Suit) -> usize {
-    c.suit_counts(suit).iter().map(|&n| n as usize).sum()
+/// The honours, a bit for each tile index.
+const HONOURS: u64 = 0x7F << 27;
+
+/// The tiles held of each suit and of the honours.
+fn held(hand: &TileCounts) -> [usize; 4] {
+    std::array::from_fn(|g| {
+        let group = &hand.0[g * 9..(g * 9 + 9).min(34)];
+        group.iter().map(|&n| n as usize).sum()
+    })
+}
+
+/// Whether a pung or kong of `t` is among the melds.
+fn on_table(melds: &[Meld], t: Tile) -> bool {
+    melds.iter().any(|m| m.is_pung_like() && m.tile == t)
 }
 
 /// Shanten toward one plan, or `None` if the plan is impossible (the reference
@@ -324,7 +422,7 @@ fn plan_shanten(
 
 /// The scoring tiles worth planning a pung of: dragons and the two value winds
 /// already held at least `min_copies` times (`optional`), or already pung'ed on
-/// the table (`on_table`). Returns `(on_table, optional)`.
+/// the table (`fixed`). Returns `(fixed, optional)`.
 fn value_pung_candidates(view: &HandView, rules: &RuleSet, min_copies: u8) -> (Tiles, Tiles) {
     let mut values = Tiles::new();
     for t in [Tile::WHITE, Tile::GREEN, Tile::RED, Tile::wind(view.seat)] {
@@ -333,19 +431,15 @@ fn value_pung_candidates(view: &HandView, rules: &RuleSet, min_copies: u8) -> (T
     if rules.prevailing_wind != view.seat {
         values.push(Tile::wind(rules.prevailing_wind));
     }
-    let mut on_table = Tiles::new();
+    let (mut fixed, mut optional) = (Tiles::new(), Tiles::new());
     for &t in values.as_slice() {
-        if view.melds.iter().any(|m| m.is_pung_like() && m.tile == t) {
-            on_table.push(t);
-        }
-    }
-    let mut optional = Tiles::new();
-    for &t in values.as_slice() {
-        if !on_table.as_slice().contains(&t) && view.concealed[t] >= min_copies {
+        if on_table(view.melds, t) {
+            fixed.push(t);
+        } else if view.concealed[t] >= min_copies {
             optional.push(t);
         }
     }
-    (on_table, optional)
+    (fixed, optional)
 }
 
 /// Calls `visit(plan, structure, pungs, faan, limit)` for every plan worth
@@ -355,21 +449,124 @@ fn for_each_target(
     rules: &RuleSet,
     visit: impl FnMut(SuitPlan, Structure, &[Tile], u8, bool),
 ) {
-    let mut all = *view.concealed;
-    for m in view.melds {
-        m.add_to(&mut all);
+    let all = with_melds(held(view.concealed), view.melds);
+    enumerate_targets(
+        view,
+        rules,
+        all[3],
+        Wide::near(&[longest_suit(&all)]),
+        visit,
+    );
+}
+
+/// The tiles of each suit and of the honours, `held` in hand and melded.
+fn with_melds(held: [usize; 4], melds: &[Meld]) -> [usize; 4] {
+    let mut all = held;
+    for m in melds {
+        all[m.tile.index() as usize / 9] += if m.kind == MeldKind::Kong { 4 } else { 3 };
     }
-    let best_suit = Suit::ALL
+    all
+}
+
+/// The suit with the most tiles, melds included in `all` (the last of equals).
+fn longest_suit(all: &[usize; 4]) -> Suit {
+    let suits = Suit::ALL.into_iter();
+    suits.max_by_key(|&s| all[s as usize]).expect("three suits")
+}
+
+/// A plan that the hand's melds fit, as [`for_each_target`] gives it.
+#[derive(Clone, Copy)]
+struct Listed {
+    plan: SuitPlan,
+    structure: Structure,
+    /// Its scoring pungs, the `fixed` ones on the table first.
+    pungs: Tiles,
+    fixed: usize,
+    faan: u8,
+    limit: bool,
+}
+
+impl Listed {
+    /// The pungs that are not on the table yet.
+    fn to_make(&self) -> &[Tile] {
+        &self.pungs.as_slice()[self.fixed..]
+    }
+}
+
+const LIST_SLOTS: usize = 1 << 12;
+
+thread_local! {
+    /// The lists of plans met, in the place their key falls on ([`listed`]): a
+    /// list hangs on little of a hand, so the many hands of a search share a few.
+    static LISTS: RefCell<Vec<(u64, Rc<[Listed]>)>> =
+        RefCell::new(vec![(u64::MAX, Rc::new([])); LIST_SLOTS]);
+}
+
+/// The plans of [`for_each_target`] that the melds fit, were `suit` the longest;
+/// `honours` counts the honours held and melded.
+fn listed(view: &HandView, rules: &RuleSet, honours: usize, suit: Suit) -> Rc<[Listed]> {
+    // All that the list hangs on. Of the melds: the groups they lie in, the
+    // chows, the pungs and kongs, whether all are concealed, and the value
+    // honours among them; of the hand: the value honours held twice or more.
+    let mut melds = 0u64;
+    for m in view.melds {
+        let group = m.tile.index() as u64 / 9;
+        melds |= 1 << group | 16 << m.is_pung_like() as u64 | (!m.concealed as u64) << 6;
+    }
+    let winds = [Tile::wind(view.seat), Tile::wind(rules.prevailing_wind)];
+    let values = [Tile::WHITE, Tile::GREEN, Tile::RED]
         .into_iter()
-        .max_by_key(|&s| all.suit_counts(s).iter().map(|&c| c as u32).sum::<u32>())
-        .expect("three suits");
-    let suits = [best_suit];
-    let wide = Wide {
-        suits: &suits,
-        min_copies: 2,
-        chows_self_draw: false,
-    };
-    enumerate_targets(view, rules, &all, wide, visit);
+        .chain(winds);
+    let key = values.fold(melds, |k, t| {
+        k << 2 | (on_table(view.melds, t) as u64) << 1 | (view.concealed[t] >= 2) as u64
+    });
+    let key = [
+        (view.seat as u64, 2),
+        (rules.prevailing_wind as u64, 2),
+        (suit as u64, 2),
+        ((honours >= 7) as u64, 1),
+        (flower_faan(view, rules) as u64, 8),
+        (rules.min_faan as u64, 8),
+        (rules.faan_cap as u64, 8),
+    ]
+    .into_iter()
+    .fold(key, |k, (x, bits)| k << bits | x);
+    let slot = (key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) as usize % LIST_SLOTS;
+    LISTS.with_borrow_mut(|lists| {
+        let kept = &mut lists[slot];
+        if kept.0 != key {
+            *kept = (key, list(view, rules, honours, suit));
+        }
+        kept.1.clone()
+    })
+}
+
+/// [`listed`] worked out afresh.
+fn list(view: &HandView, rules: &RuleSet, honours: usize, suit: Suit) -> Rc<[Listed]> {
+    let mut out = Vec::new();
+    let suits = [suit];
+    let near = Wide::near(&suits);
+    enumerate_targets(
+        view,
+        rules,
+        honours,
+        near,
+        |plan, structure, pungs, faan, limit| {
+            if melds_fit(view.melds, plan, structure) {
+                let mut own = Tiles::new();
+                pungs.iter().for_each(|&t| own.push(t));
+                out.push(Listed {
+                    plan,
+                    structure,
+                    pungs: own,
+                    fixed: pungs.iter().filter(|&&t| on_table(view.melds, t)).count(),
+                    faan,
+                    limit,
+                });
+            }
+        },
+    );
+    out.into()
 }
 
 /// How far [`enumerate_targets`] looks beyond the nearest plans.
@@ -384,17 +581,27 @@ struct Wide<'s> {
     chows_self_draw: bool,
 }
 
-/// The shared body of [`for_each_target`] and [`for_each_route_target`]; `all`
-/// is the hand with its melds.
+impl<'s> Wide<'s> {
+    /// The nearest plans, with flushes in `suits`.
+    fn near(suits: &'s [Suit]) -> Wide<'s> {
+        Wide {
+            suits,
+            min_copies: 2,
+            chows_self_draw: false,
+        }
+    }
+}
+
+/// The shared body of [`for_each_target`] and [`for_each_route_target`];
+/// `honours` counts the honours held and melded.
 fn enumerate_targets(
     view: &HandView,
     rules: &RuleSet,
-    all: &TileCounts,
+    honours: usize,
     wide: Wide,
     mut visit: impl FnMut(SuitPlan, Structure, &[Tile], u8, bool),
 ) {
-    let honours: u32 = (27..34).map(|i| all.0[i] as u32).sum();
-    // On the stack: `faan_shanten` runs this hundreds of times per position.
+    // On the stack: the route bots run this hundreds of times per position.
     let mut plans = [SuitPlan::Mixed; 8];
     let mut len = 1;
     for flush in [SuitPlan::HalfFlush, SuitPlan::FullFlush] {
@@ -455,20 +662,17 @@ pub fn for_each_route_target(
     rules: &RuleSet,
     mut visit: impl FnMut(SuitPlan, Structure, &[Tile], u8, bool, i8),
 ) {
-    let mut all = *view.concealed;
-    for m in view.melds {
-        m.add_to(&mut all);
-    }
     let wide = Wide {
         suits: &Suit::ALL,
         min_copies: 1,
         chows_self_draw: true,
     };
     let mut plans = PlanShanten::new(view);
+    let all = with_melds(plans.held, view.melds);
     enumerate_targets(
         view,
         rules,
-        &all,
+        all[3],
         wide,
         |plan, structure, pungs, faan, limit| {
             if let Some(s) = plans.get(plan, structure, pungs) {
@@ -506,41 +710,110 @@ pub fn targets(view: &HandView, rules: &RuleSet) -> Vec<Target> {
 
 /// Faan-aware shanten of the hand (see the module docs).
 pub fn faan_shanten(view: &HandView, rules: &RuleSet) -> FaanShanten {
-    let mut plans = PlanShanten::new(view);
-    // The best target so far: shanten, plan, structure, pungs, faan, limit.
-    let mut best: Option<(i8, SuitPlan, Structure, Tiles, u8, bool)> = None;
-    for_each_target(view, rules, |plan, structure, pungs, faan, limit| {
-        let Some(s) = plans.get(plan, structure, pungs) else {
-            return;
-        };
-        let better = match &best {
-            None => true,
-            Some(b) => (s, std::cmp::Reverse(faan)) < (b.0, std::cmp::Reverse(b.4)),
-        };
-        if better {
-            let mut kept = Tiles::new();
-            for &t in pungs {
-                kept.push(t);
-            }
-            best = Some((s, plan, structure, kept, faan, limit));
-        }
-    });
-    match best {
+    match nearest(view, rules) {
         None => FaanShanten {
             shanten: UNREACHABLE,
             target: None,
         },
-        Some((shanten, plan, structure, pungs, faan, limit)) => FaanShanten {
+        Some((shanten, x)) => FaanShanten {
             shanten,
             target: Some(Target {
-                plan,
-                structure,
-                pungs: pungs.as_slice().to_vec(),
-                faan,
-                limit,
+                plan: x.plan,
+                structure: x.structure,
+                pungs: x.pungs.as_slice().to_vec(),
+                faan: x.faan,
+                limit: x.limit,
             }),
         },
     }
+}
+
+/// The two numbers of [`faan_shanten`]: the shanten and its target's faan (0
+/// without a target).
+pub fn faan_distance(view: &HandView, rules: &RuleSet) -> (i8, u8) {
+    nearest(view, rules).map_or((UNREACHABLE, 0), |(s, x)| (s, x.faan))
+}
+
+/// The nearest plan (smallest shanten, then highest faan, then first) and its
+/// shanten.
+fn nearest(view: &HandView, rules: &RuleSet) -> Option<(i8, Listed)> {
+    let mut plans = PlanShanten::new(view);
+    let all = with_melds(plans.held, view.melds);
+    let mut best: Option<(i8, Listed)> = None;
+    for x in listed(view, rules, all[3], longest_suit(&all)).iter() {
+        let Some(s) = plans.toward(x.plan, x.structure, x.to_make()) else {
+            continue;
+        };
+        if best.is_none_or(|(b, y)| s < b || s == b && x.faan > y.faan) {
+            best = Some((s, *x));
+        }
+    }
+    best
+}
+
+/// The tiles of `ask` (a bit for each tile index, a copy of each still unseen)
+/// that lower the hand's faan-aware shanten `base` ([`faan_shanten`]'s) when
+/// they come in: [`faan_shanten`] of the hand with each of them, in less time.
+///
+/// One more tile never raises the shanten toward a plan and lowers it by one at
+/// the most. So of the plans listed without the tile, only those that stand at
+/// `base` can fall below it. The tile can also bring plans onto the list: a
+/// flush in the suit it makes the longest, a pung of its own with its second
+/// copy, honours only with the seventh honour.
+pub fn faan_lowering(view: &HandView, rules: &RuleSet, base: i8, ask: u64) -> u64 {
+    let hand = view.concealed;
+    let mut plans = PlanShanten::new(view);
+    let all = with_melds(plans.held, view.melds);
+    let mut low = 0u64;
+    // The honours that bring plans.
+    let winds = [Tile::wind(view.seat), Tile::wind(rules.prevailing_wind)];
+    let values = [Tile::WHITE, Tile::GREEN, Tile::RED]
+        .into_iter()
+        .chain(winds);
+    let bring = if all[3] == 6 {
+        HONOURS
+    } else {
+        let second = values.filter(|&t| hand[t] == 1);
+        second.fold(0, |m, t| m | 1 << t.index())
+    };
+    let mut asked = ask & bring;
+    while asked != 0 {
+        let i = asked.trailing_zeros();
+        asked &= asked - 1;
+        let mut more = *hand;
+        more.add(Tile::from_index(i as u8));
+        let with = HandView {
+            concealed: &more,
+            ..*view
+        };
+        low |= ((faan_distance(&with, rules).0 < base) as u64) << i;
+    }
+    let ask = ask & !bring;
+    let touch = touching(hand);
+    let longest = longest_suit(&all);
+    for x in listed(view, rules, all[3], longest).iter() {
+        if plans.toward(x.plan, x.structure, x.to_make()) == Some(base) {
+            low |= plans.lowered(x, base, ask & !low, touch);
+        }
+    }
+    for s in Suit::ALL {
+        let own = ask & 0x1FF << (9 * s as u32);
+        let grown = (all[s as usize] + 1, s as usize) > (all[longest as usize], longest as usize);
+        if s == longest || !grown || own & !low == 0 {
+            continue;
+        }
+        for x in listed(view, rules, all[3], s).iter() {
+            if !matches!(x.plan, SuitPlan::HalfFlush(_) | SuitPlan::FullFlush(_)) {
+                continue;
+            }
+            match plans.toward(x.plan, x.structure, x.to_make()) {
+                Some(v) if v < base => low |= own,
+                Some(v) if v == base => low |= plans.lowered(x, base, own & !low, touch),
+                _ => {}
+            }
+        }
+    }
+    low
 }
 
 /// [`faan_shanten`] as it was first written (one full [`standard_shanten`] per
@@ -625,7 +898,7 @@ mod tests {
         use rand::{Rng, SeedableRng};
         let mut rng = SmallRng::seed_from_u64(3);
         let mut seen_plans = std::collections::HashSet::new();
-        let mut pungs_planned = 0u32;
+        let (mut pungs_planned, mut lowering) = (0u32, 0u32);
         for case in 0..20_000 {
             let mut wall: Vec<Tile> = TileCounts::full_set().tiles();
             let mut melds = Vec::new();
@@ -706,11 +979,31 @@ mod tests {
                 unseen: &unseen,
             };
             let got = faan_shanten(&view, &rules);
+            let faan = got.target.as_ref().map_or(0, |t| t.faan);
+            assert_eq!(faan_distance(&view, &rules), (got.shanten, faan));
             assert_eq!(
                 got,
                 faan_shanten_reference(&view, &rules),
                 "case {case}: {concealed:?} {melds:?}"
             );
+            // Every tile that lowers it, against the hand with that tile.
+            let (mut ask, mut low) = (0u64, 0u64);
+            for t in Tile::all_kinds().filter(|&t| concealed[t] < 4 && unseen[t] > 0) {
+                let mut more = concealed;
+                more.add(t);
+                let with = HandView {
+                    concealed: &more,
+                    ..view
+                };
+                ask |= 1 << t.index();
+                low |= ((faan_shanten(&with, &rules).shanten < got.shanten) as u64) << t.index();
+            }
+            assert_eq!(
+                faan_lowering(&view, &rules, got.shanten, ask),
+                low,
+                "case {case}: {concealed:?} {melds:?}"
+            );
+            lowering += low.count_ones();
             if let Some(t) = &got.target {
                 seen_plans.insert(std::mem::discriminant(&t.plan));
                 pungs_planned += !t.pungs.is_empty() as u32;
@@ -719,6 +1012,7 @@ mod tests {
         // The cases reached every kind of plan and planned scoring pungs.
         assert_eq!(seen_plans.len(), 5, "plans reached: {}", seen_plans.len());
         assert!(pungs_planned > 1000, "{pungs_planned}");
+        assert!(lowering > 50_000, "{lowering}");
     }
 
     #[test]

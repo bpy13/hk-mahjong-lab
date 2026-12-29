@@ -9,8 +9,8 @@ pub mod target;
 
 pub use shanten::{orphans_shanten, shanten, standard_shanten, Minus, Structure, Swaps};
 pub use target::{
-    faan_shanten, for_each_route_target, target_shanten, targets, FaanShanten, HandView, SuitPlan,
-    Target, UNREACHABLE,
+    faan_distance, faan_lowering, faan_shanten, for_each_route_target, target_shanten, targets,
+    FaanShanten, HandView, SuitPlan, Target, UNREACHABLE,
 };
 
 use mahjong_hk::RuleSet;

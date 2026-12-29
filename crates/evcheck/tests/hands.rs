@@ -1335,6 +1335,131 @@ fn three_hands_lie_together_as_often_as_counting_says() {
     }
 }
 
+/// [`join`] with every triple weighed by itself, in the same order.
+fn join_one_by_one(
+    unseen: &TileCounts,
+    pops: [&[Line]; 3],
+    weights: [&[f64]; 3],
+    count: usize,
+    rng: &mut ChaCha8Rng,
+) -> Option<(Vec<[usize; 3]>, f64)> {
+    let lf: [f64; 5] = std::array::from_fn(ln_fact);
+    let r = unseen.0.map(|c| usize::from(c).min(4));
+    let cap: f64 = r.iter().map(|&x| lf[x]).sum();
+    let held = |s: usize, i: usize, k: usize| usize::from(pops[s][i].hand.0[k]);
+    let own = |s: usize, i: usize| -> Option<f64> {
+        let mut w = -cap;
+        for (k, &r) in r.iter().enumerate() {
+            w += lf[r.checked_sub(held(s, i, k))?];
+        }
+        let top = weights[s].iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        Some(weights[s].get(i).map_or(w, |x| w + x - top))
+    };
+    let weigh = |i: usize, j: usize, k3: usize| -> Option<f64> {
+        let mut left = r;
+        for (k, l) in left.iter_mut().enumerate() {
+            *l = l.checked_sub(held(0, i, k) + held(1, j, k))?;
+        }
+        let mut w = own(0, i)? + own(1, j)? + cap - left.iter().map(|&x| lf[x]).sum::<f64>();
+        w += own(2, k3)?;
+        for (k, &l) in left.iter().enumerate() {
+            w += lf[l] - lf[l.checked_sub(held(2, k3, k))?];
+        }
+        Some(w)
+    };
+    let n = pops.map(<[Line]>::len);
+    let row = |i, j| (0..n[2]).map(move |k3| weigh(i, j, k3).map_or(0.0, f64::exp));
+    let first: Vec<f64> = (0..n[0])
+        .map(|i| (0..n[1]).flat_map(|j| row(i, j)).fold(0.0, |s, w| s + w))
+        .collect();
+    let all = (0..n[0]).flat_map(|i| (0..n[1]).flat_map(move |j| row(i, j)));
+    let squares = all.fold(0.0, |s, w| s + w * w);
+    let sum = first.iter().fold(0.0, |s, w| s + w);
+    if sum <= 0.0 {
+        return None;
+    }
+    let draw = |w: &[f64], rng: &mut ChaCha8Rng| {
+        let mut x = rng.gen::<f64>() * w.iter().sum::<f64>();
+        let mut last = 0;
+        for (i, &wi) in w.iter().enumerate().filter(|(_, &wi)| wi > 0.0) {
+            last = i;
+            if x < wi {
+                break;
+            }
+            x -= wi;
+        }
+        last
+    };
+    let picks = (0..count).map(|_| {
+        let i = draw(&first, rng);
+        let second: Vec<f64> = (0..n[1]).map(|j| row(i, j).sum()).collect();
+        let j = draw(&second, rng);
+        [i, j, draw(&row(i, j).collect::<Vec<f64>>(), rng)]
+    });
+    Some((picks.collect(), sum * sum / squares))
+}
+
+#[test]
+fn a_join_gives_what_weighing_every_triple_by_itself_gives() {
+    // `join` settles all lines of the third seat together, 64 to a word of bits.
+    // The triples drawn and their effective number must stay those of the plain
+    // way, bit for bit: with fewer and with more than 64 lines, with lines that
+    // hold more of a kind than there is, with lines of no weight, and when
+    // nothing fits.
+    let mut rng = ChaCha8Rng::seed_from_u64(12);
+    let (mut none, mut some, mut partly) = (0, 0, 0);
+    for case in 0..48u64 {
+        // Every tenth case leaves no tile at all.
+        let mut unseen = TileCounts::new();
+        if case % 10 != 9 {
+            unseen.0.iter_mut().for_each(|c| *c = rng.gen_range(0..=4));
+        }
+        let size = [1, 4, 7, 10][case as usize % 4];
+        let pops: [Vec<Line>; 3] = [9, 8, [5, 64, 65, 130][case as usize / 4 % 4]].map(|n| {
+            let draw = |rng: &mut ChaCha8Rng| {
+                let mut hand = TileCounts::new();
+                while hand.total() < size {
+                    let k = rng.gen_range(0..NUM_KINDS);
+                    // Now and then a line holds what is not there.
+                    if hand.0[k] < unseen.0[k] || hand.0[k] < 4 && rng.gen_bool(0.02) {
+                        hand.0[k] += 1;
+                    }
+                }
+                line(hand)
+            };
+            (0..n).map(|_| draw(&mut rng)).collect()
+        });
+        let weights: [Vec<f64>; 3] = std::array::from_fn(|s| match (case + s as u64) % 3 {
+            0 => Vec::new(),
+            _ => (0..pops[s].len())
+                .map(|i| match rng.gen_range(0..8) {
+                    0 if i > 0 => f64::NEG_INFINITY,
+                    _ => rng.gen_range(-6.0..6.0),
+                })
+                .collect(),
+        });
+        let pops = pops.each_ref().map(Vec::as_slice);
+        let weights = weights.each_ref().map(Vec::as_slice);
+        let mut two = [rng.clone(), rng.clone()];
+        let got = join(&unseen, pops, weights, 8, &mut two[0]);
+        let want = join_one_by_one(&unseen, pops, weights, 8, &mut two[1]);
+        match (got, want) {
+            (None, None) => none += 1,
+            (Some((got, spread)), Some((want, plain))) => {
+                assert_eq!(got, want, "case {case}");
+                assert_eq!(spread.to_bits(), plain.to_bits(), "case {case}");
+                some += 1;
+                partly += usize::from(spread > 20.0);
+            }
+            _ => panic!("case {case}: only one way finds a triple"),
+        }
+    }
+    assert!(
+        none > 0 && some > 20 && partly > 5,
+        "{none} {some} {partly}"
+    );
+}
+
 #[test]
 fn a_carried_line_weighs_what_the_replay_says() {
     // Lines kept from one choice of the player to the next (`Seat::carry`)

@@ -56,6 +56,7 @@ use crate::features::{
     PASSED_SCALARS, PLANES, REST_LEN, STATE_LEN, SUIT_LEN,
 };
 use mahjong_tiles::NUM_KINDS;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -256,17 +257,34 @@ fn tile<const R: usize, const O: usize>(
     finish(&lanes, &xr, &wo)
 }
 
-/// Four-lane vectors: SSE on x86-64 without AVX, SIMD128 in WebAssembly.
-#[cfg(all(target_arch = "x86_64", not(target_feature = "avx")))]
+/// Four-lane vectors: SSE on x86-64, SIMD128 in WebAssembly, arrays elsewhere.
+#[cfg(target_arch = "x86_64")]
 mod lane4 {
     use std::arch::x86_64::{
-        __m128, _mm_add_ps, _mm_loadu_ps, _mm_mul_ps, _mm_setzero_ps, _mm_storeu_ps,
+        __m128, _mm_add_ps, _mm_cmpneq_ps, _mm_loadu_ps, _mm_movemask_ps, _mm_mul_ps, _mm_set1_ps,
+        _mm_setzero_ps, _mm_storeu_ps,
     };
     pub type V = __m128;
     #[inline(always)]
     pub fn zero() -> V {
         // SAFETY: SSE is part of x86-64.
         unsafe { _mm_setzero_ps() }
+    }
+    #[inline(always)]
+    pub fn splat(v: f32) -> V {
+        // SAFETY: SSE is part of x86-64.
+        unsafe { _mm_set1_ps(v) }
+    }
+    #[inline(always)]
+    pub fn add(a: V, b: V) -> V {
+        // SAFETY: SSE is part of x86-64.
+        unsafe { _mm_add_ps(a, b) }
+    }
+    /// Bit `i` is set when lane `i` is not zero.
+    #[inline(always)]
+    pub fn nonzero(v: V) -> u32 {
+        // SAFETY: SSE is part of x86-64.
+        unsafe { _mm_movemask_ps(_mm_cmpneq_ps(v, _mm_setzero_ps())) as u32 }
     }
     /// # Safety
     /// `p` must be valid for reading four floats.
@@ -289,11 +307,26 @@ mod lane4 {
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 mod lane4 {
-    use std::arch::wasm32::{f32x4_add, f32x4_mul, f32x4_splat, v128, v128_store};
+    use std::arch::wasm32::{
+        f32x4_add, f32x4_mul, f32x4_ne, f32x4_splat, i32x4_bitmask, v128, v128_store,
+    };
     pub type V = v128;
     #[inline(always)]
     pub fn zero() -> V {
         f32x4_splat(0.0)
+    }
+    #[inline(always)]
+    pub fn splat(v: f32) -> V {
+        f32x4_splat(v)
+    }
+    #[inline(always)]
+    pub fn add(a: V, b: V) -> V {
+        f32x4_add(a, b)
+    }
+    /// Bit `i` is set when lane `i` is not zero.
+    #[inline(always)]
+    pub fn nonzero(v: V) -> u32 {
+        u32::from(i32x4_bitmask(f32x4_ne(v, f32x4_splat(0.0))))
     }
     /// # Safety
     /// `p` must be valid for reading four floats.
@@ -310,6 +343,45 @@ mod lane4 {
         assert!(out.len() >= 4);
         // SAFETY: `out` holds at least four floats.
         unsafe { v128_store(out.as_mut_ptr() as *mut v128, v) }
+    }
+}
+
+#[cfg(not(any(
+    target_arch = "x86_64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+)))]
+mod lane4 {
+    pub type V = [f32; 4];
+    #[inline(always)]
+    pub fn zero() -> V {
+        [0.0; 4]
+    }
+    #[inline(always)]
+    pub fn splat(v: f32) -> V {
+        [v; 4]
+    }
+    #[inline(always)]
+    pub fn add(a: V, b: V) -> V {
+        std::array::from_fn(|i| a[i] + b[i])
+    }
+    /// Bit `i` is set when lane `i` is not zero.
+    #[inline(always)]
+    pub fn nonzero(v: V) -> u32 {
+        (0..4).map(|i| u32::from(v[i] != 0.0) << i).sum()
+    }
+    /// # Safety
+    /// `p` must be valid for reading four floats.
+    #[inline(always)]
+    pub unsafe fn load(p: *const f32) -> V {
+        unsafe { std::ptr::read_unaligned(p as *const V) }
+    }
+    #[inline(always)]
+    pub fn mul_add(acc: V, a: V, b: V) -> V {
+        std::array::from_fn(|i| acc[i] + a[i] * b[i])
+    }
+    #[inline(always)]
+    pub fn store(v: V, out: &mut [f32]) {
+        out[..4].copy_from_slice(&v);
     }
 }
 
@@ -425,22 +497,446 @@ impl Dense {
         y
     }
 
-    /// [`Self::apply`] in register tiles ([`product`]): the same numbers, bit
-    /// for bit, with each chunk of `x` loaded once for several outputs.
-    pub(crate) fn apply_tiled(&self, x: &[f32], y: &mut [f32], relu: bool) {
-        debug_assert_eq!(x.len(), self.inp);
-        let y = &mut y[..self.out];
-        product::<1, TILE_OUTS>(x, &[0], self.inp, (&self.w, &self.b), y, relu);
+    /// The layer with its weights turned.
+    pub(crate) fn turned(&self) -> Turned {
+        Turned::of(&self.w, &self.b)
     }
 }
 
 impl Conv {
-    /// [`Self::apply`] in register tiles ([`product`]): the same numbers, bit
-    /// for bit. `at[i]` is where position `i`'s window starts in `padded`,
-    /// `i` times the layer's inputs.
-    pub(crate) fn apply_tiled(&self, padded: &[f32], at: &[usize], y: &mut [f32]) {
-        let (n, y) = (self.k * self.inp, &mut y[..at.len() * self.out]);
-        product::<TILE_ROWS, TILE_OUTS>(padded, at, n, (&self.w, &self.b), y, false);
+    /// The layer with its weights turned: the inputs are one position's window.
+    pub(crate) fn turned(&self) -> Turned {
+        Turned::of(&self.w, &self.b)
+    }
+}
+
+/// The ReLU as a comparison, which every target turns into vector code
+/// (`f32::max` is not one instruction in WebAssembly). The same number as
+/// `v.max(0.0)` but for the sign of a zero, which no sum here shows.
+#[inline(always)]
+pub(crate) fn relu(v: f32) -> f32 {
+    if v > 0.0 {
+        v
+    } else {
+        0.0
+    }
+}
+
+/// The sums of [`dot`] over `n` numbers: its eight lanes, then the tail past the
+/// last whole chunk of eight. Sum `k` takes [`terms`]`(n, k)` of them.
+const SUMS: usize = 9;
+
+/// How many of `n` numbers go to sum `k` of [`dot`]'s nine ([`SUMS`]).
+fn terms(n: usize, k: usize) -> usize {
+    if k < 8 {
+        n / 8
+    } else {
+        n % 8
+    }
+}
+
+/// The places of the numbers that go to sum `k`, in its order.
+fn places(n: usize, k: usize) -> impl Iterator<Item = usize> {
+    let (from, step) = if k < 8 { (k, 8) } else { (n / 8 * 8, 1) };
+    (0..terms(n, k)).map(move |t| from + step * t)
+}
+
+/// A layer whose weights are turned: one input's weights for a block of outputs
+/// lie together, so a block's sums stay in registers while the inputs go by,
+/// and the inputs stand in the order in which [`dot`]'s sums take them. Every
+/// output adds the same products to the same sums as [`dot`], in the same order,
+/// so it is bit for bit [`Dense::apply`]'s (or [`Conv::apply`]'s for one
+/// position).
+#[derive(Debug)]
+pub(crate) struct Turned {
+    inp: usize,
+    /// `[block][sum][input of the sum][output of the block]`, the last block
+    /// filled up to whole vectors of four with zeros ([`blocks`]).
+    w: Vec<f32>,
+    b: Vec<f32>,
+}
+
+/// The blocks of `out` outputs: where each starts and its vectors of four.
+fn blocks(out: usize) -> impl Iterator<Item = (usize, usize)> {
+    let mut from = 0;
+    std::iter::from_fn(move || {
+        let vectors = match out.saturating_sub(from).div_ceil(4) {
+            0 => return None,
+            6 | 12 => 6,
+            8.. => 8,
+            4.. => 4,
+            _ => 1,
+        };
+        from += 4 * vectors;
+        Some((from - 4 * vectors, vectors))
+    })
+}
+
+/// Calls `$f::<Q>` with the arguments for each block of a layer's outputs.
+macro_rules! each_block {
+    ($self:ident.$f:ident($($arg:expr),*)) => {
+        for (from, vectors) in blocks($self.b.len()) {
+            match vectors {
+                8 => $self.$f::<8>(from, $($arg),*),
+                6 => $self.$f::<6>(from, $($arg),*),
+                4 => $self.$f::<4>(from, $($arg),*),
+                _ => $self.$f::<1>(from, $($arg),*),
+            }
+        }
+    };
+}
+
+impl Turned {
+    /// `w`: a layer's weights, `[output][input]`; `b`: its biases.
+    fn of(w: &[f32], b: &[f32]) -> Turned {
+        let (out, inp) = (b.len(), w.len() / b.len());
+        let mut turned = Vec::with_capacity(out.next_multiple_of(4) * inp);
+        for (from, vectors) in blocks(out) {
+            for j in (0..SUMS).flat_map(|k| places(inp, k)) {
+                let of = |o: usize| if o < out { w[o * inp + j] } else { 0.0 };
+                turned.extend((from..from + 4 * vectors).map(of));
+            }
+        }
+        Turned {
+            inp,
+            w: turned,
+            b: b.to_vec(),
+        }
+    }
+
+    /// The layer's outputs before any ReLU. `x`: its inputs from input `at` on;
+    /// the others are zeros. Where some are left out, `at` and the length of `x`
+    /// must be whole chunks of eight.
+    #[inline]
+    pub(crate) fn apply(&self, x: &[f32], at: usize, y: &mut [f32]) {
+        assert!(at + x.len() <= self.inp, "a layer's inputs");
+        assert!(x.len() == self.inp || (at % 8 == 0 && x.len() % 8 == 0));
+        each_block!(self.apply_block(x, at, y));
+    }
+
+    /// [`Self::apply`] for the `Q` vectors of outputs from `from` on.
+    #[inline(always)]
+    fn apply_block<const Q: usize>(&self, from: usize, x: &[f32], at: usize, y: &mut [f32]) {
+        use lane4::{add, load, mul_add, splat, zero, V};
+        let w = &self.w[from * self.inp..(from + 4 * Q) * self.inp];
+        // Adds the products of the number `j` of `x`, whose weights are the
+        // `i`th of the block's.
+        let one = |acc: &mut [V; Q], i: usize, j: usize| {
+            debug_assert!(i < self.inp && j < x.len());
+            // SAFETY: `apply` checks that every number of `x` is one of the
+            // layer's inputs; `w` holds `4 * Q` floats for each of them.
+            let v = splat(unsafe { *x.get_unchecked(j) });
+            for (q, a) in acc.iter_mut().enumerate() {
+                // SAFETY: as above.
+                *a = mul_add(*a, unsafe { load(w.as_ptr().add(4 * (i * Q + q))) }, v);
+            }
+        };
+        let (each, whole) = (self.inp / 8, x.len() / 8);
+        let mut total = [zero(); Q];
+        for k in 0..8 {
+            let mut acc = [zero(); Q];
+            for t in 0..whole {
+                one(&mut acc, k * each + at / 8 + t, 8 * t + k);
+            }
+            for (t, a) in total.iter_mut().zip(acc) {
+                *t = add(*t, a);
+            }
+        }
+        if x.len() % 8 > 0 {
+            let mut acc = [zero(); Q];
+            for j in 8 * whole..x.len() {
+                one(&mut acc, j, j);
+            }
+            for (t, a) in total.iter_mut().zip(acc) {
+                *t = add(*t, a);
+            }
+        }
+        self.end(from, &total, y);
+    }
+
+    /// Adds the bias to a block's sums: the outputs from `from` on.
+    #[inline(always)]
+    fn end<const Q: usize>(&self, from: usize, total: &[lane4::V; Q], y: &mut [f32]) {
+        let mut sums = [[0.0f32; 4]; Q];
+        for (s, &t) in sums.iter_mut().zip(total) {
+            lane4::store(t, s);
+        }
+        let (y, b) = (&mut y[from..self.b.len()], &self.b[from..]);
+        for ((y, b), s) in y.iter_mut().zip(b).zip(sums.as_flattened()) {
+            *y = b + s;
+        }
+    }
+}
+
+/// Rows of numbers without their zeros. The other numbers stand under the sum
+/// of [`dot`]'s that takes them, row after row and in each row's order, so the
+/// rows a window covers lie together.
+#[derive(Debug, Clone)]
+struct Lists {
+    rows: usize,
+    /// Numbers in a row, zeros included.
+    n: usize,
+    /// For each sum, where each row starts in `at` and where the last one ends.
+    start: Vec<u32>,
+    /// Where each number stands among all the rows' numbers of its sum, zeros
+    /// included, and the number.
+    at: Vec<(u32, f32)>,
+    /// What [`Self::push`] got since the last [`Self::sort`]: a place in
+    /// `start`, then an entry of `at`.
+    found: Vec<(u32, u32, f32)>,
+}
+
+impl Lists {
+    /// Lists for `rows` rows of `n` numbers.
+    fn new(rows: usize, n: usize) -> Lists {
+        Lists {
+            rows,
+            n,
+            start: vec![0; SUMS * (rows + 1)],
+            at: Vec::new(),
+            found: Vec::new(),
+        }
+    }
+
+    /// Lists `x`, the rows one after another. No branch asks whether a number is
+    /// zero: it is written, and the next one of its sum goes over it.
+    fn fill(&mut self, x: &[f32]) {
+        let (n, each) = (self.n, self.n / 8);
+        assert_eq!(x.len(), self.rows * n);
+        // A sum's list has a part of `at` to itself, one place longer than its
+        // numbers for the write past the last one.
+        let part = self.rows * each + 1;
+        self.at.resize(8 * part + self.rows * (n % 8) + 1, (0, 0.0));
+        let at = &mut self.at[..];
+        let mut to: [usize; SUMS] = std::array::from_fn(|k| k * part);
+        let mut mark = |row: usize, to: &[usize; SUMS]| {
+            for (start, &to) in self.start.chunks_exact_mut(self.rows + 1).zip(to) {
+                start[row] = to as u32;
+            }
+        };
+        for (row, x) in x.chunks_exact(n).enumerate() {
+            mark(row, &to);
+            let (lanes, tail) = x.split_at(8 * each);
+            for (t, x) in lanes.chunks_exact(8).enumerate() {
+                let stand = (row * each + t) as u32;
+                for (to, v) in to.iter_mut().zip(x) {
+                    // SAFETY: each chunk moves a sum on by one place at most, so
+                    // it stays inside its part of `at`.
+                    *unsafe { at.get_unchecked_mut(*to) } = (stand, *v);
+                    *to += usize::from(v.to_bits() << 1 != 0);
+                }
+            }
+            for (t, v) in tail.iter().enumerate() {
+                at[to[8]] = ((row * tail.len() + t) as u32, *v);
+                to[8] += usize::from(v.to_bits() << 1 != 0);
+            }
+        }
+        mark(self.rows, &to);
+    }
+
+    /// Takes one number of a row; a row's numbers come in the order of their
+    /// places. [`Self::sort`] ends the lists.
+    fn push(&mut self, row: usize, place: usize, v: f32) {
+        let whole = self.n / 8 * 8;
+        let (k, place) = if place < whole {
+            (place % 8, place / 8)
+        } else {
+            (8, place - whole)
+        };
+        let slot = k * (self.rows + 1) + row;
+        let stand = row * terms(self.n, k) + place;
+        self.found.push((slot as u32, stand as u32, v));
+    }
+
+    /// The lists of what [`Self::push`] got: a counting sort.
+    fn sort(&mut self) {
+        self.start.fill(0);
+        for &(slot, ..) in &self.found {
+            self.start[slot as usize] += 1;
+        }
+        let mut end = 0;
+        for start in &mut self.start {
+            end += *start;
+            *start = end;
+        }
+        if self.at.len() < self.found.len() {
+            self.at.resize(self.found.len(), (0, 0.0));
+        }
+        for &(slot, stand, v) in self.found.iter().rev() {
+            let start = &mut self.start[slot as usize];
+            *start -= 1;
+            self.at[*start as usize] = (stand, v);
+        }
+        self.found.clear();
+    }
+
+    /// The first `inputs` of the `kept` lists, for `rows` rows of `n` numbers.
+    fn set(kept: &mut Vec<Lists>, inputs: usize, rows: usize, n: usize) -> &mut [Lists] {
+        kept.resize_with(inputs.max(kept.len()), || Lists::new(rows, n));
+        let lists = &mut kept[..inputs];
+        for l in lists.iter_mut() {
+            (l.rows, l.n) = (rows, n);
+            l.start.resize(SUMS * (rows + 1), 0);
+        }
+        lists
+    }
+
+    /// The numbers of the sum `k` in `rows` rows from `first` on.
+    #[inline(always)]
+    fn of(&self, k: usize, first: usize, rows: usize) -> &[(u32, f32)] {
+        let start = &self.start[k * (self.rows + 1) + first..][..rows + 1];
+        &self.at[start[0] as usize..start[rows] as usize]
+    }
+}
+
+/// Bit `i` is set when number `i` of `xs` (at most 64) is not zero.
+fn nonzero_bits(xs: &[f32]) -> u64 {
+    let fours = xs.chunks_exact(4);
+    let rest = fours.remainder();
+    let mut set = 0u64;
+    for (i, four) in fours.enumerate() {
+        // SAFETY: `four` holds four floats.
+        set |= u64::from(lane4::nonzero(unsafe { lane4::load(four.as_ptr()) })) << (4 * i);
+    }
+    for (i, &v) in rest.iter().enumerate() {
+        set |= u64::from(v != 0.0) << (xs.len() - rest.len() + i);
+    }
+    set
+}
+
+/// The set bits, lowest first.
+fn ones(mut set: u64) -> impl Iterator<Item = usize> {
+    std::iter::from_fn(move || {
+        let i = set.trailing_zeros() as usize;
+        (set != 0).then(|| {
+            set &= set - 1;
+            i
+        })
+    })
+}
+
+/// The rows one output row of a layer reads, side by side: `rows` of them from
+/// `first` on, the first at input `at` times a row's length.
+#[derive(Debug, Clone, Copy)]
+struct Window {
+    first: usize,
+    rows: usize,
+    at: usize,
+}
+
+/// The windows of a convolution with kernel `k` over `suits` suits' cells: a
+/// place past a suit's end holds zeros, so no row stands for it.
+fn windows(suits: usize, k: usize) -> Vec<Window> {
+    let pad = k / 2;
+    let of = |i: usize| {
+        let at = pad.saturating_sub(i);
+        Window {
+            first: i + at - pad,
+            rows: k.min(SUIT_LEN + pad - i) - at,
+            at,
+        }
+    };
+    let suit = |s: usize| {
+        (0..SUIT_LEN).map(of).map(move |w| Window {
+            first: s * SUIT_LEN + w.first,
+            ..w
+        })
+    };
+    (0..suits).flat_map(suit).collect()
+}
+
+/// The window of a layer that reads one row.
+const WHOLE: [Window; 1] = [Window {
+    first: 0,
+    rows: 1,
+    at: 0,
+}];
+
+impl Turned {
+    /// [`Self::apply`] for each of `windows` over the listed rows of several
+    /// inputs, the outputs one after another in `y`: the same numbers with the
+    /// zeros' products left out, bit for bit when every weight is finite. A row
+    /// that is not all the layer reads must be whole chunks of eight, so that a
+    /// number's lane is its lane in the row. `totals` is scratch space.
+    ///
+    /// A zero input adds a zero to one of [`dot`]'s sums. A lane starts at +0
+    /// and never turns into -0 (two terms give -0 only when both are -0), so
+    /// that zero changes no bit of it, whatever its sign. A tail may differ in
+    /// the sign of a zero, which changes nothing when it is added to the lanes'
+    /// sum, never -0 either.
+    fn listed(
+        &self,
+        inputs: &[Lists],
+        windows: &[Window],
+        totals: &mut Vec<lane4::V>,
+        y: &mut [f32],
+    ) {
+        for lists in inputs {
+            assert_eq!(lists.n, inputs[0].n, "the inputs' rows");
+            for w in windows {
+                assert!(w.first + w.rows <= lists.rows, "a window's rows");
+                assert!((w.at + w.rows) * lists.n <= self.inp, "a layer's inputs");
+                // A row with a tail must be all that the layer reads: then both
+                // have the same tail.
+                assert!(lists.n % 8 == 0 || lists.n == self.inp, "a row's tail");
+            }
+        }
+        assert_eq!(y.len(), inputs.len() * windows.len() * self.b.len());
+        each_block!(self.listed_block(inputs, windows, totals, y));
+    }
+
+    /// [`Self::listed`] for the `Q` vectors of outputs from `from` on. All
+    /// windows of all inputs follow each other for one sum: its weights are few
+    /// enough to stay in the fastest memory, and the layer's are fetched once
+    /// for all inputs.
+    #[inline(always)]
+    fn listed_block<const Q: usize>(
+        &self,
+        from: usize,
+        inputs: &[Lists],
+        windows: &[Window],
+        totals: &mut Vec<lane4::V>,
+        y: &mut [f32],
+    ) {
+        use lane4::{add, load, mul_add, splat, zero};
+        let mut w = &self.w[from * self.inp..(from + 4 * Q) * self.inp];
+        totals.clear();
+        totals.resize(inputs.len() * windows.len() * Q, zero());
+        let (totals, _) = totals.as_chunks_mut::<Q>();
+        for k in 0..SUMS {
+            let (own, rest) = w.split_at(terms(self.inp, k) * 4 * Q);
+            w = rest;
+            let of = terms(inputs[0].n, k);
+            if of == 0 {
+                continue;
+            }
+            for (lists, totals) in inputs.iter().zip(totals.chunks_exact_mut(windows.len())) {
+                for (win, total) in windows.iter().zip(totals) {
+                    let mut acc = [zero(); Q];
+                    // A number stands `first * of` places further among the
+                    // rows than among the window's, which start at `at * of`.
+                    let base = own.as_ptr().wrapping_add(4 * Q * win.at * of);
+                    let base = base.wrapping_sub(4 * Q * win.first * of);
+                    for &(j, v) in lists.of(k, win.first, win.rows) {
+                        let (wj, v) = (base.wrapping_add(4 * Q * j as usize), splat(v));
+                        for (q, a) in acc.iter_mut().enumerate() {
+                            // SAFETY: the number is one of the window's rows',
+                            // so its place among the sum's inputs is below
+                            // `(at + rows) * of`, at most the inputs of this sum
+                            // (`listed` checks it): `own` holds `4 * Q` floats
+                            // for each of them.
+                            *a = mul_add(*a, unsafe { load(wj.add(4 * q)) }, v);
+                        }
+                    }
+                    for (t, a) in total.iter_mut().zip(acc) {
+                        *t = add(*t, a);
+                    }
+                }
+            }
+        }
+        for (total, y) in totals.iter().zip(y.chunks_exact_mut(self.b.len())) {
+            self.end(from, total, y);
+        }
     }
 }
 
@@ -451,95 +947,59 @@ struct Block {
     conv2: Conv,
 }
 
-/// Whether [`SuitCnn::forward_batch`] reads its first layers from the inputs'
-/// nonzero entries ([`sparse_first`]).
+/// Whether [`SuitCnn::forward_batch`] leaves out the zeros ([`skip_zeros`]).
 static SPARSE: AtomicBool = AtomicBool::new(false);
 
-/// Turns the sparse first layers of [`SuitCnn::forward_batch`] on or off for the
-/// whole process (off at the start). An input row is mostly zeros, and the two
-/// layers that read it are most of a small network's arithmetic; the outputs
-/// are the same either way, bit for bit ([`SuitCnn::forward_tiled_with`]).
-pub fn sparse_first(on: bool) {
+/// Lets [`SuitCnn::forward_batch`] leave out every product by a zero, or not,
+/// for the whole process (off at the start). An input row is mostly zeros, and
+/// so is much of what a large network's layers read after their ReLUs; the
+/// outputs are the same either way, bit for bit
+/// ([`SuitCnn::forward_tiled_with`]). The network keeps a second copy of its
+/// weights for it, turned.
+pub fn skip_zeros(on: bool) {
     SPARSE.store(on, Ordering::Relaxed);
 }
 
-/// The weights of the two layers that read the input, turned so that one
-/// input's weights lie together: `honour1` and the stem.
+/// The working memory of [`SuitCnn::forward_sparse`].
+#[derive(Default)]
+struct Desk {
+    lists: [Vec<Lists>; 6],
+    numbers: Vec<f32>,
+    totals: Vec<lane4::V>,
+}
+
+thread_local! {
+    /// A thread keeps it between calls: to ask for it anew each time costs a few
+    /// per cent of a pass in WebAssembly.
+    static DESK: RefCell<Desk> = RefCell::default();
+}
+
+/// Every layer with its weights turned, for [`SuitCnn::forward_sparse`].
 #[derive(Debug)]
-struct First {
-    /// `honour1`'s weights, `[input][output]`.
-    honour: Vec<f32>,
-    /// The stem's weights, `[tap × planes + plane][output]`.
-    stem: Vec<f32>,
+struct Sparse {
+    /// The convolutions' windows over an input's cells.
+    slide: Vec<Window>,
+    honour1: Turned,
+    honour2: Turned,
+    stem: Turned,
+    /// Each block's context layer and its two convolutions.
+    blocks: Vec<[Turned; 3]>,
+    merge: Turned,
+    zproj: Turned,
+    suit_policy: Turned,
+    honour_policy: Turned,
+    flush_target: Turned,
+    other_target: Turned,
+    value1: Turned,
+    value2: Turned,
 }
 
-impl First {
-    /// `None` if a weight is not finite: a zero input then still counts (zero
-    /// times infinity is not zero), and the layers must run densely.
-    fn of(honour1: &Dense, stem: &Conv) -> Option<First> {
-        if !honour1.w.iter().chain(&stem.w).all(|w| w.is_finite()) {
-            return None;
-        }
-        let turn = |w: &[f32], out: usize, n: usize| {
-            let mut t = vec![0.0f32; w.len()];
-            for o in 0..out {
-                for j in 0..n {
-                    t[j * out + o] = w[o * n + j];
-                }
-            }
-            t
-        };
-        Some(First {
-            honour: turn(&honour1.w, honour1.out, honour1.inp),
-            stem: turn(&stem.w, stem.out, stem.k * stem.inp),
-        })
-    }
-}
-
-/// Adds input `j`'s products (its value `v` times its weight for each output,
-/// `wt[j * out..]`) to the sums [`dot`] puts them in: lane `j % 8` for an input
-/// in a whole chunk of eight (`j < full`), else the tail. `acc` holds the eight
-/// lanes and then the tail, each of `out` sums.
-#[inline(always)]
-fn add_input(acc: &mut [f32], wt: &[f32], out: usize, full: usize, j: usize, v: f32) {
-    let lane = if j < full { j % 8 } else { 8 };
-    let sums = &mut acc[lane * out..(lane + 1) * out];
-    for (s, w) in sums.iter_mut().zip(&wt[j * out..(j + 1) * out]) {
-        *s += w * v;
-    }
-}
-
-/// The nonzero entries of `xs` (at most 64) as bits, worked out with no
-/// branch: bit `i` is set when `xs[i] != 0.0`.
-#[inline(always)]
-fn nonzero_bits(xs: &[f32]) -> u64 {
-    debug_assert!(xs.len() <= 64);
-    let mut set = 0u64;
-    for (i, &v) in xs.iter().enumerate() {
-        set |= ((v != 0.0) as u64) << i;
-    }
-    set
-}
-
-/// The end of [`dot`]'s sum for each output, from [`add_input`]'s sums: the
-/// eight lanes in order, then the tail, then the bias and the ReLU, as
-/// [`product`] ends.
-#[inline(always)]
-fn finish_sparse(acc: &[f32], b: &[f32], y: &mut [f32]) {
-    let out = b.len();
-    let (lanes, tail) = acc.split_at(8 * out);
-    // Each output's lanes are added in order from where a sum of `f32`s
-    // starts, as `dot`'s `acc.iter().sum()` adds them; whole lanes at a time.
-    let y = &mut y[..out];
-    y.fill(std::iter::empty::<f32>().sum());
-    for lane in lanes.chunks_exact(out) {
-        for (s, &a) in y.iter_mut().zip(lane) {
-            *s += a;
-        }
-    }
-    for ((s, &t), &b) in y.iter_mut().zip(&tail[..out]).zip(b) {
-        *s = (b + (*s + t)).max(0.0);
-    }
+/// The outputs a batched pass is asked for. The others may stand at zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asked {
+    All,
+    Policy,
+    Value,
 }
 
 /// A loaded suit-shared CNN.
@@ -566,9 +1026,9 @@ pub struct SuitCnn {
     other_target: Dense,
     value1: Dense,
     value2: Dense,
-    /// The first layers' weights by input ([`Self::first_sparse`]), turned when
-    /// first asked for; `None` if one is not finite.
-    first: OnceLock<Option<First>>,
+    /// The layers of [`Self::forward_sparse`], turned when first asked for;
+    /// `None` if that pass cannot run.
+    turned: OnceLock<Option<Box<Sparse>>>,
 }
 
 /// The tensors of a file that no layer has read yet.
@@ -763,7 +1223,7 @@ impl SuitCnn {
             other_target: t.dense("other_target", 9, m)?,
             value1: t.dense("value1", vh, m)?,
             value2: t.dense("value2", VALUE_LEN, vh)?,
-            first: OnceLock::new(),
+            turned: OnceLock::new(),
         };
         Ok((net, t, hp))
     }
@@ -821,116 +1281,231 @@ impl SuitCnn {
         (suits, rest)
     }
 
-    /// Whether the sparse first layers can run ([`sparse_first`]): every weight
-    /// of the two layers is finite.
+    /// Whether the pass that leaves out the zeros can run ([`skip_zeros`]):
+    /// every weight is finite (zero times infinity is not zero), and a cell's
+    /// planes and channels are whole chunks of eight ([`Turned::listed`]).
     #[doc(hidden)]
     pub fn sparse_ready(&self) -> bool {
-        self.first().is_some()
+        self.sparse().is_some()
     }
 
-    /// The first layers' weights by input, turned at the first call.
-    fn first(&self) -> Option<&First> {
-        self.first
-            .get_or_init(|| First::of(&self.honour1, &self.stem))
-            .as_ref()
+    /// The layers of [`Self::forward_sparse`], turned at the first call.
+    fn sparse(&self) -> Option<&Sparse> {
+        let turn = || {
+            let finite = |w: &[f32]| w.iter().all(|w| w.is_finite());
+            let dense = |l: &Dense| finite(&l.w).then(|| l.turned());
+            let conv = |l: &Conv| finite(&l.w).then(|| l.turned());
+            if self.channels % 8 != 0 || self.planes % 8 != 0 {
+                return None;
+            }
+            Some(Box::new(Sparse {
+                slide: windows(3, self.kernel),
+                honour1: dense(&self.honour1)?,
+                honour2: dense(&self.honour2)?,
+                stem: conv(&self.stem)?,
+                blocks: self
+                    .blocks
+                    .iter()
+                    .map(|b| Some([dense(&b.ctx)?, conv(&b.conv1)?, conv(&b.conv2)?]))
+                    .collect::<Option<_>>()?,
+                merge: dense(&self.merge)?,
+                zproj: dense(&self.zproj)?,
+                suit_policy: dense(&self.suit_policy)?,
+                honour_policy: dense(&self.honour_policy)?,
+                flush_target: dense(&self.flush_target)?,
+                other_target: dense(&self.other_target)?,
+                value1: dense(&self.value1)?,
+                value2: dense(&self.value2)?,
+            }))
+        };
+        self.turned.get_or_init(turn).as_deref()
     }
 
-    /// The honour branch's first layer (`inputs × honour_hidden`, after its
-    /// ReLU) and the stem (`inputs × 27 cells × channels`, after its ReLU), read
-    /// from each input's nonzero entries: bit for bit what [`Self::split`], then
-    /// the dense `honour1` and the padded stem give.
-    ///
-    /// A zero input adds a zero to one of [`dot`]'s sums. A sum starts at +0 and
-    /// never turns into -0 (two terms give -0 only when both are -0), so that
-    /// zero changes no bit of it, whatever its sign: adding only the nonzero
-    /// inputs' products, each to its own lane (or to the tail) in the order of
-    /// the inputs, gives the same lanes. A tail may differ in the sign of a
-    /// zero, which changes nothing when it is added to the lanes' sum, never -0
-    /// either. The lanes are then summed, and the bias added, as [`product`]
-    /// does it.
-    fn first_sparse(&self, first: &First, inputs: &[&[f32]]) -> (Vec<f32>, Vec<f32>) {
-        let nb = inputs.len();
-        let (c, k, np) = (self.channels, self.kernel, self.planes);
-        let pad = k / 2;
-        let hh = self.honour1.out;
-        let (rest_full, win_full) = (self.honour1.inp / 8 * 8, k * np / 8 * 8);
-        // The input's blocks as `split` reads them: length and planes.
-        let mut blocks = vec![(STATE_LEN, PLANES)];
+    /// Lists one input's suited cells, a row for each with a number for each
+    /// plane, and its rest block ([`Self::split`]).
+    fn list_input(&self, x: &[f32], cells: &mut Lists, rest: &mut Lists) {
+        const CELLS: usize = 3 * SUIT_LEN;
+        let (mut at, mut plane, mut place) = (0, 0, 0);
+        let mut block = |len: usize, n: usize| {
+            let (planes, scalars) = x[at..at + len].split_at(n * NUM_KINDS);
+            for p in planes.chunks_exact(NUM_KINDS) {
+                let set = nonzero_bits(p);
+                ones(set & ((1 << CELLS) - 1)).for_each(|i| cells.push(i, plane, p[i]));
+                ones(set >> CELLS).for_each(|i| rest.push(0, place + i, p[CELLS + i]));
+                plane += 1;
+                place += HONOUR_KINDS;
+            }
+            for s in scalars.chunks(64) {
+                ones(nonzero_bits(s)).for_each(|i| rest.push(0, place + i, s[i]));
+                place += s.len();
+            }
+            at += len;
+        };
+        block(STATE_LEN, PLANES);
         if self.passed {
-            blocks.push((PASSED_LEN, PASSED_PLANES));
+            block(PASSED_LEN, PASSED_PLANES);
         }
         if self.history {
-            blocks.push((HISTORY_LEN, HISTORY_PLANES));
+            block(HISTORY_LEN, HISTORY_PLANES);
         }
-        let mut h1 = vec![0.0f32; nb * hh];
-        let mut y = vec![0.0f32; nb * 3 * SUIT_LEN * c];
-        // Each suited cell's nonzero planes, in the order of the planes.
-        let mut cells: Vec<Vec<(usize, f32)>> = vec![Vec::new(); 3 * SUIT_LEN];
-        // The rest block's nonzero entries, in the order of their places.
-        let mut rest: Vec<(usize, f32)> = Vec::new();
-        let mut acc_h = vec![0.0f32; 9 * hh];
-        let mut acc_s = vec![0.0f32; 9 * c];
-        for (b, x) in inputs.iter().enumerate() {
-            cells.iter_mut().for_each(Vec::clear);
-            rest.clear();
-            // One walk in `split`'s order: the rest block's entries come in the
-            // order of their places, and so do each cell's planes.
-            let (mut at, mut first_plane, mut rest_at) = (0, 0, 0);
-            for &(len, n) in &blocks {
-                let blk = &x[at..at + len];
-                for p in 0..n {
-                    let plane = &blk[p * NUM_KINDS..(p + 1) * NUM_KINDS];
-                    let set = nonzero_bits(plane);
-                    let mut suited = set & ((1 << (3 * SUIT_LEN)) - 1);
-                    while suited != 0 {
-                        let i = suited.trailing_zeros() as usize;
-                        suited &= suited - 1;
-                        cells[i].push((first_plane + p, plane[i]));
-                    }
-                    let mut honours = set >> (3 * SUIT_LEN);
-                    while honours != 0 {
-                        let j = honours.trailing_zeros() as usize;
-                        honours &= honours - 1;
-                        rest.push((rest_at + p * HONOUR_KINDS + j, plane[3 * SUIT_LEN + j]));
-                    }
-                }
-                let scalars = rest_at + n * HONOUR_KINDS;
-                for (chunk_at, chunk) in blk[n * NUM_KINDS..].chunks(64).enumerate() {
-                    let mut set = nonzero_bits(chunk);
-                    while set != 0 {
-                        let j = set.trailing_zeros() as usize;
-                        set &= set - 1;
-                        rest.push((scalars + chunk_at * 64 + j, chunk[j]));
-                    }
-                }
-                at += len;
-                first_plane += n;
-                rest_at = scalars + len - n * NUM_KINDS;
+        cells.sort();
+        rest.sort();
+    }
+
+    /// [`Self::forward`]'s outputs for each of `inputs`, bit for bit, with every
+    /// product by a zero left out ([`Turned::listed`]).
+    fn forward_sparse(&self, net: &Sparse, inputs: &[&[f32]], asked: Asked) -> Vec<Vec<f32>> {
+        if inputs.is_empty() {
+            return Vec::new();
+        }
+        DESK.with_borrow_mut(|desk| self.forward_at(desk, net, inputs, asked))
+    }
+
+    fn forward_at(
+        &self,
+        desk: &mut Desk,
+        net: &Sparse,
+        inputs: &[&[f32]],
+        asked: Asked,
+    ) -> Vec<Vec<f32>> {
+        let (nb, c, m, np) = (inputs.len(), self.channels, self.merge.out, self.planes);
+        let (h1n, hh, vh) = (self.honour1.out, self.honour2.out, self.value1.out);
+        const CELLS: usize = 3 * SUIT_LEN;
+        let item = CELLS * c; // one input's cells x channels
+        let slide = &net.slide;
+        const HEADS: usize = 4 * CELLS + HONOUR_POLICY + 3 * 6 + 9 + VALUE_LEN;
+        // The kept memory is handed out in parts. Each is written before it is
+        // read; the heads' are set to zero, as not every head may be asked for.
+        let Desk {
+            lists: [cells, rest, hs, pools, rows, zs],
+            numbers,
+            totals,
+        } = desk;
+        let all = nb * (h1n + 2 * hh + 3 * item + 6 * c + m + vh + HEADS);
+        if numbers.len() < all {
+            numbers.resize(all, 0.0);
+        }
+        let mut left = &mut numbers[..all];
+        let mut take = |n: usize| {
+            let (part, rest) = std::mem::take(&mut left).split_at_mut(nb * n);
+            left = rest;
+            part
+        };
+        let relus = |v: &mut [f32]| v.iter_mut().for_each(|v| *v = relu(*v));
+        // Lists `n` numbers of each input that lie one after another in `x`.
+        let list = |lists: &mut [Lists], x: &[f32]| {
+            for (l, x) in lists.iter_mut().zip(x.chunks_exact(x.len() / nb)) {
+                l.fill(x);
             }
-            debug_assert_eq!(rest_at, self.honour1.inp);
-            acc_h.fill(0.0);
-            for &(place, v) in &rest {
-                add_input(&mut acc_h, &first.honour, hh, rest_full, place, v);
+        };
+
+        // The honour branch and the stem (shared weights).
+        let cells = Lists::set(cells, nb, CELLS, np);
+        let rest = Lists::set(rest, nb, 1, self.honour1.inp);
+        for ((x, cells), rest) in inputs.iter().zip(&mut *cells).zip(&mut *rest) {
+            self.list_input(x, cells, rest);
+        }
+        let h1 = take(h1n);
+        net.honour1.listed(rest, &WHOLE, totals, h1);
+        relus(h1);
+        let hs = Lists::set(hs, nb, 1, h1n);
+        list(hs, h1);
+        let h = take(hh);
+        net.honour2.listed(hs, &WHOLE, totals, h);
+        relus(h);
+        let y = take(item);
+        net.stem.listed(cells, slide, totals, y);
+        relus(y);
+
+        // Residual blocks with the cross-suit context.
+        let suits = take(3 * c);
+        // The two pools of each input's suits, then its `h`: what a context
+        // layer and the merge read.
+        let pool = take(2 * c + hh);
+        for (p, h) in pool.chunks_exact_mut(2 * c + hh).zip(h.chunks_exact(hh)) {
+            p[2 * c..].copy_from_slice(h);
+        }
+        let pool_all = |y: &[f32], suits: &mut [f32], pool: &mut [f32]| {
+            for b in 0..nb {
+                let suits = &mut suits[b * 3 * c..(b + 1) * 3 * c];
+                pool_suits(
+                    &y[b * item..(b + 1) * item],
+                    c,
+                    suits,
+                    &mut pool[b * (2 * c + hh)..],
+                );
             }
-            finish_sparse(&acc_h, &self.honour1.b, &mut h1[b * hh..(b + 1) * hh]);
-            // The stem: a cell's window is the cells around it, tap by tap.
-            for s in 0..3 {
-                for i in 0..SUIT_LEN {
-                    acc_s.fill(0.0);
-                    for tap in 0..k {
-                        let Some(j) = (i + tap).checked_sub(pad).filter(|&j| j < SUIT_LEN) else {
-                            continue;
-                        };
-                        for &(plane, v) in &cells[s * SUIT_LEN + j] {
-                            add_input(&mut acc_s, &first.stem, c, win_full, tap * np + plane, v);
-                        }
+        };
+        let pools = Lists::set(pools, nb, 1, 2 * c + hh);
+        let rows = Lists::set(rows, nb, CELLS, c);
+        let (ctx, x1, t) = (take(c), take(item), take(item));
+        let plus = |y: &[f32], ctx: &[f32], x1: &mut [f32]| {
+            for (b, ctx) in ctx.chunks_exact(c).enumerate() {
+                let (y, x1) = (
+                    &y[b * item..(b + 1) * item],
+                    &mut x1[b * item..(b + 1) * item],
+                );
+                for (xs, ys) in x1.chunks_exact_mut(c).zip(y.chunks_exact(c)) {
+                    for ((x, y), v) in xs.iter_mut().zip(ys).zip(ctx) {
+                        *x = relu(y + v);
                     }
-                    let cell = ((b * 3 + s) * SUIT_LEN + i) * c;
-                    finish_sparse(&acc_s, &self.stem.b, &mut y[cell..cell + c]);
                 }
+            }
+        };
+        for [context, conv1, conv2] in &net.blocks {
+            pool_all(y, suits, pool);
+            list(pools, pool);
+            context.listed(pools, &WHOLE, totals, ctx);
+            plus(y, ctx, x1);
+            list(rows, x1);
+            conv1.listed(rows, slide, totals, t);
+            relus(t);
+            list(rows, t);
+            conv2.listed(rows, slide, totals, x1);
+            for (v, d) in y.iter_mut().zip(&*x1) {
+                *v = relu(*v + d);
             }
         }
-        (h1, y)
+        pool_all(y, suits, pool);
+        list(pools, pool);
+        let z = take(m);
+        net.merge.listed(pools, &WHOLE, totals, z);
+        relus(z);
+
+        // Heads: the suited cells' policy, then everything read from `z`.
+        let zs = Lists::set(zs, nb, 1, m);
+        list(zs, z);
+        let (logits, hp) = (take(4 * CELLS), take(HONOUR_POLICY));
+        let (f6, o9, v4) = (take(3 * 6), take(9), take(VALUE_LEN));
+        for head in [&mut *logits, hp, f6, o9, v4] {
+            head.fill(0.0);
+        }
+        if asked != Asked::Value {
+            net.zproj.listed(zs, &WHOLE, totals, ctx);
+            plus(y, ctx, x1);
+            for (x, l) in x1.chunks_exact(c).zip(logits.chunks_exact_mut(4)) {
+                net.suit_policy.apply(x, 0, l);
+            }
+            net.honour_policy.listed(zs, &WHOLE, totals, hp);
+        }
+        if asked == Asked::All {
+            let mut x = vec![0.0f32; c + m];
+            for ((p, f), i) in suits.chunks_exact(c).zip(f6.chunks_exact_mut(6)).zip(0..) {
+                x[..c].copy_from_slice(p);
+                x[c..].copy_from_slice(&z[i / 3 * m..(i / 3 + 1) * m]);
+                net.flush_target.apply(&x, 0, f);
+            }
+            net.other_target.listed(zs, &WHOLE, totals, o9);
+        }
+        if asked != Asked::Policy {
+            let v1 = take(vh);
+            net.value1.listed(zs, &WHOLE, totals, v1);
+            relus(v1);
+            for (x, v) in v1.chunks_exact(vh).zip(v4.chunks_exact_mut(VALUE_LEN)) {
+                net.value2.apply(x, 0, v);
+            }
+        }
+        join_heads(nb, logits, hp, f6, o9, v4)
     }
 
     /// Learnable values used at play time.
@@ -1170,6 +1745,15 @@ impl SuitCnn {
     /// # Panics
     /// Panics if an input is shorter than [`Self::input_len`].
     pub fn forward_batch(&self, inputs: &[&[f32]]) -> Vec<Vec<f32>> {
+        self.forward_asked(inputs, Asked::All)
+    }
+
+    /// [`Self::forward_batch`] for a caller that reads only the outputs `asked`.
+    pub fn forward_asked(&self, inputs: &[&[f32]], asked: Asked) -> Vec<Vec<f32>> {
+        let sparse = SPARSE.load(Ordering::Relaxed);
+        if let Some(net) = sparse.then(|| self.sparse()).flatten() {
+            return self.forward_sparse(net, inputs, asked);
+        }
         self.forward_tiled::<TILE_ROWS, TILE_OUTS>(inputs)
     }
 
@@ -1183,15 +1767,18 @@ impl SuitCnn {
         self.forward_tiled_with::<R, O>(inputs, SPARSE.load(Ordering::Relaxed))
     }
 
-    /// [`Self::forward_tiled`] with the first layers read from the inputs'
-    /// nonzero entries (`sparse`, [`Self::first_sparse`]) or densely; the same
-    /// outputs either way, bit for bit.
+    /// [`Self::forward_tiled`] with the zeros' products left out (`sparse`,
+    /// where the network can: [`Self::sparse_ready`]) or not; the same outputs
+    /// either way, bit for bit.
     #[doc(hidden)]
     pub fn forward_tiled_with<const R: usize, const O: usize>(
         &self,
         inputs: &[&[f32]],
         sparse: bool,
     ) -> Vec<Vec<f32>> {
+        if let Some(net) = sparse.then(|| self.sparse()).flatten() {
+            return self.forward_sparse(net, inputs, Asked::All);
+        }
         let nb = inputs.len();
         let (c, k) = (self.channels, self.kernel);
         let pad = k / 2;
@@ -1210,31 +1797,24 @@ impl SuitCnn {
             product::<R, O>(padded, at, l.k * l.inp, (&l.w, &l.b), y, relu)
         };
 
-        // The honour branch's first layer and the stem, per suit (shared
-        // weights): from each input's nonzero entries, or densely.
-        let (h1, mut y) = match sparse.then(|| self.first()).flatten() {
-            Some(first) => self.first_sparse(first, inputs),
-            None => {
-                // Split each input.
-                let mut suits = Vec::with_capacity(nb * 3 * SUIT_LEN * planes);
-                let mut rest = Vec::with_capacity(nb * self.honour1.inp);
-                for x in inputs {
-                    let (s, r) = self.split(x);
-                    suits.extend_from_slice(&s);
-                    rest.extend_from_slice(&r);
-                }
-                let h1 = self.honour1.apply_rows::<R, O>(&rest, true);
-                let mut padded = vec![0.0f32; nseq * plen * planes];
-                for q in 0..nseq {
-                    let row = &suits[q * SUIT_LEN * planes..(q + 1) * SUIT_LEN * planes];
-                    padded[(q * plen + pad) * planes..(q * plen + pad + SUIT_LEN) * planes]
-                        .copy_from_slice(row);
-                }
-                let mut y = vec![0.0f32; cells * c];
-                conv(&self.stem, &padded, &windows(planes), &mut y, true);
-                (h1, y)
-            }
-        };
+        // Split each input.
+        let mut suits = Vec::with_capacity(nb * 3 * SUIT_LEN * planes);
+        let mut rest = Vec::with_capacity(nb * self.honour1.inp);
+        for x in inputs {
+            let (s, r) = self.split(x);
+            suits.extend_from_slice(&s);
+            rest.extend_from_slice(&r);
+        }
+        // The honour branch, then the stem, per suit (shared weights).
+        let h1 = self.honour1.apply_rows::<R, O>(&rest, true);
+        let mut padded = vec![0.0f32; nseq * plen * planes];
+        for q in 0..nseq {
+            let row = &suits[q * SUIT_LEN * planes..(q + 1) * SUIT_LEN * planes];
+            padded[(q * plen + pad) * planes..(q * plen + pad + SUIT_LEN) * planes]
+                .copy_from_slice(row);
+        }
+        let mut y = vec![0.0f32; cells * c];
+        conv(&self.stem, &padded, &windows(planes), &mut y, true);
         let h = self.honour2.apply_rows::<R, O>(&h1, true);
         let hh = self.honour2.out;
 
@@ -1318,44 +1898,87 @@ impl SuitCnn {
         let vh = self.value1.apply_rows::<R, O>(&z, true);
         let v4 = self.value2.apply_rows::<R, O>(&vh, false);
 
-        (0..nb)
-            .map(|b| {
-                let mut out = vec![0.0f32; OUTPUT_LEN];
-                for tile in 0..3 * SUIT_LEN {
-                    let l = &logits[(b * 3 * SUIT_LEN + tile) * 4..][..4];
-                    out[tile] = l[0];
-                    out[35 + tile] = l[1];
-                    out[69 + tile] = l[2];
-                    out[107 + tile] = l[3];
-                }
-                let hp = &hp[b * HONOUR_POLICY..(b + 1) * HONOUR_POLICY];
-                for j in 0..HONOUR_KINDS {
-                    out[27 + j] = hp[j];
-                    out[62 + j] = hp[HONOUR_KINDS + j];
-                    out[96 + j] = hp[2 * HONOUR_KINDS + j];
-                }
-                for (g, &code) in GLOBAL_CODES.iter().enumerate() {
-                    out[code] = hp[3 * HONOUR_KINDS + g];
-                }
-                let target = &mut out[POLICY_LEN..POLICY_LEN + TARGET_LEN];
-                target.fill(UNUSED_TARGET);
-                for s in 0..3 {
-                    for (j, &v) in f6[(b * 3 + s) * 6..(b * 3 + s + 1) * 6].iter().enumerate() {
-                        let kind = 1 + j / 3;
-                        target[kind * 9 + s * 3 + j % 3] = v;
-                    }
-                }
-                for (j, &v) in o9[b * 9..(b + 1) * 9].iter().enumerate() {
-                    let kind = [0, 3, 4][j / 3];
-                    target[kind * 9 + j % 3] = v;
-                }
-                let v = &v4[b * VALUE_LEN..(b + 1) * VALUE_LEN];
-                let mean = v.iter().sum::<f32>() / VALUE_LEN as f32;
-                for (o, x) in out[POLICY_LEN + TARGET_LEN..].iter_mut().zip(v) {
-                    *o = x - mean;
-                }
-                out
-            })
-            .collect()
+        join_heads(nb, &logits, &hp, &f6, &o9, &v4)
     }
+}
+
+/// The output rows of `nb` inputs from what the heads give for all of them
+/// ([`outputs`]).
+fn join_heads(
+    nb: usize,
+    logits: &[f32],
+    hp: &[f32],
+    f6: &[f32],
+    o9: &[f32],
+    v4: &[f32],
+) -> Vec<Vec<f32>> {
+    let row = |b: usize| {
+        let [logits, hp, f6, o9, v4] = [logits, hp, f6, o9, v4].map(|v| {
+            let n = v.len() / nb;
+            &v[b * n..(b + 1) * n]
+        });
+        outputs(logits, hp, f6, o9, v4)
+    };
+    (0..nb).map(row).collect()
+}
+
+/// Mean of each suit's nine cells (`y`: `[suit][cell][channel]`) into `suits`,
+/// and the sum and the maximum of the three over the first `2 * c` numbers of
+/// `pool`: the same sums in the same order as [`SuitCnn::pool_flat`].
+fn pool_suits(y: &[f32], c: usize, suits: &mut [f32], pool: &mut [f32]) {
+    for (p, ys) in suits.chunks_exact_mut(c).zip(y.chunks_exact(SUIT_LEN * c)) {
+        p.fill(0.0);
+        for cell in ys.chunks_exact(c) {
+            for (p, v) in p.iter_mut().zip(cell) {
+                *p += v;
+            }
+        }
+        p.iter_mut().for_each(|v| *v /= SUIT_LEN as f32);
+    }
+    let larger = |a: f32, b: f32| if b > a { b } else { a };
+    let ((a, rest), (sum, top)) = (suits.split_at(c), pool.split_at_mut(c));
+    let (b, d) = rest.split_at(c);
+    for ((((s, t), a), b), d) in sum.iter_mut().zip(top).zip(a).zip(b).zip(d) {
+        *s = a + b + d;
+        *t = larger(larger(*a, *b), *d);
+    }
+}
+
+/// One input's output row from its heads: four scores for each suited tile
+/// (`logits`), the honour tiles' and the other moves' (`hp`), the target classes
+/// of each suit (`f6`) and of none (`o9`), and the four values before their mean
+/// is taken off (`v4`).
+fn outputs(logits: &[f32], hp: &[f32], f6: &[f32], o9: &[f32], v4: &[f32]) -> Vec<f32> {
+    let mut out = vec![0.0f32; OUTPUT_LEN];
+    for (tile, l) in logits.chunks_exact(4).enumerate() {
+        out[tile] = l[0];
+        out[35 + tile] = l[1];
+        out[69 + tile] = l[2];
+        out[107 + tile] = l[3];
+    }
+    for j in 0..HONOUR_KINDS {
+        out[27 + j] = hp[j];
+        out[62 + j] = hp[HONOUR_KINDS + j];
+        out[96 + j] = hp[2 * HONOUR_KINDS + j];
+    }
+    for (g, &code) in GLOBAL_CODES.iter().enumerate() {
+        out[code] = hp[3 * HONOUR_KINDS + g];
+    }
+    let target = &mut out[POLICY_LEN..POLICY_LEN + TARGET_LEN];
+    target.fill(UNUSED_TARGET);
+    for (s, f6) in f6.chunks_exact(6).enumerate() {
+        for (j, &v) in f6.iter().enumerate() {
+            let kind = 1 + j / 3;
+            target[kind * 9 + s * 3 + j % 3] = v;
+        }
+    }
+    for (j, &v) in o9.iter().enumerate() {
+        let kind = [0, 3, 4][j / 3];
+        target[kind * 9 + j % 3] = v;
+    }
+    let mean = v4.iter().sum::<f32>() / VALUE_LEN as f32;
+    for (o, x) in out[POLICY_LEN + TARGET_LEN..].iter_mut().zip(v4) {
+        *o = x - mean;
+    }
+    out
 }

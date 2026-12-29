@@ -43,7 +43,7 @@
 //! `.bias`, PyTorch's shapes). Any other tensor is an error. [`crate::net::Mlp`]
 //! refuses such a file.
 
-use crate::cnn::{Conv, Dense, SuitCnn, GLOBAL_CODES, HONOUR_POLICY, POLICY_LEN};
+use crate::cnn::{relu, Conv, Dense, SuitCnn, Turned, GLOBAL_CODES, HONOUR_POLICY, POLICY_LEN};
 use crate::features::{
     encode_for, encode_history_for, encode_passed_for, HONOUR_KINDS, PLANES, SCALARS, STATE_LEN,
     SUIT_LEN,
@@ -502,12 +502,18 @@ impl PairNet {
 
     /// The scratch space of [`Self::suit_work_into`] and [`Self::join_codes`].
     pub fn lean(&self) -> Lean {
-        let (ch, hh, np) = (self.ch, self.rest1.out, self.planes.len());
-        let mut w = self.work();
-        w.at_stem = (0..SUIT_LEN).map(|i| i * np).collect();
-        w.at_block = (0..SUIT_LEN).map(|i| i * ch).collect();
+        let (ch, hh) = (self.ch, self.rest1.out);
         Lean {
-            w,
+            w: self.work(),
+            stem: self.stem.turned(),
+            blocks: self
+                .blocks
+                .iter()
+                .map(|b| [b.ctx.turned(), b.conv1.turned(), b.conv2.turned()])
+                .collect(),
+            rest1: self.rest1.turned(),
+            merge: self.merge.turned(),
+            zproj: self.zproj.turned(),
             pool: vec![0.0f32; 2 * ch + hh],
             rest: vec![0.0f32; self.rest1.inp],
             h: vec![0.0f32; hh],
@@ -518,8 +524,8 @@ impl PairNet {
     }
 
     /// [`Self::suit_work`] written into `ys` ([`Self::suit_len`] numbers), bit
-    /// for bit. The layers run in register tiles and nothing is allocated, so
-    /// it is the way to price one guessed hand after another.
+    /// for bit. The layers' weights are turned and nothing is allocated, so it
+    /// is the way to price one guessed hand after another.
     ///
     /// # Panics
     /// As [`Self::suit_work`], and unless `ys` has [`Self::suit_len`] numbers
@@ -537,19 +543,19 @@ impl PairNet {
         assert!(s < 3, "suit {s}");
         assert_eq!(ys.len(), SUIT_LEN * self.ch, "a suit's work");
         let ch = self.ch;
-        self.stem_suit(input, handed, s, &mut lean.w, ys);
-        for (n, blk) in self.blocks.iter().enumerate() {
+        self.stem_suit(input, handed, s, Some(&lean.stem), &mut lean.w, ys);
+        for (n, turned) in lean.blocks.iter().enumerate() {
             own_pool_into(ys, ch, &mut lean.pool[..2 * ch]);
-            blk.ctx
-                .apply_tiled(&lean.pool[..2 * ch], &mut lean.w.ctx, false);
-            self.block_suit(n, handed, s, &mut lean.w, ys);
+            turned[0].apply(&lean.pool[..2 * ch], 0, &mut lean.w.ctx);
+            let convs = Some([&turned[1], &turned[2]]);
+            self.block_suit(n, handed, s, convs, &mut lean.w, ys);
         }
     }
 
     /// For a pair split by suit: the scores [`Self::join`] gives the action
     /// codes `codes`, in their order and bit for bit, written into `out`
-    /// (emptied first). Only those scores are worked out, the layers run in
-    /// register tiles, and nothing is allocated once `out` has room.
+    /// (emptied first). Only those scores are worked out, the layers' weights
+    /// are turned, and nothing is allocated once `out` has room.
     ///
     /// # Panics
     /// As [`Self::join`]; also if a code is not an action code or `lean` is
@@ -581,24 +587,21 @@ impl PairNet {
         for (v, &i) in lean.rest[n..].iter_mut().zip(&self.scalars) {
             *v = input[i];
         }
-        self.rest1.apply_tiled(&lean.rest, &mut lean.h, false);
-        for (j, v) in lean.h.iter_mut().enumerate() {
-            *v = (*v * handed.h_scale[j] + handed.h_shift[j]).max(0.0);
-        }
+        lean.rest1.apply(&lean.rest, 0, &mut lean.h);
+        film(&mut lean.h, &handed.h_scale, &handed.h_shift);
         // The merge, as `finish` works it.
         pool_into(y, &lean.h, ch, &mut lean.pool);
-        self.merge.apply_tiled(&lean.pool, &mut lean.z, false);
-        for (j, v) in lean.z.iter_mut().enumerate() {
-            *v = (*v * handed.z_scale[j] + handed.z_shift[j]).max(0.0);
-        }
-        self.zproj.apply_tiled(&lean.z, &mut lean.zq, false);
+        lean.merge.apply(&lean.pool, 0, &mut lean.z);
+        film(&mut lean.z, &handed.z_scale, &handed.z_shift);
+        lean.zproj.apply(&lean.z, 0, &mut lean.zq);
         out.clear();
         for code in codes {
             out.push(match source(code) {
                 Source::Suited(tile, k) => {
                     let (ys, i) = (y[tile / SUIT_LEN], tile % SUIT_LEN);
-                    for j in 0..ch {
-                        lean.cell[j] = (ys[i * ch + j] + lean.zq[j]).max(0.0);
+                    let cell = lean.cell.iter_mut().zip(&ys[i * ch..(i + 1) * ch]);
+                    for ((o, y), z) in cell.zip(&lean.zq) {
+                        *o = relu(y + z);
                     }
                     let at = (tile * 4 + k) * ch;
                     handed.suit_b[tile * 4 + k] + dot(&handed.suit_w[at..at + ch], &lean.cell)
@@ -619,23 +622,27 @@ impl PairNet {
         rest.extend(self.scalars.iter().map(|&i| input[i]));
         let mut h = vec![0.0f32; self.rest1.out];
         self.rest1.apply(&rest, &mut h, false);
-        for (j, v) in h.iter_mut().enumerate() {
-            *v = (*v * handed.h_scale[j] + handed.h_shift[j]).max(0.0);
-        }
+        film(&mut h, &handed.h_scale, &handed.h_shift);
         h
     }
 
     /// After layer `m` of suit `s`: the public scale and shift, then ReLU.
     fn film(&self, handed: &Handed, m: usize, s: usize, v: &mut [f32]) {
         let at = (m * 3 * SUIT_LEN + s * SUIT_LEN) * self.ch;
-        let (a, b) = (&handed.scale[at..], &handed.shift[at..]);
-        for (j, x) in v.iter_mut().enumerate() {
-            *x = (*x * a[j] + b[j]).max(0.0);
-        }
+        film(v, &handed.scale[at..], &handed.shift[at..]);
     }
 
-    /// The stem on suit `s` (shared weights), scaled: into `ys`.
-    fn stem_suit(&self, input: &[f32], handed: &Handed, s: usize, w: &mut Work, ys: &mut [f32]) {
+    /// The stem on suit `s` (shared weights; `turned`: the layer with its
+    /// weights turned, the same numbers), scaled: into `ys`.
+    fn stem_suit(
+        &self,
+        input: &[f32],
+        handed: &Handed,
+        s: usize,
+        turned: Option<&Turned>,
+        w: &mut Work,
+        ys: &mut [f32],
+    ) {
         let np = self.planes.len();
         let pad = KERNEL / 2;
         let b = &mut w.buf[..(SUIT_LEN + KERNEL - 1) * np];
@@ -645,39 +652,35 @@ impl PairNet {
                 b[(pad + i) * np + q] = input[at + s * SUIT_LEN + i];
             }
         }
-        if w.at_stem.is_empty() {
-            self.stem.apply(b, SUIT_LEN, ys);
-        } else {
-            self.stem.apply_tiled(b, &w.at_stem, ys);
-        }
+        slide(&self.stem, turned, b, np, ys);
         self.film(handed, 0, s, ys);
     }
 
     /// Residual block `n` on suit `s`, in place in `ys`; `w.ctx` holds the
-    /// block's context, already through its context layer.
-    fn block_suit(&self, n: usize, handed: &Handed, s: usize, w: &mut Work, ys: &mut [f32]) {
+    /// block's context, already through its context layer. `turned`: the two
+    /// convolutions with their weights turned, the same numbers.
+    fn block_suit(
+        &self,
+        n: usize,
+        handed: &Handed,
+        s: usize,
+        turned: Option<[&Turned; 2]>,
+        w: &mut Work,
+        ys: &mut [f32],
+    ) {
         let (ch, pad) = (self.ch, KERNEL / 2);
         let blk = &self.blocks[n];
         let b = &mut w.buf[..(SUIT_LEN + KERNEL - 1) * ch];
         b.fill(0.0);
-        for i in 0..SUIT_LEN {
-            for j in 0..ch {
-                b[(pad + i) * ch + j] = (ys[i * ch + j] + w.ctx[j]).max(0.0);
+        for (to, from) in b[pad * ch..].chunks_exact_mut(ch).zip(ys.chunks_exact(ch)) {
+            for ((o, y), c) in to.iter_mut().zip(from).zip(&w.ctx) {
+                *o = relu(y + c);
             }
         }
-        let tiled = !w.at_block.is_empty();
-        if tiled {
-            blk.conv1.apply_tiled(b, &w.at_block, &mut w.t1);
-        } else {
-            blk.conv1.apply(b, SUIT_LEN, &mut w.t1);
-        }
+        slide(&blk.conv1, turned.map(|t| t[0]), b, ch, &mut w.t1);
         self.film(handed, 1 + 2 * n, s, &mut w.t1);
         b[pad * ch..(pad + SUIT_LEN) * ch].copy_from_slice(&w.t1);
-        if tiled {
-            blk.conv2.apply_tiled(b, &w.at_block, &mut w.t2);
-        } else {
-            blk.conv2.apply(b, SUIT_LEN, &mut w.t2);
-        }
+        slide(&blk.conv2, turned.map(|t| t[1]), b, ch, &mut w.t2);
         for (v, d) in ys.iter_mut().zip(&w.t2) {
             *v += d;
         }
@@ -692,8 +695,6 @@ impl PairNet {
             ctx: vec![0.0f32; ch],
             t1: vec![0.0f32; SUIT_LEN * ch],
             t2: vec![0.0f32; SUIT_LEN * ch],
-            at_stem: Vec::new(),
-            at_block: Vec::new(),
         }
     }
 
@@ -704,13 +705,13 @@ impl PairNet {
         let mut w = self.work();
         let mut y: [Vec<f32>; 3] = std::array::from_fn(|_| vec![0.0f32; SUIT_LEN * ch]);
         for (s, ys) in y.iter_mut().enumerate() {
-            self.stem_suit(input, handed, s, &mut w, ys);
+            self.stem_suit(input, handed, s, None, &mut w, ys);
         }
         for (n, blk) in self.blocks.iter().enumerate() {
             let all = pool([&y[0], &y[1], &y[2]], h, ch);
             blk.ctx.apply(&all, &mut w.ctx, false);
             for (s, ys) in y.iter_mut().enumerate() {
-                self.block_suit(n, handed, s, &mut w, ys);
+                self.block_suit(n, handed, s, None, &mut w, ys);
             }
         }
         y
@@ -722,10 +723,10 @@ impl PairNet {
         let ch = self.ch;
         let mut w = self.work();
         let mut ys = vec![0.0f32; SUIT_LEN * ch];
-        self.stem_suit(input, handed, s, &mut w, &mut ys);
+        self.stem_suit(input, handed, s, None, &mut w, &mut ys);
         for (n, blk) in self.blocks.iter().enumerate() {
             blk.ctx.apply(&own_pool(&ys, ch), &mut w.ctx, false);
-            self.block_suit(n, handed, s, &mut w, &mut ys);
+            self.block_suit(n, handed, s, None, &mut w, &mut ys);
         }
         ys
     }
@@ -736,9 +737,7 @@ impl PairNet {
         let (ch, hh) = (self.ch, self.rest1.out);
         let mut z = vec![0.0f32; hh];
         self.merge.apply(&pool(y, h, ch), &mut z, false);
-        for (j, v) in z.iter_mut().enumerate() {
-            *v = (*v * handed.z_scale[j] + handed.z_shift[j]).max(0.0);
-        }
+        film(&mut z, &handed.z_scale, &handed.z_shift);
 
         // The suited tiles.
         let mut out = vec![0.0f32; POLICY_LEN];
@@ -793,17 +792,19 @@ struct Work {
     ctx: Vec<f32>,
     t1: Vec<f32>,
     t2: Vec<f32>,
-    /// Where each tile's window starts in the stem's padded input and in a
-    /// block's. Empty: the layers run one product at a time; filled
-    /// ([`PairNet::lean`]): in register tiles, with the same numbers.
-    at_stem: Vec<usize>,
-    at_block: Vec<usize>,
 }
 
-/// Scratch space for pricing one guessed hand after another without
-/// allocating ([`PairNet::lean`]).
+/// The hand part's layers with their weights turned, and scratch space for
+/// pricing one guessed hand after another without allocating
+/// ([`PairNet::lean`]).
 pub struct Lean {
     w: Work,
+    stem: Turned,
+    /// Each block's context layer and its two convolutions.
+    blocks: Vec<[Turned; 3]>,
+    rest1: Turned,
+    merge: Turned,
+    zproj: Turned,
     /// A context layer's input: a suit's own summary, or the merge's.
     pool: Vec<f32>,
     /// The honour side's inputs, its first layer, the merged layer, its
@@ -847,20 +848,58 @@ fn source(code: usize) -> Source {
     Source::Honour(3 * HONOUR_KINDS + g)
 }
 
+/// The public scale `a` and shift `b` on a layer's outputs `v`, then the ReLU.
+fn film(v: &mut [f32], a: &[f32], b: &[f32]) {
+    for ((x, a), b) in v.iter_mut().zip(a).zip(b) {
+        *x = relu(*x * a + b);
+    }
+}
+
+/// The convolution `conv` over a suit's nine tiles (`padded`: `inp` numbers a
+/// place, with the zeros at both ends), from its turned weights where given:
+/// the same numbers.
+fn slide(conv: &Conv, turned: Option<&Turned>, padded: &[f32], inp: usize, y: &mut [f32]) {
+    let Some(turned) = turned else {
+        return conv.apply(padded, SUIT_LEN, y);
+    };
+    let out = y.len() / SUIT_LEN;
+    for (i, y) in y.chunks_exact_mut(out).enumerate() {
+        turned.apply(&padded[i * inp..(i + KERNEL) * inp], 0, y);
+    }
+}
+
+/// The larger of two numbers, as a comparison (see [`relu`]).
+#[inline(always)]
+fn larger(a: f32, b: f32) -> f32 {
+    if b > a {
+        b
+    } else {
+        a
+    }
+}
+
 /// [`pool`] written into `ctx` (`2 * ch + h.len()` numbers), bit for bit.
 fn pool_into(y: [&[f32]; 3], h: &[f32], ch: usize, ctx: &mut [f32]) {
     let (sum, rest) = ctx.split_at_mut(ch);
     let (top, tail) = rest.split_at_mut(ch);
-    for j in 0..ch {
-        let p: [f32; 3] = std::array::from_fn(|s| {
-            let mut v = 0.0f32;
-            for i in 0..SUIT_LEN {
-                v += y[s][i * ch + j];
+    // Each suit's means over its tiles, eight channels at a time.
+    let mut j = 0;
+    while j < ch {
+        let n = (ch - j).min(8);
+        let p: [[f32; 8]; 3] = std::array::from_fn(|s| {
+            let mut v = [0.0f32; 8];
+            for ys in y[s].chunks_exact(ch) {
+                for (v, y) in v.iter_mut().zip(&ys[j..j + n]) {
+                    *v += y;
+                }
             }
-            v / SUIT_LEN as f32
+            v.map(|v| v / SUIT_LEN as f32)
         });
-        sum[j] = p[0] + p[1] + p[2];
-        top[j] = p[0].max(p[1]).max(p[2]);
+        for k in 0..n {
+            sum[j + k] = p[0][k] + p[1][k] + p[2][k];
+            top[j + k] = larger(larger(p[0][k], p[1][k]), p[2][k]);
+        }
+        j += n;
     }
     tail.copy_from_slice(h);
 }
@@ -898,11 +937,10 @@ fn own_pool_into(ys: &[f32], ch: usize, out: &mut [f32]) {
     let (mean, top) = out.split_at_mut(ch);
     mean.fill(0.0);
     top.fill(f32::NEG_INFINITY);
-    for i in 0..SUIT_LEN {
-        for j in 0..ch {
-            let v = ys[i * ch + j];
-            mean[j] += v;
-            top[j] = top[j].max(v);
+    for ys in ys.chunks_exact(ch) {
+        for ((m, t), &v) in mean.iter_mut().zip(top.iter_mut()).zip(ys) {
+            *m += v;
+            *t = larger(*t, v);
         }
     }
     mean.iter_mut().for_each(|v| *v /= SUIT_LEN as f32);

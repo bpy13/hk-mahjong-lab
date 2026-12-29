@@ -109,9 +109,9 @@
 //! so `fast.d<D>` has `N` rows and `fast.full` all of them (a review that reads
 //! 4 discards ahead on 64 layouts and plays 1,024 to the end costs no more).
 //!
-//! `sparse_first=1` lets a suit network's batched calls read its first layers
-//! from the nonzero inputs only (`mahjong_search::cnn::sparse_first`): the same
-//! figures, bit for bit, in less time.
+//! `sparse_first=1` lets a suit network's batched calls leave out every product
+//! by a zero (`mahjong_search::cnn::skip_zeros`; at first only its first layers
+//! did): the same figures, bit for bit, in less time.
 //!
 //! A decision inside a claim window is valued from where the observer is to act,
 //! as in `evsplit` (its module docs): seats asked first declare as in
@@ -1526,8 +1526,8 @@ fn label_run(
 fn main() {
     let args = Args::parse();
     if args.num("sparse_first", 0u8) != 0 {
-        mahjong_search::cnn::sparse_first(true);
-        eprintln!("evgrid: sparse_first=1, first layers read from the nonzero inputs");
+        mahjong_search::cnn::skip_zeros(true);
+        eprintln!("evgrid: sparse_first=1, products by a zero left out");
     }
     let model = Model::new(load_net(&args.text("net")));
     let belief = Arc::new(

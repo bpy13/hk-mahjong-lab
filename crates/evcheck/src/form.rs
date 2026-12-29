@@ -23,15 +23,17 @@ use crate::carry::{At, Cut, Joined, Pass, PassCfg, SeatTable, TableAt, Tables};
 use crate::hands::{assemble, PopCfg};
 use crate::layouts::{layout_digits, layout_world};
 use crate::readings::{
-    net_marks_all_by, search_seed, to_observer, world_rng, Cost, Players, Reading, Row,
+    net_marks_all_by, round3, search_seed, to_observer, world_rng, Cost, Players, Reading, Row,
 };
 use crate::{keyed, Model, Record};
 use mahjong_games::Game;
 use mahjong_hk::{Action, Event, RuleSet, State};
-use mahjong_search::{EvRule, HandModel, LeafValue, Mlp};
+use mahjong_search::{EvNet, EvRule, HandModel, LeafValue, Mlp, PairNet};
 use mahjong_tiles::Tile;
 use rand_chacha::ChaCha8Rng;
+use serde_json::{json, Value};
 use std::borrow::Cow;
+use std::sync::{Arc, OnceLock};
 use web_time::Instant;
 
 /// Whose story of the hand a guessed deal carries. A story says how each tile
@@ -194,6 +196,68 @@ pub struct Nets<'a> {
     pub early: Option<&'a EvRule>,
 }
 
+/// A form's networks as their files give them; [`Networks::nets`] lends them.
+pub struct Networks {
+    player: Model,
+    pricer: Model,
+    value: Arc<Mlp>,
+    leaf: LeafValue,
+    hand_model: Option<HandModel>,
+    early: Option<EvRule>,
+}
+
+impl Networks {
+    /// `player` plays every seat of a play-out, `pair` prices the guessed hands
+    /// and `value` is read on the way.
+    pub fn new(player: Mlp, pair: PairNet, value: Mlp) -> Result<Networks, String> {
+        let (player, value) = (Model::new(Arc::new(player)), Arc::new(value));
+        Ok(Networks {
+            // (the hands are the same as the plain way's, bit for bit)
+            pricer: player.with_pair(pair).with_lean(2),
+            player,
+            // (the depth is the leaf search's own: a reading here takes none)
+            leaf: LeafValue::new(Arc::clone(&value), 1)?,
+            value,
+            hand_model: None,
+            early: None,
+        })
+    }
+
+    /// Takes the tables from `model`, on the input row of the value network.
+    pub fn set_hand_model(&mut self, model: HandModel) -> Result<(), String> {
+        if model.input_len() != self.value.input_len() {
+            return Err("the hand model reads another input row than the value network".into());
+        }
+        self.hand_model = Some(model);
+        Ok(())
+    }
+
+    /// Takes the per-move model of the decisions before the first stretch.
+    pub fn set_early(&mut self, ev: EvNet) -> Result<(), String> {
+        self.early = Some(EvRule::new(Arc::clone(&self.value), Arc::new(ev), 0.0)?);
+        Ok(())
+    }
+
+    /// The networks for a [`Form`]. `tables`, a file's, stand before the hand
+    /// model's.
+    pub fn nets<'a>(&'a self, tables: Option<&'a Tables>) -> Nets<'a> {
+        Nets {
+            pricer: &self.pricer,
+            player: &self.player,
+            leaf: &self.leaf,
+            tables: match (tables, &self.hand_model) {
+                (Some(t), _) => TableSource::Stored(t),
+                (None, Some(model)) => TableSource::Engine {
+                    model,
+                    net: &self.value,
+                },
+                (None, None) => TableSource::None,
+            },
+            early: self.early.as_ref(),
+        }
+    }
+}
+
 /// A hand up to a decision of the seat that is to act after `actions`.
 #[derive(Clone, Copy)]
 pub struct Hand<'a> {
@@ -245,7 +309,8 @@ pub struct Decision<'a> {
     /// The stretch it lies in (`None`: before the first).
     pub stretch: Option<usize>,
     state: State,
-    table: Option<Cow<'a, [SeatTable]>>,
+    /// The other seats' tables here ([`Form::table`]).
+    table: OnceLock<Option<Cow<'a, [SeatTable]>>>,
 }
 
 /// What the form states at a decision.
@@ -267,6 +332,8 @@ pub struct Read {
     pub rows: Vec<Row>,
     /// What the play-outs cost.
     pub cost: Cost,
+    /// The seconds the deals and their play-outs took, of the decision's.
+    pub seconds: f64,
 }
 
 /// One pass over a stretch.
@@ -279,8 +346,19 @@ pub struct PassRun {
     pub reads: Vec<(usize, Result<Read, String>)>,
     /// The pass with its counters ([`Pass::report`]).
     pub pass: Pass,
-    pub seconds: f64,
+    /// The decisions it came to, in turn, and the seconds each took.
+    pub steps: Vec<(usize, f64)>,
 }
+
+impl PassRun {
+    pub fn seconds(&self) -> f64 {
+        self.steps.iter().map(|(_, s)| s).sum()
+    }
+}
+
+/// What a pass gives the answers at a decision (its place in
+/// [`Form::decisions`]): its deals' play-outs, or why it has none.
+pub type Given<'r> = (usize, Result<&'r [Row], &'r str>);
 
 /// The form at work on one hand (module docs).
 pub struct Form<'a> {
@@ -310,7 +388,7 @@ impl<'a> Form<'a> {
         }
         let (seat, states) = hand.decisions()?;
         let last = states.len() - 1;
-        let mut decisions: Vec<Decision> = states
+        let decisions = states
             .into_iter()
             .enumerate()
             .map(|(i, (actions, state))| {
@@ -330,28 +408,10 @@ impl<'a> Form<'a> {
                     asked: every || i == last,
                     stretch: cfg.stretches.iter().rposition(|s| s.from <= discards),
                     state,
-                    table: None,
+                    table: OnceLock::new(),
                 }
             })
             .collect();
-        // The tables serve every pass of a stretch: taken once.
-        for s in 0..cfg.stretches.len() {
-            let end = decisions.iter().rposition(|d| d.read_in(s));
-            for d in decisions.iter_mut().take(end.map_or(0, |e| e + 1)) {
-                if d.stretch == Some(s) {
-                    d.table = match nets.tables {
-                        TableSource::None => None,
-                        TableSource::Stored(t) => t
-                            .get(&hand.table_id(d.actions))
-                            .map(|t| Cow::Borrowed(t.as_slice())),
-                        TableSource::Engine { model, net } => {
-                            let table = model.table(&net.encode_input(&d.state));
-                            Some(Cow::Owned(table.to_vec()))
-                        }
-                    };
-                }
-            }
-        }
         Ok(Form {
             hand,
             cfg,
@@ -370,22 +430,38 @@ impl<'a> Form<'a> {
             .collect()
     }
 
+    /// The other seats' tables at `d`: taken when a pass first comes there,
+    /// then kept for the other passes.
+    fn table<'d>(&self, d: &'d Decision<'a>) -> Option<&'d [SeatTable]> {
+        let take = || match self.nets.tables {
+            TableSource::None => None,
+            TableSource::Stored(t) => t
+                .get(&self.hand.table_id(d.actions))
+                .map(|t| Cow::Borrowed(t.as_slice())),
+            TableSource::Engine { model, net } => {
+                let table = model.table(&net.encode_input(&d.state));
+                Some(Cow::Owned(table.to_vec()))
+            }
+        };
+        d.table.get_or_init(take).as_deref()
+    }
+
     /// Runs pass `number` of a stretch over the stretch's decisions up to the
     /// last one that figures are asked for.
     pub fn pass(&self, stretch: usize, number: usize) -> PassRun {
-        let t = Instant::now();
         let s = &self.cfg.stretches[stretch];
         let cfg = PassCfg {
             cut_from: s.from,
             ..self.cfg.pass
         };
         let mut pass = Pass::new(s.seed, self.hand.id, number as u64);
-        let mut reads = Vec::new();
+        let (mut reads, mut steps) = (Vec::new(), Vec::new());
         let end = self.decisions.iter().rposition(|d| d.read_in(stretch));
         for (i, d) in self.decisions.iter().enumerate() {
             if d.stretch != Some(stretch) || Some(i) > end {
                 continue;
             }
+            let t = Instant::now();
             let at = At {
                 rules: self.hand.rules,
                 wall: self.hand.wall,
@@ -393,10 +469,9 @@ impl<'a> Form<'a> {
                 observer: self.seat,
                 index: i,
                 last: false,
-                table: match (&self.nets.tables, &d.table) {
-                    (TableSource::None, _) => TableAt::Unused,
-                    (_, None) => TableAt::Missing,
-                    (_, Some(t)) => TableAt::At(t),
+                table: match self.nets.tables {
+                    TableSource::None => TableAt::Unused,
+                    _ => self.table(d).map_or(TableAt::Missing, TableAt::At),
                 },
             };
             if d.read_in(stretch) {
@@ -408,13 +483,14 @@ impl<'a> Form<'a> {
                 // (a stop leaves the lines waiting for the next decision)
                 let _ = pass.step(&at, &cfg, self.nets.pricer, |_, _| ());
             }
+            steps.push((i, t.elapsed().as_secs_f64()));
         }
         PassRun {
             stretch,
             number,
             reads,
             pass,
-            seconds: t.elapsed().as_secs_f64(),
+            steps,
         }
     }
 
@@ -429,6 +505,7 @@ impl<'a> Form<'a> {
         cut: &Cut<'_>,
         mut rng: ChaCha8Rng,
     ) -> Result<Read, String> {
+        let t = Instant::now();
         let joined = cut
             .join(s.layouts, &mut rng)
             .ok_or("no three hands fit together")?;
@@ -461,22 +538,62 @@ impl<'a> Form<'a> {
                 &mut cost,
             ));
         }
-        Ok(Read { joined, rows, cost })
+        Ok(Read {
+            joined,
+            rows,
+            cost,
+            seconds: t.elapsed().as_secs_f64(),
+        })
     }
 
     /// What the form states at every asked decision (its place in
     /// [`Form::decisions`]), from the passes of [`Form::jobs`]. A pass that
     /// read nothing at a decision is left out there.
     pub fn answers(&self, runs: &[PassRun]) -> Vec<(usize, Answer)> {
+        let given: Vec<Given> = runs
+            .iter()
+            .flat_map(|run| &run.reads)
+            .map(|(i, read)| match read {
+                Ok(read) => (*i, Ok(read.rows.as_slice())),
+                Err(why) => (*i, Err(why.as_str())),
+            })
+            .collect();
+        self.answers_from(&given)
+    }
+
+    /// [`Form::answers`] from passes that ran elsewhere. A pass may give the
+    /// mean of its deals ([`mean_row`]) in their place: the figures are the
+    /// same, bit for bit.
+    pub fn answers_from(&self, given: &[Given]) -> Vec<(usize, Answer)> {
         self.decisions
             .iter()
             .enumerate()
             .filter(|(_, d)| d.asked)
-            .map(|(i, d)| (i, self.answer(i, d, runs)))
+            .map(|(i, d)| (i, self.answer(i, d, given)))
             .collect()
     }
 
-    fn answer(&self, i: usize, d: &Decision, runs: &[PassRun]) -> Answer {
+    /// The answers as JSON, an object for each decision.
+    pub fn json(&self, answers: &[(usize, Answer)]) -> Vec<Value> {
+        let of = |(i, answer): &(usize, Answer)| {
+            let d = &self.decisions[*i];
+            let moves: Vec<u16> = d.moves.iter().map(|a| a.code()).collect();
+            let mut v = json!({
+                "actions": d.actions, "discards": d.discards, "moves": moves, "stretch": d.stretch,
+            });
+            match answer {
+                Answer::Figures(x) => {
+                    v["figures"] = json!(x.iter().map(|&x| round3(x)).collect::<Vec<f64>>())
+                }
+                Answer::Win => v["win_legal"] = json!(true),
+                Answer::Failed(why) => v["error"] = json!(why),
+            }
+            v
+        };
+        answers.iter().map(of).collect()
+    }
+
+    fn answer(&self, i: usize, d: &Decision, given: &[Given]) -> Answer {
         if d.win {
             return Answer::Win;
         }
@@ -490,15 +607,10 @@ impl<'a> Form<'a> {
         };
         let mut passes = Vec::new();
         let mut why = "no pass was run";
-        for (at, read) in runs
-            .iter()
-            .filter(|r| r.stretch == stretch)
-            .flat_map(|r| &r.reads)
-        {
+        for (_, read) in given.iter().filter(|(at, _)| *at == i) {
             match read {
-                Ok(read) if *at == i => passes.push(read.rows.as_slice()),
-                Err(e) if *at == i => why = e,
-                _ => {}
+                Ok(rows) => passes.push(*rows),
+                Err(e) => why = e,
             }
         }
         if passes.is_empty() {
@@ -532,18 +644,29 @@ impl Decision<'_> {
 /// place among the depths) the ends state only the mean over the moves, and
 /// that read's means state how the moves lie about it.
 pub fn figures(passes: &[&[Row]], gaps: Option<usize>) -> Vec<f64> {
-    let mean = |x: Vec<f64>| x.iter().sum::<f64>() / x.len() as f64;
-    let means = |of: &dyn Fn(&Reading) -> f64| -> Vec<f64> {
-        let pass_mean = |deals: &[Row], m: usize| mean(deals.iter().map(|x| of(&x[m])).collect());
-        (0..passes[0][0].len())
-            .map(|m| mean(passes.iter().map(|deals| pass_mean(deals, m)).collect()))
-            .collect()
-    };
-    let ends = means(&|x| x.1.expect("a play-out to the end"));
+    let passes: Vec<Row> = passes.iter().map(|deals| mean_row(deals)).collect();
+    let moves = mean_row(&passes);
+    let end = |m: &Reading| m.1.expect("a play-out to the end");
+    let ends: Vec<f64> = moves.iter().map(end).collect();
     let Some(k) = gaps else {
         return ends;
     };
-    let reads = means(&|x| x.0[k]);
-    let up = mean(ends) - mean(reads.clone());
+    let mean = |x: &[f64]| x.iter().sum::<f64>() / x.len() as f64;
+    let reads: Vec<f64> = moves.iter().map(|m| m.0[k]).collect();
+    let up = mean(&ends) - mean(&reads);
     reads.iter().map(|r| r + up).collect()
+}
+
+/// The mean of some deals: for each move the mean of every read and of the
+/// end (`None` unless every deal was played to its end).
+pub fn mean_row(deals: &[Row]) -> Row {
+    let n = deals.len() as f64;
+    let moves = deals.first().map_or(0, |deal| deal.len());
+    let of_move = |m: usize| -> Reading {
+        let read = |k: usize| deals.iter().map(|deal| deal[m].0[k]).sum::<f64>() / n;
+        let ends: Option<f64> = deals.iter().map(|deal| deal[m].1).sum();
+        let reads = (0..deals[0][m].0.len()).map(read).collect();
+        (reads, ends.map(|sum| sum / n))
+    };
+    (0..moves).map(of_move).collect()
 }

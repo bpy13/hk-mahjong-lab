@@ -139,7 +139,8 @@ impl Model {
 
     /// For a model that prices with a pair split by suit: how often the hand
     /// part worked on one suit, so far. A guessed hand has three suits; the
-    /// work of the others was found in the thread's store ([`SUIT_SLOTS`]).
+    /// work of the others was found in the thread's store ([`SUIT_SLOTS`], or
+    /// the lean way's own).
     /// Copies of the model count together.
     pub fn pair_suit_runs(&self) -> Option<u64> {
         self.pair
@@ -334,6 +335,9 @@ type Kept = Arc<Choice>;
 /// this size).
 pub const SUIT_SLOTS: usize = 1 << 16;
 
+/// How many works of each suit a thread keeps for the lean way ([`Bench`]).
+const LEAN_SLOTS: usize = 1 << 13;
+
 /// One suit's kept work: the pricer, the seen choice, the suit, the bits of
 /// the suit's inputs, and the work.
 struct SuitSlot {
@@ -348,18 +352,23 @@ thread_local! {
     /// This thread's kept work of single suits. A thread prices one position
     /// at a time, so the store is that position's own.
     static SUITS: RefCell<Vec<Option<Box<SuitSlot>>>> = const { RefCell::new(Vec::new()) };
-    /// This thread's scratch space for the lean way.
+    /// This thread's scratch space and kept work for the lean way.
     static BENCH: RefCell<Option<Box<Bench>>> = const { RefCell::new(None) };
 }
 
-/// A thread's scratch space for the lean way, of one pricer at a time.
+/// A thread's scratch space and kept work for the lean way, of one pricer at a
+/// time.
 struct Bench {
     pricer: u64,
     /// The input row: only the raw planes are written.
     row: Vec<f32>,
     lean: Lean,
-    key: Vec<u32>,
-    y: [Vec<f32>; 3],
+    /// The kept work of single suits: `LEAN_SLOTS` slots for each suit, one
+    /// for each value of a hash, and a slot holds the newest work that fell
+    /// into it. `names`: the seen choice's number (0: an empty slot) and the
+    /// suit's tiles ([`suit_tiles`]). `work`: the slots' work in turn.
+    names: Vec<[u64; 2]>,
+    work: Vec<f32>,
     out: Vec<f32>,
 }
 
@@ -448,100 +457,61 @@ impl Pricer {
         let kept = &public.kept;
         BENCH.with(|bench| {
             let mut bench = bench.borrow_mut();
+            let len = self.net.suit_len();
             if bench.as_ref().is_none_or(|b| b.pricer != self.id) {
                 *bench = Some(Box::new(Bench {
                     pricer: self.id,
                     row: vec![0.0; self.net.input_len()],
                     lean: self.net.lean(),
-                    key: Vec::new(),
-                    y: std::array::from_fn(|_| vec![0.0; self.net.suit_len()]),
+                    names: vec![[0; 2]; 3 * LEAN_SLOTS],
+                    work: vec![0.0; 3 * LEAN_SLOTS * len],
                     out: Vec::new(),
                 }));
             }
             let Bench {
                 row,
                 lean,
-                key,
-                y,
+                names,
+                work,
                 out,
                 ..
             } = &mut **bench.as_mut().expect("made above");
-            for i in 0..KINDS {
-                let c = usize::from(hand.0[i]).min(4);
-                for k in 0..4 {
-                    row[f + k * KINDS + i] = if k < c { 1.0 } else { 0.0 };
+            let drawn = drawn.map(|t| t.index() as usize);
+            // The raw planes of the kinds from `from` up to `to`.
+            let write = |row: &mut [f32], from: usize, to: usize| {
+                for i in from..to {
+                    let c = usize::from(hand.0[i]).min(4);
+                    for k in 0..4 {
+                        row[f + k * KINDS + i] = if k < c { 1.0 } else { 0.0 };
+                    }
+                    let unseen = public.pool[i]
+                        .checked_sub(hand.0[i])
+                        .expect("a hand of tiles that are not public");
+                    row[f + 16 * KINDS + i] = f32::from(unseen) / 4.0;
+                    row[f + 18 * KINDS + i] = if drawn == Some(i) { 1.0 } else { 0.0 };
                 }
-                let unseen = public.pool[i]
-                    .checked_sub(hand.0[i])
-                    .expect("a hand of tiles that are not public");
-                row[f + 16 * KINDS + i] = f32::from(unseen) / 4.0;
-                row[f + 18 * KINDS + i] = 0.0;
-            }
-            if let Some(t) = drawn {
-                row[f + 18 * KINDS + t.index() as usize] = 1.0;
-            }
-            for (s, ys) in y.iter_mut().enumerate() {
-                self.suit_into(kept, row, s, lean, key, ys);
-            }
+            };
+            // Each suit's slot: its work is kept there or worked now.
+            let at: [usize; 3] = std::array::from_fn(|s| {
+                let name = [kept.serial, suit_tiles(hand, &public.pool, drawn, s)];
+                let hash = (name[0].wrapping_mul(0x517C_C1B7_2722_0A95) ^ name[1])
+                    .wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                let slot = s * LEAN_SLOTS + (hash >> 40) as usize % LEAN_SLOTS;
+                if names[slot] != name {
+                    write(row, 9 * s, 9 * s + 9);
+                    let ys = &mut work[slot * len..(slot + 1) * len];
+                    self.net.suit_work_into(row, &kept.handed, s, lean, ys);
+                    self.suits.fetch_add(1, Ordering::Relaxed);
+                    names[slot] = name;
+                }
+                slot
+            });
+            write(row, 27, KINDS);
             let codes = legal.iter().map(|a| a.code() as usize);
-            let suits = [&y[0][..], &y[1][..], &y[2][..]];
+            let suits = at.map(|slot| &work[slot * len..(slot + 1) * len]);
             self.net
                 .join_codes(row, &kept.handed, suits, codes, lean, out);
             log_softmax(out)
-        })
-    }
-
-    /// [`Pricer::suit`] written into `out`, with no allocation on the way. The
-    /// slots are the same, so the same suits are worked again.
-    fn suit_into(
-        &self,
-        kept: &Kept,
-        row: &[f32],
-        s: usize,
-        lean: &mut Lean,
-        key: &mut Vec<u32>,
-        out: &mut [f32],
-    ) {
-        self.net.suit_key_into(row, s, key);
-        let mut hash = (kept.serial ^ ((s as u64) << 56)).wrapping_mul(0x517C_C1B7_2722_0A95);
-        for &b in key.iter() {
-            hash = (hash.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517C_C1B7_2722_0A95);
-        }
-        let at = (hash >> 48) as usize % SUIT_SLOTS;
-        SUITS.with(|store| {
-            let mut store = store.borrow_mut();
-            if store.is_empty() {
-                store.resize_with(SUIT_SLOTS, || None);
-            }
-            if let Some(slot) = &store[at] {
-                let same = slot.pricer == self.id && slot.choice == kept.serial && slot.suit == s;
-                if same && slot.bits == *key {
-                    out.copy_from_slice(&slot.work);
-                    return;
-                }
-            }
-            self.net.suit_work_into(row, &kept.handed, s, lean, out);
-            self.suits.fetch_add(1, Ordering::Relaxed);
-            match &mut store[at] {
-                Some(slot) => {
-                    slot.pricer = self.id;
-                    slot.choice = kept.serial;
-                    slot.suit = s;
-                    slot.bits.clear();
-                    slot.bits.extend_from_slice(key);
-                    slot.work.clear();
-                    slot.work.extend_from_slice(out);
-                }
-                empty => {
-                    *empty = Some(Box::new(SuitSlot {
-                        pricer: self.id,
-                        choice: kept.serial,
-                        suit: s,
-                        bits: key.clone(),
-                        work: out.to_vec(),
-                    }));
-                }
-            }
         })
     }
 
@@ -627,6 +597,26 @@ impl Pricer {
     }
 }
 
+/// Eight counts below 8, three bits each.
+pub(crate) fn pack8(counts: &[u8]) -> u64 {
+    let x = u64::from_le_bytes(counts.try_into().expect("eight counts"));
+    // Moved together two, four and eight at a time.
+    let x = (x | x >> 5) & 0x003f_003f_003f_003f;
+    let x = (x | x >> 10) & 0x0000_0fff_0000_0fff;
+    (x | x >> 20) & 0x00ff_ffff
+}
+
+/// All that the hand part reads of suit `s`, packed: each kind's copies in
+/// `hand` and in the pool of tiles that are not public, and the tile drawn.
+fn suit_tiles(hand: &TileCounts, pool: &[u8; KINDS], drawn: Option<usize>, s: usize) -> u64 {
+    let nine = |c: &[u8]| pack8(&c[..8]) | u64::from(c[8]) << 24;
+    let kinds = 9 * s..9 * s + 9;
+    let drawn = drawn
+        .filter(|i| kinds.contains(i))
+        .map_or(0, |i| i - 9 * s + 1);
+    nine(&hand.0[kinds.clone()]) | nine(&pool[kinds]) << 27 | (drawn as u64) << 54
+}
+
 /// How many positions [`Model::log_probs_batch`] puts through the network at
 /// once: past a few dozen the batched pass gains no more.
 pub const BATCH: usize = 32;
@@ -682,4 +672,32 @@ fn log_softmax(scores: &[f32]) -> Vec<f64> {
         .iter()
         .map(|&x| (x as f64 - top) - ln_total)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::{Rng, SeedableRng};
+
+    #[test]
+    fn a_suits_name_holds_all_that_its_work_reads() {
+        // Read back from the name's bits, so no two suits' tiles share one.
+        let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(4);
+        for _ in 0..2_000 {
+            let mut hand = TileCounts::new();
+            hand.0.iter_mut().for_each(|c| *c = rng.gen_range(0..=4));
+            let pool: [u8; KINDS] = std::array::from_fn(|_| rng.gen_range(0..=4));
+            let drawn = [None, Some(rng.gen_range(0..KINDS))][rng.gen_range(0..2)];
+            for s in 0..3 {
+                let name = suit_tiles(&hand, &pool, drawn, s);
+                for i in 0..9 {
+                    let k = 9 * s + i;
+                    assert_eq!(name >> (3 * i) & 7, u64::from(hand.0[k]));
+                    assert_eq!(name >> (27 + 3 * i) & 7, u64::from(pool[k]));
+                    assert_eq!(name >> 54 == i as u64 + 1, drawn == Some(k));
+                }
+                assert!(name >> 54 <= 9);
+            }
+        }
+    }
 }

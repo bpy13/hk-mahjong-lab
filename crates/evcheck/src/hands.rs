@@ -84,13 +84,15 @@
 //! they are proposals, and [`reweigh`] draws the joined layouts again by their
 //! whole weight on their own marks ([`Record::log_weight`]).
 
-use crate::model::{Model, Public};
+use crate::model::{pack8, Model, Public};
 use crate::record::{Cache, Outcome, Record, WALL};
 use mahjong_games::Game;
 use mahjong_hk::{Action, Event, MeldKind, RuleSet, State};
 use mahjong_tiles::{Tile, TileCounts, NUM_KINDS};
 use rand::Rng;
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hash, Hasher};
+use std::sync::OnceLock;
 
 /// Where each seat's dealt tiles start in the wall (`docs/rules/hk.md` §3.2).
 const DEAL_START: [usize; 5] = [0, 14, 27, 40, 53];
@@ -340,7 +342,13 @@ fn log_sum(x: &[f64]) -> f64 {
 
 /// The natural log of `n!`.
 pub fn ln_fact(n: usize) -> f64 {
-    (2..=n).map(|k| (k as f64).ln()).sum()
+    // The sampler asks for the first few again and again.
+    static FIRST: OnceLock<[f64; 64]> = OnceLock::new();
+    let sum = |n: usize| (2..=n).map(|k| (k as f64).ln()).sum();
+    match FIRST.get_or_init(|| std::array::from_fn(sum)).get(n) {
+        Some(&x) => x,
+        None => sum(n),
+    }
 }
 
 /// A distribution over hands of a fixed size: each kind's count has its own
@@ -349,6 +357,8 @@ pub fn ln_fact(n: usize) -> f64 {
 #[derive(Clone)]
 pub struct HandDist {
     t: [[f64; 5]; NUM_KINDS],
+    /// The logs of `t`.
+    ln_t: [[f64; 5]; NUM_KINDS],
     /// `z[k][r]`: the total weight of the ways kinds `k..` hold `r` tiles.
     z: Vec<[f64; 15]>,
     size: usize,
@@ -380,7 +390,8 @@ impl HandDist {
                 z[k][r] = sum;
             }
         }
-        (z[0][size] > 0.0).then_some(HandDist { t, z, size })
+        let ln_t = t.map(|row| row.map(f64::ln));
+        (z[0][size] > 0.0).then_some(HandDist { t, ln_t, z, size })
     }
 
     /// The exact prior of one seat's hand when `cap` copies of each kind are
@@ -451,7 +462,7 @@ impl HandDist {
             if c > 4 {
                 return f64::NEG_INFINITY;
             }
-            lw += self.t[k][c].ln();
+            lw += self.ln_t[k][c];
         }
         lw - self.z[0][self.size].ln()
     }
@@ -601,10 +612,7 @@ impl Kept {
 /// seat at a later decision of the same hand can use them again
 /// ([`Seat::with_factors`]).
 #[derive(Default)]
-pub struct Factors {
-    own: HashMap<(u32, [u8; NUM_KINDS], u8), f64>,
-    win: HashMap<(u32, [u8; NUM_KINDS]), f64>,
-}
+pub struct Factors(Priced);
 
 /// The sampler of one seat's hidden tiles (see the module docs).
 pub struct Seat<'a> {
@@ -612,8 +620,7 @@ pub struct Seat<'a> {
     pub model: &'a Model,
     pub base: &'a Base,
     pub seat: usize,
-    own: HashMap<OwnKey, f64>,
-    win: HashMap<WinKey, f64>,
+    priced: Priced,
     /// The lean way's kept work of the public part, by seen choice: the item,
     /// and whether the factor is of the window after it ([`Seat::settle`]).
     pubs: HashMap<(u32, bool), Public>,
@@ -640,11 +647,63 @@ pub struct Seat<'a> {
     pub adapt: bool,
 }
 
-/// What identifies a turn factor in the cache: the item, the hand, the tile
-/// drawn (255: none).
-type OwnKey = (u32, [u8; NUM_KINDS], u8);
-/// What identifies a window factor in the cache: the item, the hand.
-type WinKey = (u32, [u8; NUM_KINDS]);
+/// The cache of priced factors.
+type Priced = HashMap<Key, f64, BuildHasherDefault<KeyHasher>>;
+
+/// What identifies a factor in the cache, packed: the item, the hand (three
+/// bits a kind), and the tile drawn (63: none) or that the factor is of the
+/// window after the item (64). A sampler keeps up to a million of them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Key(u64, u64);
+
+impl Key {
+    /// Of a turn factor.
+    fn own(item: usize, hand: &TileCounts, drawn: Option<Tile>) -> Key {
+        Key::new(item, hand, drawn.map_or(63, |t| t.index()))
+    }
+
+    /// Of a window factor.
+    fn win(item: usize, hand: &TileCounts) -> Key {
+        Key::new(item, hand, 64)
+    }
+
+    fn new(item: usize, hand: &TileCounts, tag: u8) -> Key {
+        debug_assert!(item < 1 << 16 && hand.0.iter().all(|&c| c < 8));
+        let c = &hand.0;
+        let last = u64::from(c[32]) | u64::from(c[33]) << 3;
+        Key(
+            pack8(&c[..8]) | pack8(&c[8..16]) << 24 | (item as u64) << 48,
+            pack8(&c[16..24]) | pack8(&c[24..32]) << 24 | last << 48 | u64::from(tag) << 54,
+        )
+    }
+}
+
+impl Hash for Key {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        state.write_u64(self.0);
+        state.write_u64(self.1);
+    }
+}
+
+/// A cheap hasher for [`Key`]: the default one took longer than the rest of a
+/// look-up.
+#[derive(Default)]
+struct KeyHasher(u64);
+
+impl Hasher for KeyHasher {
+    fn finish(&self) -> u64 {
+        // The map also reads the low half, whose bits mix least.
+        self.0 ^ self.0 >> 32
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(u64::from(b));
+        }
+    }
+    fn write_u64(&mut self, k: u64) {
+        self.0 = (self.0.rotate_left(32) ^ k).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+}
 
 /// One walk of [`Seat::eval`]: its arguments.
 #[derive(Clone, Copy)]
@@ -740,8 +799,7 @@ impl<'a> Seat<'a> {
             model,
             base,
             seat,
-            own: HashMap::new(),
-            win: HashMap::new(),
+            priced: Priced::default(),
             pubs: HashMap::new(),
             stats: SeatStats::default(),
             look: 1,
@@ -764,8 +822,7 @@ impl<'a> Seat<'a> {
             model,
             base,
             seat,
-            own: factors.own,
-            win: factors.win,
+            priced: factors.0,
             // Not handed on: a new base layout has its own marks of the
             // seat's own discards, so the public inputs are its own.
             pubs: HashMap::new(),
@@ -778,10 +835,7 @@ impl<'a> Seat<'a> {
 
     /// The factors priced so far, to hand on.
     pub fn into_factors(self) -> Factors {
-        Factors {
-            own: self.own,
-            win: self.win,
-        }
+        Factors(self.priced)
     }
 
     /// The log factor of the seat's turn decision at `item` when it holds
@@ -789,13 +843,13 @@ impl<'a> Seat<'a> {
     /// chance of the recorded action; 0 when there was no choice; `-inf` when
     /// the hand cannot do what the record says or could have won.
     pub fn own_factor(&mut self, item: usize, hand: &TileCounts, drawn: Option<Tile>) -> f64 {
-        let key = (item as u32, hand.0, drawn.map_or(255, |t| t.index()));
-        if let Some(&v) = self.own.get(&key) {
+        let key = Key::own(item, hand, drawn);
+        if let Some(&v) = self.priced.get(&key) {
             self.stats.hits += 1;
             return v;
         }
         let v = self.own_uncached(item, hand, drawn);
-        self.own.insert(key, v);
+        self.priced.insert(key, v);
         v
     }
 
@@ -958,14 +1012,28 @@ impl<'a> Seat<'a> {
     /// when the seat was not asked; `-inf` when it could have won or could not
     /// make the claim it made.
     pub fn window_factor(&mut self, item: usize, hand: &TileCounts) -> f64 {
-        let key = (item as u32, hand.0);
-        if let Some(&v) = self.win.get(&key) {
+        // Most windows ask the seat nothing. That takes less time to see than
+        // to look up, and kept they would fill most of the cache.
+        if !self.may_be_asked(item, hand) {
+            return self.not_asked(item);
+        }
+        let key = Key::win(item, hand);
+        if let Some(&v) = self.priced.get(&key) {
             self.stats.hits += 1;
             return v;
         }
         let v = self.window_uncached(item, hand);
-        self.win.insert(key, v);
+        self.priced.insert(key, v);
         v
+    }
+
+    /// The factor of a window in which the seat has nothing to declare: fine
+    /// unless the record says that it claimed there.
+    fn not_asked(&self, item: usize) -> f64 {
+        match self.rec.items[item].outcome {
+            Outcome::Claim { seat, .. } if seat as usize == self.seat => f64::NEG_INFINITY,
+            _ => 0.0,
+        }
     }
 
     /// The state in which the seat declares in the window after `item`, with
@@ -1088,25 +1156,22 @@ impl<'a> Seat<'a> {
             Action::AddedKong(t) => (t, false),
             _ => return true,
         };
-        if hand[t] >= 4 || hand.total() > 13 {
+        if hand[t] >= 4 || (thrown && hand[t] >= 2) {
+            return true;
+        }
+        if thrown && (it.seat as usize + 1) % 4 == self.seat && t.is_suited() {
+            let has = |d: i8| t.offset(d).is_some_and(|x| hand[x] > 0);
+            if (has(-2) && has(-1)) || (has(-1) && has(1)) || (has(1) && has(2)) {
+                return true;
+            }
+        }
+        let total = hand.total();
+        if total > 13 {
             return true;
         }
         let mut with = *hand;
         with.add(t);
-        if mahjong_hk::hand::is_complete(&with, (13 - hand.total()) / 3) {
-            return true;
-        }
-        if !thrown {
-            return false;
-        }
-        if hand[t] >= 2 {
-            return true;
-        }
-        if (it.seat as usize + 1) % 4 == self.seat && t.is_suited() {
-            let has = |d: i8| t.offset(d).is_some_and(|x| hand[x] > 0);
-            return (has(-2) && has(-1)) || (has(-1) && has(1)) || (has(1) && has(2));
-        }
-        false
+        mahjong_hk::hand::is_complete(&with, (13 - total) / 3)
     }
 
     fn window_uncached(&mut self, item: usize, hand: &TileCounts) -> f64 {
@@ -1153,14 +1218,7 @@ impl<'a> Seat<'a> {
             Outcome::Claim { seat, action } if seat as usize == s => Some(action),
             _ => None,
         };
-        // Not asked: fine unless the record says this seat claimed.
-        let not_asked = || {
-            Some(Price::Known(if mine.is_some() {
-                f64::NEG_INFINITY
-            } else {
-                0.0
-            }))
-        };
+        let not_asked = || Some(Price::Known(self.not_asked(item)));
         let old = st0.hand(s);
         if old.total() != hand.total() {
             return not_asked();
@@ -1264,12 +1322,7 @@ impl<'a> Seat<'a> {
             Outcome::Claim { seat, action } if seat as usize == s => Some(action),
             _ => None,
         };
-        // Not asked: fine unless the record says this seat claimed.
-        let not_asked = Price::Known(if mine.is_some() {
-            f64::NEG_INFINITY
-        } else {
-            0.0
-        });
+        let not_asked = Price::Known(self.not_asked(item));
         if !self.may_be_asked(item, hand) {
             return not_asked;
         }
@@ -1319,9 +1372,9 @@ impl<'a> Seat<'a> {
     /// for nothing, kept in the cache all the same.
     pub fn prefetch(&mut self, walks: &[Walk<'_>], cap: usize) {
         let mut misses = Vec::new();
-        let (mut own_seen, mut win_seen) = (HashSet::new(), HashSet::new());
+        let mut seen = HashSet::default();
         for w in walks {
-            self.misses(w, cap, &mut misses, &mut own_seen, &mut win_seen);
+            self.misses(w, cap, &mut misses, &mut seen);
         }
         let mut ask: Vec<(Miss, Box<State>, Vec<Action>, Read)> = Vec::new();
         for m in misses {
@@ -1360,28 +1413,23 @@ impl<'a> Seat<'a> {
     }
 
     fn store(&mut self, m: Miss, v: f64) {
-        match m {
-            Miss::Own(item, h, d) => {
-                self.own
-                    .insert((item as u32, h.0, d.map_or(255, |t| t.index())), v);
-            }
-            Miss::Win(item, h) => {
-                self.win.insert((item as u32, h.0), v);
-            }
-        }
+        let key = match m {
+            Miss::Own(item, h, d) => Key::own(item, &h, d),
+            Miss::Win(item, h) => Key::win(item, &h),
+        };
+        self.priced.insert(key, v);
     }
 
     /// The factors [`Seat::eval`] will ask on `w` that the cache does not
-    /// hold and `own_seen` / `win_seen` do not list yet, at most `cap`, in
-    /// the order `eval` asks them. The walk is `eval`'s, with no factor
+    /// hold and `seen` does not list yet, at most `cap`, in the order `eval`
+    /// asks them. The walk is `eval`'s, with no factor
     /// priced: one not cached counts as 0, the most it can be.
     fn misses(
         &self,
         w: &Walk<'_>,
         cap: usize,
         out: &mut Vec<Miss>,
-        own_seen: &mut HashSet<OwnKey>,
-        win_seen: &mut HashSet<WinKey>,
+        seen: &mut HashSet<Key, BuildHasherDefault<KeyHasher>>,
     ) {
         let script = &self.base.scripts[self.seat];
         let mut cur = w.hand;
@@ -1423,11 +1471,11 @@ impl<'a> Seat<'a> {
                         }
                         None => None,
                     };
-                    let key = (item as u32, cur.0, drawn.map_or(255, |t| t.index()));
-                    let f = match self.own.get(&key) {
+                    let key = Key::own(item, &cur, drawn);
+                    let f = match self.priced.get(&key) {
                         Some(&v) => v,
                         None => {
-                            if own_seen.insert(key) {
+                            if seen.insert(key) {
                                 out.push(Miss::Own(item, cur, drawn));
                                 found += 1;
                             }
@@ -1449,16 +1497,17 @@ impl<'a> Seat<'a> {
                     }
                 }
                 Op::Window { item } => {
-                    let key = (item as u32, cur.0);
-                    let f = match self.win.get(&key) {
-                        Some(&v) => v,
-                        None => {
-                            if win_seen.insert(key) {
-                                out.push(Miss::Win(item, cur));
-                                found += 1;
-                            }
-                            0.0
+                    let key = Key::win(item, &cur);
+                    let f = if !self.may_be_asked(item, &cur) {
+                        self.not_asked(item)
+                    } else if let Some(&v) = self.priced.get(&key) {
+                        v
+                    } else {
+                        if seen.insert(key) {
+                            out.push(Miss::Win(item, cur));
+                            found += 1;
                         }
+                        0.0
                     };
                     if ix >= w.mid {
                         old += f;
@@ -1867,8 +1916,7 @@ impl<'a> Seat<'a> {
                         }
                         None => None,
                     };
-                    let key = (item as u32, cur.0, drawn.map_or(255, |t| t.index()));
-                    if self.look > 1 && !self.own.contains_key(&key) {
+                    if self.look > 1 && !self.priced.contains_key(&Key::own(item, &cur, drawn)) {
                         let w = Walk {
                             hand: *hand,
                             picks,
@@ -1895,7 +1943,10 @@ impl<'a> Seat<'a> {
                     }
                 }
                 Op::Window { item } => {
-                    if self.look > 1 && !self.win.contains_key(&(item as u32, cur.0)) {
+                    if self.look > 1
+                        && self.may_be_asked(item, &cur)
+                        && !self.priced.contains_key(&Key::win(item, &cur))
+                    {
                         let w = Walk {
                             hand: *hand,
                             picks,
@@ -3482,6 +3533,88 @@ pub fn coupling(unseen: &TileCounts, hands: [&TileCounts; 3]) -> Option<f64> {
 /// The kinds a line holds, each with its count.
 type Held = Vec<(usize, usize)>;
 
+/// One seat's lines as the last of [`join`]'s triples, by the kinds they hold:
+/// what two other lines leave settles all of them together.
+struct Thirds {
+    /// Each line's own part of a triple's log weight.
+    own: Vec<f64>,
+    /// For each kind and each number of it from one to four, the lines that hold
+    /// so many.
+    with: Vec<[Vec<u32>; 4]>,
+    /// For each kind and each number of it left, the lines that need more, as
+    /// bits.
+    short: Vec<[Vec<u64>; 5]>,
+    /// The lines that can never lie with others, as bits.
+    never: Vec<u64>,
+}
+
+impl Thirds {
+    fn new(side: &[(f64, Held)]) -> Thirds {
+        let words = side.len().div_ceil(64);
+        let mut t = Thirds {
+            own: side.iter().map(|x| x.0).collect(),
+            with: vec![Default::default(); NUM_KINDS],
+            short: vec![std::array::from_fn(|_| vec![0; words]); NUM_KINDS],
+            never: vec![0; words],
+        };
+        for (i, (own, held)) in side.iter().enumerate() {
+            let (word, bit) = (i / 64, 1u64 << (i % 64));
+            if *own == f64::NEG_INFINITY {
+                t.never[word] |= bit;
+                continue;
+            }
+            for &(k, h) in held {
+                t.with[k][h - 1].push(i as u32);
+                for short in &mut t.short[k][..h] {
+                    short[word] |= bit;
+                }
+            }
+        }
+        t
+    }
+
+    /// The weight of every line that fits in `left`, in the lines' order, handed
+    /// to `each`. `base`: the other two lines' log weight; `lf`: the logs of the
+    /// factorials; `s` and `out`: scratch space.
+    fn weigh(
+        &self,
+        left: &[usize; NUM_KINDS],
+        base: f64,
+        lf: &[f64; 5],
+        (s, out): &mut (Vec<f64>, Vec<u64>),
+        mut each: impl FnMut(usize, f64),
+    ) {
+        out.clone_from(&self.never);
+        for (short, &l) in self.short.iter().zip(left) {
+            for (out, short) in out.iter_mut().zip(&short[l]) {
+                *out |= short;
+            }
+        }
+        s.clear();
+        s.extend(self.own.iter().map(|own| base + own));
+        // A line's kinds add up in their order. A kind's last copy adds nothing.
+        for (with, &l) in self.with.iter().zip(left) {
+            if l > 1 {
+                for (h, with) in (1..=l).zip(with) {
+                    let more = lf[l] - lf[l - h];
+                    for &i in with {
+                        s[i as usize] += more;
+                    }
+                }
+            }
+        }
+        for (word, out) in out.iter().enumerate() {
+            let mut fits = !out;
+            while fits != 0 {
+                let i = word * 64 + fits.trailing_zeros() as usize;
+                fits &= fits - 1;
+                let Some(s) = s.get(i) else { break };
+                each(i, s.exp());
+            }
+        }
+    }
+}
+
 /// Three seats' draws joined. Each seat's lines are draws of its own tiles,
 /// line `i` of seat `s` counting `exp(weights[s][i])` times (an empty list:
 /// all alike); a triple of lines (one of each seat) lies together as often as
@@ -3549,33 +3682,24 @@ pub fn join<R: Rng + ?Sized>(
         let base: f64 = a.0 + b.0 + cap - left.iter().map(|&x| lf[x]).sum::<f64>();
         Some((left, base))
     };
-    let third = |left: &[usize; NUM_KINDS], base: f64, k3: usize| -> f64 {
-        let c = &side[2][k3];
-        if c.0 == f64::NEG_INFINITY {
-            return 0.0;
-        }
-        let mut s = base + c.0;
-        for &(k, h) in &c.1 {
-            if h > left[k] {
-                return 0.0;
-            }
-            s += lf[left[k]] - lf[left[k] - h];
-        }
-        s.exp()
-    };
+    let thirds = Thirds::new(&side[2]);
+    let mut room = Default::default();
     let n = [pops[0].len(), pops[1].len(), pops[2].len()];
     let mut first = vec![0.0f64; n[0]];
+    // Each pair's weight with every third line, for the draws below.
+    let mut second = vec![0.0f64; n[0] * n[1]];
     let (mut sum, mut squares) = (0.0f64, 0.0f64);
     for (i, f) in first.iter_mut().enumerate() {
         for j in 0..n[1] {
             let Some((left, base)) = pair(i, j) else {
                 continue;
             };
-            for k3 in 0..n[2] {
-                let w = third(&left, base, k3);
+            let both = &mut second[i * n[1] + j];
+            thirds.weigh(&left, base, &lf, &mut room, |_, w| {
                 *f += w;
                 squares += w * w;
-            }
+                *both += w;
+            });
         }
         sum += *f;
     }
@@ -3597,21 +3721,13 @@ pub fn join<R: Rng + ?Sized>(
         last
     };
     let mut out = Vec::with_capacity(count);
-    let mut second = vec![0.0f64; n[1]];
     let mut last = vec![0.0f64; n[2]];
     for _ in 0..count {
         let i = draw(&first, rng);
-        for (j, s) in second.iter_mut().enumerate() {
-            *s = match pair(i, j) {
-                Some((left, base)) => (0..n[2]).map(|k3| third(&left, base, k3)).sum(),
-                None => 0.0,
-            };
-        }
-        let j = draw(&second, rng);
+        let j = draw(&second[i * n[1]..(i + 1) * n[1]], rng);
         let (left, base) = pair(i, j)?;
-        for (k3, w) in last.iter_mut().enumerate() {
-            *w = third(&left, base, k3);
-        }
+        last.fill(0.0);
+        thirds.weigh(&left, base, &lf, &mut room, |k3, w| last[k3] = w);
         out.push([i, j, draw(&last, rng)]);
     }
     Some((out, sum * sum / squares))
@@ -3849,4 +3965,38 @@ pub fn replay_seat(rec: &Record, model: &Model, wall: &[Tile], seat: usize) -> O
 /// hands and the undrawn wall, as counts (bonus tiles left out).
 pub fn unseen_now(rec: &Record) -> TileCounts {
     rec.state.unseen(rec.observer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::SeedableRng;
+
+    #[test]
+    fn a_factors_key_holds_all_that_names_it() {
+        // Read back from the key's bits, so no two factors share one.
+        let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(3);
+        for _ in 0..2_000 {
+            let mut hand = TileCounts::new();
+            hand.0.iter_mut().for_each(|c| *c = rng.gen_range(0..=4));
+            let (item, tile) = (
+                rng.gen_range(0..300),
+                Tile::from_index(rng.gen_range(0..34)),
+            );
+            for (key, tag) in [
+                (Key::own(item, &hand, Some(tile)), u64::from(tile.index())),
+                (Key::own(item, &hand, None), 63),
+                (Key::win(item, &hand), 64),
+            ] {
+                let Key(a, b) = key;
+                let count = |k: usize| match k {
+                    0..=15 => a >> (3 * k) & 7,
+                    16..=31 => b >> (3 * (k - 16)) & 7,
+                    _ => b >> (48 + 3 * (k - 32)) & 7,
+                };
+                assert!((0..NUM_KINDS).all(|k| count(k) == u64::from(hand.0[k])));
+                assert_eq!((a >> 48, b >> 54), (item as u64, tag));
+            }
+        }
+    }
 }

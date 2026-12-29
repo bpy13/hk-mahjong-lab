@@ -42,10 +42,10 @@
 use crate::danger::Danger;
 use crate::passed::Passed;
 use crate::view::SeatView;
-use mahjong_analysis::{faan_shanten, shanten, HandView, Swaps, UNREACHABLE};
+use mahjong_analysis::{faan_distance, faan_lowering, shanten, HandView, Swaps, UNREACHABLE};
 use mahjong_games::Game;
-use mahjong_hk::{Event, State};
-use mahjong_tiles::{Suit, Tile, TileCounts, NUM_KINDS};
+use mahjong_hk::{Event, RuleSet, State};
+use mahjong_tiles::{Tile, TileCounts, NUM_KINDS};
 
 /// Number of 34-wide tile planes.
 pub const PLANES: usize = 26;
@@ -62,79 +62,118 @@ fn plane(out: &mut [f32], p: usize) -> &mut [f32] {
     &mut out[p * NUM_KINDS..(p + 1) * NUM_KINDS]
 }
 
-/// Whether a copy of `t` added to `hand` would sit alone: no copy of `t` held
-/// and, for a suited tile, no tile within two places of it in its suit. Such a
-/// tile joins no meld, pair or partial meld, so no group's shape counts change.
-fn isolated(hand: &TileCounts, t: Tile) -> bool {
-    if hand[t] > 0 {
-        return false;
-    }
-    let i = t.index() as usize;
-    if t.is_honour() {
-        return true;
-    }
-    let (start, pos) = (i / 9 * 9, i % 9);
-    (pos.saturating_sub(2)..=(pos + 2).min(8)).all(|p| hand.0[start + p] == 0)
-}
-
-/// The suit with the most tiles, as `analysis::targets` picks its flush suit
-/// (`max_by_key`: the last of equals).
-fn best_suit(all: &TileCounts) -> Suit {
-    Suit::ALL
-        .into_iter()
-        .max_by_key(|&s| all.suit_counts(s).iter().map(|&c| c as u32).sum::<u32>())
-        .expect("three suits")
-}
-
-/// What [`acceptance_given`] may skip for a tile.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Shortcut {
-    /// Evaluate the measure.
-    Evaluate,
-    /// Adding the tile provably does not lower the measure.
-    Unchanged,
-    /// Adding the tile changes the measure exactly as adding any other tile of
-    /// the same class (0–3) does: evaluate the first, reuse its answer.
-    SameAs(u8),
-}
-
-/// [`mahjong_analysis::acceptance`] for a hand whose measure is already known
-/// (`base`; `metric` gets the tile added and the hand with it), skipping the
-/// evaluations `shortcut(t)` makes unnecessary. Same count, fewer evaluations: the faan-aware acceptance was
-/// 85 % of [`encode`]'s time. Returns the count and the tiles that lower the
-/// measure (bit = tile index).
-fn acceptance_given(
-    hand: &TileCounts,
-    unseen: &TileCounts,
-    base: i8,
-    mut metric: impl FnMut(Tile, &TileCounts) -> i8,
-    shortcut: impl Fn(Tile) -> Shortcut,
-) -> (u32, u64) {
-    let mut c = *hand;
+/// The tiles of `set` (bit = tile index) by their copies in `of`.
+fn copies(set: u64, of: &TileCounts) -> u32 {
+    let mut left = set;
     let mut n = 0;
-    let mut lowering = 0u64;
-    let mut class_lowers: [Option<bool>; 4] = [None; 4];
-    for t in Tile::all_kinds() {
-        if unseen[t] == 0 || c[t] >= 4 {
-            continue;
-        }
-        let mut eval = || {
-            c.add(t);
-            let lower = metric(t, &c) < base;
-            c.remove(t);
-            lower
+    while left != 0 {
+        n += of.0[left.trailing_zeros() as usize] as u32;
+        left &= left - 1;
+    }
+    n
+}
+
+/// A distance to a ready hand and the tiles still to come that shorten it (bit =
+/// tile index).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Way {
+    shanten: i8,
+    lowering: u64,
+}
+
+/// What [`encode_for`] writes of one hand's shape.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Shape {
+    plain: Way,
+    /// The faan-aware way; its tiles only where [`OwnHand`] says so.
+    faan: Way,
+    /// The faan of its target (0 without one).
+    worth: u8,
+}
+
+impl Shape {
+    /// The two shantens, and the target's faan, of the view with its hand's
+    /// `plain` shanten.
+    fn of(view: &HandView, plain: i8, rules: &RuleSet) -> Shape {
+        let (faan, worth) = faan_distance(view, rules);
+        let way = |shanten| Way {
+            shanten,
+            lowering: 0,
         };
-        let lower = match shortcut(t) {
-            Shortcut::Unchanged => false,
-            Shortcut::Evaluate => eval(),
-            Shortcut::SameAs(k) => *class_lowers[k as usize].get_or_insert_with(eval),
-        };
-        if lower {
-            n += unseen[t] as u32;
-            lowering |= 1 << t.index();
+        Shape {
+            plain: way(plain),
+            faan: way(faan),
+            worth,
         }
     }
-    (n, lowering)
+}
+
+/// A seat's own hand as [`encode_for`] reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OwnHand {
+    whole: Shape,
+    /// At a turn: the hand less one of each kind it holds, in tile order.
+    /// `plain`'s tiles stand for each, `faan`'s for those at the lowest
+    /// faan-aware shanten.
+    less: [Shape; 14],
+}
+
+impl OwnHand {
+    fn of(view: &SeatView, turn: bool) -> OwnHand {
+        let rules = &view.rules;
+        let n_melds = view.melds.len();
+        let mut own = OwnHand {
+            whole: Shape::of(&view.hand_view(), shanten(&view.concealed, n_melds), rules),
+            less: [Shape::default(); 14],
+        };
+        if !turn {
+            return own;
+        }
+        let open = Tile::all_kinds().filter(|&x| view.unseen[x] > 0);
+        let open = open.fold(0, |m, x| m | 1u64 << x.index());
+        // The plain shanten of the hand with tiles swapped shares its work.
+        let mut swaps = Swaps::new(&view.concealed, n_melds);
+        let mut hands = [TileCounts::new(); 14];
+        let mut best = UNREACHABLE;
+        for (k, t) in view.concealed.kinds().enumerate() {
+            let h = &mut hands[k];
+            *h = view.concealed;
+            h.remove(t);
+            let hv = HandView {
+                concealed: h,
+                ..view.hand_view()
+            };
+            let mut minus = swaps.minus(t);
+            let shape = &mut own.less[k];
+            *shape = Shape::of(&hv, minus.shanten(), rules);
+            shape.plain.lowering = minus.lowering(open);
+            debug_assert_eq!(shape.plain.shanten, shanten(h, n_melds));
+            best = best.min(shape.faan.shanten);
+        }
+        if best < UNREACHABLE {
+            for (h, shape) in hands.iter().zip(&mut own.less) {
+                if shape.faan.shanten != best || h.total() == 0 {
+                    continue;
+                }
+                // The faan-aware shanten is never below the plain one (each plan
+                // only drops tiles, restricts shapes or fixes pungs, and each tile
+                // short of a planned pung costs one exchange). So when the two are
+                // equal now, only a tile that lowers the plain shanten can lower
+                // the faan-aware one.
+                let ask = if best == shape.plain.shanten {
+                    shape.plain.lowering
+                } else {
+                    open
+                };
+                let hv = HandView {
+                    concealed: h,
+                    ..view.hand_view()
+                };
+                shape.faan.lowering = faan_lowering(&hv, rules, best, ask);
+            }
+        }
+        own
+    }
 }
 
 /// Encodes the decision of the player to act into `out` (length [`STATE_LEN`]).
@@ -226,133 +265,23 @@ pub fn encode_for(state: &State, me: usize, out: &mut [f32]) {
             p[t.index() as usize] = danger.tile(t) as f32;
         }
     }
-    // Shanten, acceptance and target faan after each discard (turn decisions).
-    // The acceptance counts skip the tiles that provably leave the measure
-    // unchanged (see `acceptance_given`); the golden-hash tests check that the
-    // output is the same as with `analysis::acceptance`.
-    let n_melds = view.melds.len();
+    // Shanten, acceptance and target faan after each discard (turn decisions;
+    // elsewhere every tile reads "not in hand").
     let scale = |s: i8| ((s as f32 + 1.0) / 9.0).clamp(0.0, 1.0);
+    let far = |s: i8| if s >= UNREACHABLE { 1.0 } else { scale(s) };
+    let near = |n: u32| (n as f32 / 60.0).min(1.0);
     let in_turn = acting && state.phase_name() == "turn";
-    let mut faan_after = [i8::MAX; NUM_KINDS];
-    // Per discard: plain shanten after it and the tiles that would lower it.
-    let mut plain_after = [i8::MAX; NUM_KINDS];
-    let mut plain_lowering = [0u64; NUM_KINDS];
-    // The plain shanten of the hand with tiles swapped shares its work.
-    let mut swaps = in_turn.then(|| Swaps::new(&view.concealed, n_melds));
-    for t in Tile::all_kinds() {
-        let i = t.index() as usize;
-        if !in_turn || view.concealed[t] == 0 {
-            plane(out, 21)[i] = 1.0;
-            plane(out, 22)[i] = 1.0;
-            continue;
-        }
-        let mut h = view.concealed;
-        h.remove(t);
-        let mut minus = swaps.as_mut().expect("made for a turn").minus(t);
-        let base = minus.shanten();
-        debug_assert_eq!(base, shanten(&h, n_melds));
-        plane(out, 21)[i] = scale(base);
-        let (acc, lowering) = acceptance_given(
-            &h,
-            &view.unseen,
-            base,
-            |x, c| {
-                let s = minus.shanten_with(x);
-                debug_assert_eq!(s, shanten(c, n_melds));
-                s
-            },
-            |x| {
-                if isolated(&h, x) && !(n_melds == 0 && x.is_terminal_or_honour()) {
-                    Shortcut::Unchanged
-                } else {
-                    Shortcut::Evaluate
-                }
-            },
-        );
-        plane(out, 23)[i] = (acc as f32 / 60.0).min(1.0);
-        plain_after[i] = base;
-        plain_lowering[i] = lowering;
-        let fs = faan_shanten(
-            &HandView {
-                concealed: &h,
-                ..view.hand_view()
-            },
-            rules,
-        );
-        plane(out, 22)[i] = if fs.shanten >= UNREACHABLE {
-            1.0
-        } else {
-            scale(fs.shanten)
-        };
-        plane(out, 25)[i] = fs.target.map_or(0.0, |x| x.faan as f32 / 10.0);
-        faan_after[i] = fs.shanten;
-    }
-    let best = faan_after.iter().copied().min().unwrap_or(i8::MAX);
-    if in_turn && best < UNREACHABLE {
-        // What the faan-aware measure's list of plans reads besides the shapes:
-        // the suit with the most tiles (melds included) and the honour count.
-        let mut melded = TileCounts::new();
-        for m in &view.melds {
-            m.add_to(&mut melded);
-        }
-        for t in Tile::all_kinds().filter(|t| faan_after[t.index() as usize] == best) {
-            let mut h = view.concealed;
-            h.remove(t);
-            let hv = HandView {
-                concealed: &h,
-                ..view.hand_view()
-            };
-            let mut all = h;
-            for k in Tile::all_kinds() {
-                all.0[k.index() as usize] += melded[k];
-            }
-            let suit_now = best_suit(&all);
-            let honours_now: u32 = (27..34).map(|i| all.0[i] as u32).sum();
-            // The faan-aware shanten is never below the plain one (each plan
-            // only drops tiles, restricts shapes or fixes pungs, and each tile
-            // short of a planned pung costs one exchange). So when the two are
-            // equal now, only a tile that lowers the plain shanten can lower
-            // the faan-aware one.
+    let own = OwnHand::of(&view, in_turn);
+    plane(out, 21).fill(1.0);
+    plane(out, 22).fill(1.0);
+    if in_turn {
+        for (t, shape) in view.concealed.kinds().zip(&own.less) {
             let i = t.index() as usize;
-            let only = if best == plain_after[i] {
-                plain_lowering[i]
-            } else {
-                u64::MAX
-            };
-            debug_assert_eq!(best, faan_shanten(&hv, rules).shanten);
-            let (acc, _) = acceptance_given(
-                &h,
-                &view.unseen,
-                best,
-                |_, x| faan_shanten(&HandView { concealed: x, ..hv }, rules).shanten,
-                |x| {
-                    if only & (1 << x.index()) == 0 {
-                        return Shortcut::Unchanged;
-                    }
-                    // An isolated tile changes no group's shapes; it must also
-                    // leave the plans unchanged: thirteen orphans (no melds), the
-                    // flush suit, and the honours plan (from 7 honours). A value
-                    // honour going from 0 to 1 copy adds no pung plan (needs 2).
-                    let same_plans = isolated(&h, x)
-                        && !(n_melds == 0 && x.is_terminal_or_honour())
-                        && !(x.is_honour() && honours_now == 6)
-                        && (x.is_honour() || {
-                            let mut more = all;
-                            more.add(x);
-                            best_suit(&more) == suit_now
-                        });
-                    // It can still lower the measure: a plan whose kept tiles all
-                    // sit in melds and partials gains the leftover tile its eyes
-                    // need (`analysis::shanten_of`). Which plans keep it depends
-                    // only on its suit (or honour), so one tile per class decides.
-                    match (same_plans, x.suit()) {
-                        (false, _) => Shortcut::Evaluate,
-                        (true, Some(s)) => Shortcut::SameAs(s as u8),
-                        (true, None) => Shortcut::SameAs(3),
-                    }
-                },
-            );
-            plane(out, 24)[t.index() as usize] = (acc as f32 / 60.0).min(1.0);
+            plane(out, 21)[i] = scale(shape.plain.shanten);
+            plane(out, 22)[i] = far(shape.faan.shanten);
+            plane(out, 23)[i] = near(copies(shape.plain.lowering, &view.unseen));
+            plane(out, 24)[i] = near(copies(shape.faan.lowering, &view.unseen));
+            plane(out, 25)[i] = shape.worth as f32 / 10.0;
         }
     }
 
@@ -398,14 +327,9 @@ pub fn encode_for(state: &State, me: usize, out: &mut [f32]) {
     for &seat in &by_rel[1..] {
         push(danger.threat(seat) as f32);
     }
-    let fs = faan_shanten(&view.hand_view(), rules);
-    push(scale(shanten(&view.concealed, n_melds)));
-    push(if fs.shanten >= UNREACHABLE {
-        1.0
-    } else {
-        scale(fs.shanten)
-    });
-    push(fs.target.map_or(0.0, |t| t.faan as f32 / 10.0));
+    push(scale(own.whole.plain.shanten));
+    push(far(own.whole.faan.shanten));
+    push(own.whole.worth as f32 / 10.0);
     push(view.melds.iter().all(|m| m.concealed) as u8 as f32);
     push(rules.min_faan as f32 / 10.0);
     push(rules.flowers as u8 as f32);
@@ -810,6 +734,7 @@ pub fn encode_oracle(state: &State, out: &mut [f32]) {
 mod tests {
     use super::*;
     use crate::bots::Bot;
+    use mahjong_analysis::faan_shanten;
     use mahjong_games::Policy;
     use mahjong_hk::RuleSet;
     use rand::rngs::SmallRng;

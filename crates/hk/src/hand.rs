@@ -78,28 +78,35 @@ fn key(counts: &[u8; 9]) -> usize {
 /// Is `concealed` a complete standard hand: melds and exactly one pair, using
 /// every tile? (Thirteen orphans is checked by [`is_thirteen_orphans`].)
 pub fn is_standard_complete(concealed: &TileCounts) -> bool {
-    if concealed.total() % 3 != 2 {
-        return false;
-    }
-    let table = suit_table();
+    // Nearly every hand asked about falls at the honours or at a suit's number
+    // of tiles, before the table is read.
     let mut pairs = 0;
-    for suit in Suit::ALL {
-        let n: u8 = concealed.suit_counts(suit).iter().sum();
-        let flags = table[concealed.suit_key(suit) as usize];
-        match n % 3 {
-            0 if flags & MELDS_ONLY != 0 => {}
-            2 if flags & MELDS_AND_PAIR != 0 => pairs += 1,
-            _ => return false,
-        }
-    }
-    for t in 27..34 {
-        match concealed.0[t] {
+    for &c in &concealed.0[27..34] {
+        match c {
             0 | 3 => {}
             2 => pairs += 1,
             _ => return false,
         }
     }
-    pairs == 1
+    let mut wants = [MELDS_ONLY; 3];
+    for (suit, want) in Suit::ALL.into_iter().zip(&mut wants) {
+        match concealed.suit_counts(suit).iter().sum::<u8>() % 3 {
+            0 => {}
+            2 => {
+                pairs += 1;
+                *want = MELDS_AND_PAIR;
+            }
+            _ => return false,
+        }
+    }
+    if pairs != 1 {
+        return false;
+    }
+    let table = suit_table();
+    Suit::ALL
+        .into_iter()
+        .zip(wants)
+        .all(|(suit, want)| table[concealed.suit_key(suit) as usize] & want != 0)
 }
 
 /// Is `concealed` thirteen orphans (§6.2)? Only possible with no melds.

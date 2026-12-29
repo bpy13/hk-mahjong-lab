@@ -5,7 +5,7 @@
 use mahjong_games::{play_out, Game, Policy};
 use mahjong_hk::{Action, RuleSet, State};
 use mahjong_search::agent::DEFAULT_LEAF_DEPTH;
-use mahjong_search::cnn::{OUTPUT_LEN, POLICY_LEN, TARGET_LEN, UNUSED_TARGET};
+use mahjong_search::cnn::{skip_zeros, Asked, OUTPUT_LEN, POLICY_LEN, TARGET_LEN, UNUSED_TARGET};
 use mahjong_search::features::{
     encode, encode_history, encode_passed, HISTORY_LEN, HISTORY_PLANES, HISTORY_SCALARS,
     PASSED_LEN, PASSED_PLANES, PLANES, STATE_LEN,
@@ -34,7 +34,7 @@ fn name(b: &mut Vec<u8>, s: &str) {
     b.extend(s.as_bytes());
 }
 
-fn tensor_list(passed: bool, history: bool) -> Vec<(String, Vec<usize>)> {
+fn tensor_list(c: usize, passed: bool, history: bool) -> Vec<(String, Vec<usize>)> {
     let (mut rest, mut planes) = if passed {
         (REST + PASSED_PLANES * 7 + 12, PLANES + PASSED_PLANES)
     } else {
@@ -49,23 +49,23 @@ fn tensor_list(passed: bool, history: bool) -> Vec<(String, Vec<usize>)> {
         ("honour1.bias".into(), vec![HH]),
         ("honour2.weight".into(), vec![HH, HH]),
         ("honour2.bias".into(), vec![HH]),
-        ("stem.weight".into(), vec![C, planes, K]),
-        ("stem.bias".into(), vec![C]),
+        ("stem.weight".into(), vec![c, planes, K]),
+        ("stem.bias".into(), vec![c]),
     ];
     for i in 0..BLOCKS {
-        t.push((format!("blocks.{i}.ctx.weight"), vec![C, 2 * C + HH]));
-        t.push((format!("blocks.{i}.ctx.bias"), vec![C]));
+        t.push((format!("blocks.{i}.ctx.weight"), vec![c, 2 * c + HH]));
+        t.push((format!("blocks.{i}.ctx.bias"), vec![c]));
         for conv in ["conv1", "conv2"] {
-            t.push((format!("blocks.{i}.{conv}.weight"), vec![C, C, K]));
-            t.push((format!("blocks.{i}.{conv}.bias"), vec![C]));
+            t.push((format!("blocks.{i}.{conv}.weight"), vec![c, c, K]));
+            t.push((format!("blocks.{i}.{conv}.bias"), vec![c]));
         }
     }
     for (n, d) in [
-        ("merge", vec![M, 2 * C + HH]),
-        ("zproj", vec![C, M]),
-        ("suit_policy", vec![4, C, 1]),
+        ("merge", vec![M, 2 * c + HH]),
+        ("zproj", vec![c, M]),
+        ("suit_policy", vec![4, c, 1]),
         ("honour_policy", vec![26, M]),
-        ("flush_target", vec![6, C + M]),
+        ("flush_target", vec![6, c + M]),
         ("other_target", vec![9, M]),
         ("value1", vec![VH, M]),
         ("value2", vec![4, VH]),
@@ -109,6 +109,18 @@ fn file_blocks(
     history: bool,
     edit: impl Fn(&mut Vec<(String, Vec<usize>)>),
 ) -> Vec<u8> {
+    file_of(C, int8, arch, passed, history, edit)
+}
+
+/// [`file_blocks`] with `c` channels.
+fn file_of(
+    c: usize,
+    int8: bool,
+    arch: &str,
+    passed: Passed,
+    history: bool,
+    edit: impl Fn(&mut Vec<(String, Vec<usize>)>),
+) -> Vec<u8> {
     let mut rng = SmallRng::seed_from_u64(5);
     let mut b = b"MJNN".to_vec();
     b.extend(3u32.to_le_bytes());
@@ -137,7 +149,7 @@ fn file_blocks(
     }
     name(&mut b, arch);
     let mut hp = vec![
-        ("channels", C),
+        ("channels", c),
         ("blocks", BLOCKS),
         ("kernel", K),
         ("honour_hidden", HH),
@@ -155,7 +167,7 @@ fn file_blocks(
         name(&mut b, n);
         b.extend((v as u32).to_le_bytes());
     }
-    let mut tensors = tensor_list(passed != Passed::No, history);
+    let mut tensors = tensor_list(c, passed != Passed::No, history);
     edit(&mut tensors);
     b.extend((tensors.len() as u32).to_le_bytes());
     for (n, dims) in tensors {
@@ -643,26 +655,31 @@ fn bits(v: &[f32]) -> Vec<u32> {
 }
 
 #[test]
-fn first_layers_read_from_the_nonzero_inputs_give_the_same_outputs() {
-    // The batched pass may read its first two layers from each input's nonzero
-    // entries only (`cnn::sparse_first`). Every output must stay the single
-    // dense pass's, bit for bit: on real positions and on made-up inputs (all
-    // zeros, signed zeros, dense noise, tiny and large values), for any batch
-    // size, any tile and every kind of file. The four files' first layers read
-    // 78 to 408 inputs a window and 231 to 1,209 in the honour branch, so the
-    // sums' tails are covered too.
-    let files = [
-        file(false, "suitcnn-1", |_| {}),
-        file(true, "suitcnn-1", |_| {}),
-        file_with(false, "suitcnn-1", Passed::Yes, |_| {}),
-        file_blocks(true, "suitcnn-1", Passed::Yes, true, |_| {}),
-    ];
+fn a_pass_without_the_zeros_gives_the_same_outputs() {
+    // The batched pass may leave out every product by a zero
+    // (`cnn::skip_zeros`). Every output must stay the single dense pass's, bit
+    // for bit: on real positions and on made-up inputs (all zeros, signed zeros,
+    // dense noise, tiny and large values), for any batch size, between calls to
+    // networks of other sizes (a thread keeps its working memory), and for a
+    // caller that asks for some of the outputs only. The layers have 4 to 32
+    // outputs, so blocks of every width are used, and the honour branch reads
+    // 341 and 1,209 inputs, so the sums' tails are covered too.
+    skip_zeros(true);
     let states = live_states(23, 4);
     let mut rng = SmallRng::seed_from_u64(77);
-    for bytes in &files {
-        let net = Mlp::from_bytes(bytes).unwrap();
-        let cnn = net.cnn().expect("a suit-shared CNN");
-        assert!(cnn.sparse_ready());
+    let mut nets = Vec::new();
+    // The last two cannot leave the zeros out: a cell's channels or its planes
+    // are not whole chunks of eight. They run densely.
+    for (c, int8, passed, history, ready) in [
+        (8, false, Passed::Yes, false, true),
+        (32, true, Passed::Yes, true, true),
+        (16, false, Passed::Yes, true, true),
+        (24, true, Passed::Yes, false, true),
+        (6, false, Passed::Yes, true, false),
+        (8, false, Passed::No, false, false),
+    ] {
+        let net = Mlp::from_bytes(&file_of(c, int8, "suitcnn-1", passed, history, |_| {})).unwrap();
+        assert_eq!(net.cnn().expect("a suit-shared CNN").sparse_ready(), ready);
         let mut xs: Vec<Vec<f32>> = states.iter().map(|s| net.encode_input(s)).collect();
         let n = xs[0].len();
         for kind in 0..7 {
@@ -683,20 +700,38 @@ fn first_layers_read_from_the_nonzero_inputs_give_the_same_outputs() {
                 .collect();
             xs.push(x);
         }
-        let refs: Vec<&[f32]> = xs.iter().map(Vec::as_slice).collect();
         let alone: Vec<Vec<u32>> = xs.iter().map(|x| bits(&net.forward(x))).collect();
-        for size in [1, 2, 5, 8, refs.len()] {
+        nets.push((net, xs, alone));
+    }
+    for size in [1, 2, 5, 8, 30] {
+        for (at, (net, xs, alone)) in nets.iter().enumerate() {
+            let cnn = net.cnn().expect("a suit-shared CNN");
+            assert!(cnn.forward_batch(&[]).is_empty());
+            let refs: Vec<&[f32]> = xs.iter().map(Vec::as_slice).collect();
             for (k, chunk) in refs.chunks(size).enumerate() {
-                for (name, ys) in [
-                    ("1x1", cnn.forward_tiled_with::<1, 1>(chunk, true)),
-                    ("2x4", cnn.forward_tiled_with::<2, 4>(chunk, true)),
-                    ("3x2", cnn.forward_tiled_with::<3, 2>(chunk, true)),
-                    ("dense 2x4", cnn.forward_tiled_with::<2, 4>(chunk, false)),
+                let whole = 0..OUTPUT_LEN;
+                for (name, ys, part) in [
+                    ("asked for all", cnn.forward_batch(chunk), whole.clone()),
+                    ("dense", cnn.forward_tiled_with::<2, 4>(chunk, false), whole),
+                    (
+                        "policy",
+                        cnn.forward_asked(chunk, Asked::Policy),
+                        0..POLICY_LEN,
+                    ),
+                    (
+                        "value",
+                        cnn.forward_asked(chunk, Asked::Value),
+                        POLICY_LEN + TARGET_LEN..OUTPUT_LEN,
+                    ),
                 ] {
                     assert_eq!(ys.len(), chunk.len());
                     for (j, y) in ys.iter().enumerate() {
                         let i = k * size + j;
-                        assert_eq!(bits(y), alone[i], "{name}, batch of {size}, input {i}");
+                        assert_eq!(
+                            bits(&y[part.clone()]),
+                            alone[i][part.clone()],
+                            "{name}, network {at}, batch of {size}, input {i}"
+                        );
                     }
                 }
             }

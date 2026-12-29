@@ -12,7 +12,7 @@
 //! ready. Tile-acceptance counts ([`crate::acceptance`]) do use availability.
 
 use mahjong_tiles::{Suit, Tile, TileCounts};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
@@ -31,41 +31,110 @@ pub enum Structure {
 /// (0 or 1) and meld count `m` (0–4), the most partial melds `t` that can be
 /// formed alongside, or -1 if that `(p, m)` is impossible. For fixed `p` and
 /// `m`, more partials are never worse, so this frontier is all that matters.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Frontier([[i8; 5]; 2]);
+type Most = [[i8; 5]; 2];
 
-impl Frontier {
-    const EMPTY: Frontier = Frontier([[-1; 5]; 2]);
-    /// The frontier of no tiles at all (the identity of [`Frontier::combine`]).
-    pub(crate) const ZERO: Frontier = Frontier([[0, -1, -1, -1, -1], [-1; 5]]);
+fn insert(most: &mut Most, m: u8, t: u8, p: u8) {
+    let cell = &mut most[p as usize][m.min(4) as usize];
+    *cell = (*cell).max(t.min(4) as i8);
+}
 
-    fn insert(&mut self, m: u8, t: u8, p: u8) {
-        let cell = &mut self.0[p as usize][m.min(4) as usize];
-        *cell = (*cell).max(t.min(4) as i8);
-    }
-
-    /// Every way to take one option from each group. Associative and
-    /// commutative (sums capped at 4, then the maximum), so groups can be
-    /// combined in any order.
-    pub(crate) fn combine(&self, other: &Frontier) -> Frontier {
-        let mut out = Frontier::EMPTY;
-        for p1 in 0..2 {
-            for m1 in 0..5 {
-                let t1 = self.0[p1][m1];
-                if t1 < 0 {
-                    continue;
-                }
-                for p2 in 0..2 - p1 {
-                    for m2 in 0..5 {
-                        let t2 = other.0[p2][m2];
-                        if t2 >= 0 {
-                            out.insert((m1 + m2) as u8, (t1 + t2) as u8, (p1 + p2) as u8);
-                        }
+/// Every way to take one option from each group.
+fn combined(a: &Most, b: &Most) -> Most {
+    let mut out = [[-1; 5]; 2];
+    for p1 in 0..2 {
+        for m1 in 0..5 {
+            let t1 = a[p1][m1];
+            if t1 < 0 {
+                continue;
+            }
+            for (p2, row) in b.iter().enumerate().take(2 - p1) {
+                for (m2, &t2) in row.iter().enumerate() {
+                    if t2 >= 0 {
+                        insert(&mut out, (m1 + m2) as u8, (t1 + t2) as u8, (p1 + p2) as u8);
                     }
                 }
             }
         }
-        out
+    }
+    out
+}
+
+/// A frontier ([`Most`]) by its number among those this thread has met.
+///
+/// There are few: whatever a suit or the honours hold, a group has one of 221
+/// frontiers, and groups together one of 444 (a test counts them). So what two
+/// of them combine to and the shanten each stands for are kept in tables.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Frontier(u16);
+
+/// More than all frontiers there are.
+const LIMIT: usize = 512;
+
+/// Tile counts [`shanten_of`] tells apart: from 13 on it always leaves one over.
+const TILES: usize = 14;
+
+struct Known {
+    list: RefCell<Vec<Most>>,
+    numbers: RefCell<HashMap<Most, Frontier>>,
+    /// `[a][b]`: `a` and `b` combined, `UNKNOWN` until asked for.
+    joined: Box<[Cell<Frontier>]>,
+    /// `[f][melds][tiles]`: [`shanten_of`].
+    shanten: Box<[Cell<i8>]>,
+}
+
+const UNKNOWN: Frontier = Frontier(u16::MAX);
+
+thread_local! {
+    static KNOWN: Known = {
+        let known = Known {
+            list: RefCell::default(),
+            numbers: RefCell::default(),
+            joined: vec![Cell::new(UNKNOWN); LIMIT * LIMIT].into(),
+            shanten: vec![Cell::new(0); LIMIT * 5 * TILES].into(),
+        };
+        known.number([[0, -1, -1, -1, -1], [-1; 5]]);
+        known
+    };
+}
+
+impl Known {
+    /// The number of a frontier, a new one for one not met before.
+    fn number(&self, most: Most) -> Frontier {
+        let mut list = self.list.borrow_mut();
+        *self.numbers.borrow_mut().entry(most).or_insert_with(|| {
+            let f = list.len();
+            assert!(f < LIMIT, "more frontiers than there are");
+            for (at, cell) in self.shanten[f * 5 * TILES..][..5 * TILES]
+                .iter()
+                .enumerate()
+            {
+                cell.set(shanten_from(&most, at / TILES, at % TILES));
+            }
+            list.push(most);
+            Frontier(f as u16)
+        })
+    }
+}
+
+impl Frontier {
+    /// The frontier of no tiles at all (the identity of [`Frontier::combine`]).
+    pub(crate) const ZERO: Frontier = Frontier(0);
+
+    /// Every way to take one option from each group. Associative and
+    /// commutative (sums capped at 4, then the maximum), so groups can be
+    /// combined in any order.
+    pub(crate) fn combine(self, other: Frontier) -> Frontier {
+        KNOWN.with(|known| {
+            let kept = &known.joined[self.0 as usize * LIMIT + other.0 as usize];
+            if kept.get() == UNKNOWN {
+                let f = {
+                    let list = known.list.borrow();
+                    combined(&list[self.0 as usize], &list[other.0 as usize])
+                };
+                kept.set(known.number(f));
+            }
+            kept.get()
+        })
     }
 }
 
@@ -95,7 +164,7 @@ impl Hasher for KeyHasher {
 }
 
 thread_local! {
-    /// Key: the base-5 count code × 6 + honours × 3 + structure.
+    /// Key: the group's code ([`code_of`]) × 6 + honours × 3 + structure.
     static CACHE: RefCell<HashMap<u32, Frontier, BuildHasherDefault<KeyHasher>>> =
         RefCell::new(HashMap::default());
 }
@@ -109,13 +178,20 @@ thread_local! {
     /// asks for the same few groups again and again. No group has key 0, so 0
     /// marks an empty slot.
     static FRONT: RefCell<[(u32, Frontier); FRONT_SLOTS]> =
-        const { RefCell::new([(0, Frontier([[0; 5]; 2])); FRONT_SLOTS]) };
+        const { RefCell::new([(0, UNKNOWN); FRONT_SLOTS]) };
 }
 
-/// The frontier for one group: a suit (`honours = false`, 9 counts) or the seven
-/// honours (`honours = true`, which cannot form chows).
-pub(crate) fn group_frontier(counts: &[u8], honours: bool, structure: Structure) -> Frontier {
-    let code = counts.iter().rev().fold(0u32, |k, &c| k * 5 + c as u32);
+/// What one copy of a group's tile adds to the group's code.
+pub(crate) const FIVES: [u32; 9] = [1, 5, 25, 125, 625, 3_125, 15_625, 78_125, 390_625];
+
+/// A group's counts as one base-5 number.
+pub(crate) fn code_of(counts: &[u8]) -> u32 {
+    counts.iter().rev().fold(0, |k, &c| k * 5 + c as u32)
+}
+
+/// The frontier for one group, by its code: a suit (`honours = false`, 9 counts)
+/// or the seven honours (`honours = true`, which cannot form chows).
+pub(crate) fn group_frontier(code: u32, honours: bool, structure: Structure) -> Frontier {
     if code == 0 {
         return Frontier::ZERO;
     }
@@ -127,7 +203,9 @@ pub(crate) fn group_frontier(counts: &[u8], honours: bool, structure: Structure)
     }
     let known = CACHE.with(|c| c.borrow().get(&key).copied());
     let f = known.unwrap_or_else(|| {
-        let f = group_search(counts, honours, structure);
+        let counts: [u8; 9] = std::array::from_fn(|k| (code / FIVES[k] % 5) as u8);
+        let f = group_search(&counts, honours, structure);
+        let f = KNOWN.with(|known| known.number(f));
         CACHE.with(|cache| cache.borrow_mut().insert(key, f));
         f
     });
@@ -136,14 +214,12 @@ pub(crate) fn group_frontier(counts: &[u8], honours: bool, structure: Structure)
 }
 
 /// The frontier of one group worked out afresh ([`group_frontier`] keeps it).
-fn group_search(counts: &[u8], honours: bool, structure: Structure) -> Frontier {
-    let mut out = Frontier::EMPTY;
-    let mut c = [0u8; 9];
-    c[..counts.len()].copy_from_slice(counts);
+fn group_search(counts: &[u8; 9], honours: bool, structure: Structure) -> Most {
+    let mut out = [[-1; 5]; 2];
+    let mut c = *counts;
     let chows = !honours && structure != Structure::AllPungs;
     search(
         &mut c,
-        counts.len(),
         0,
         (0, 0, 0),
         chows,
@@ -153,30 +229,28 @@ fn group_search(counts: &[u8], honours: bool, structure: Structure) -> Frontier 
     out
 }
 
-#[allow(clippy::too_many_arguments)]
 fn search(
     c: &mut [u8; 9],
-    len: usize,
     from: usize,
     (m, t, p): (u8, u8, u8),
     chows: bool,
     pungs: bool,
-    out: &mut Frontier,
+    out: &mut Most,
 ) {
-    let Some(i) = (from..len).find(|&i| c[i] > 0) else {
-        out.insert(m, t, p);
+    let Some(i) = (from..9).find(|&i| c[i] > 0) else {
+        insert(out, m, t, p);
         return;
     };
     if pungs && c[i] >= 3 {
         c[i] -= 3;
-        search(c, len, i, (m + 1, t, p), chows, pungs, out);
+        search(c, i, (m + 1, t, p), chows, pungs, out);
         c[i] += 3;
     }
-    if chows && i + 2 < len && c[i + 1] > 0 && c[i + 2] > 0 {
+    if chows && i + 2 < 9 && c[i + 1] > 0 && c[i + 2] > 0 {
         c[i] -= 1;
         c[i + 1] -= 1;
         c[i + 2] -= 1;
-        search(c, len, i, (m + 1, t, p), chows, pungs, out);
+        search(c, i, (m + 1, t, p), chows, pungs, out);
         c[i] += 1;
         c[i + 1] += 1;
         c[i + 2] += 1;
@@ -184,19 +258,19 @@ fn search(
     if c[i] >= 2 {
         c[i] -= 2;
         if p == 0 {
-            search(c, len, i, (m, t, 1), chows, pungs, out);
+            search(c, i, (m, t, 1), chows, pungs, out);
         }
         if pungs {
-            search(c, len, i, (m, t + 1, p), chows, pungs, out);
+            search(c, i, (m, t + 1, p), chows, pungs, out);
         }
         c[i] += 2;
     }
     if chows {
         for gap in [1, 2] {
-            if i + gap < len && c[i + gap] > 0 {
+            if i + gap < 9 && c[i + gap] > 0 {
                 c[i] -= 1;
                 c[i + gap] -= 1;
-                search(c, len, i, (m, t + 1, p), chows, pungs, out);
+                search(c, i, (m, t + 1, p), chows, pungs, out);
                 c[i] += 1;
                 c[i + gap] += 1;
             }
@@ -204,22 +278,19 @@ fn search(
     }
     // Leave one copy of tile i unused.
     c[i] -= 1;
-    search(c, len, i, (m, t, p), chows, pungs, out);
+    search(c, i, (m, t, p), chows, pungs, out);
     c[i] += 1;
 }
 
 /// Standard-form shanten of `concealed` with `melds` melds already on the table,
 /// using only meld shapes allowed by `structure`. Works for 13- and 14-tile hands.
 pub fn standard_shanten(concealed: &TileCounts, melds: usize, structure: Structure) -> i8 {
-    let mut f = group_frontier(&concealed.0[27..34], true, structure);
+    let mut f = group_frontier(code_of(&concealed.0[27..34]), true, structure);
     for suit in Suit::ALL {
-        f = f.combine(&group_frontier(
-            &concealed.suit_counts(suit),
-            false,
-            structure,
-        ));
+        let code = code_of(&concealed.suit_counts(suit));
+        f = f.combine(group_frontier(code, false, structure));
     }
-    shanten_of(&f, melds, concealed.total())
+    shanten_of(f, melds, concealed.total())
 }
 
 /// Standard-form shanten from the combined frontier of all four groups, whose
@@ -233,12 +304,18 @@ pub fn standard_shanten(concealed: &TileCounts, melds: usize, structure: Structu
 /// wait for an honour single because of this, plan 2026-11-09 Task 1). A full
 /// hand of 13 − 3 × melds tiles always has a leftover tile, so plain shanten is
 /// unchanged.
-pub(crate) fn shanten_of(f: &Frontier, melds: usize, tiles: usize) -> i8 {
-    let need = 4 - melds.min(4) as i8;
+pub(crate) fn shanten_of(f: Frontier, melds: usize, tiles: usize) -> i8 {
+    let at = (f.0 as usize * 5 + melds.min(4)) * TILES + tiles.min(TILES - 1);
+    KNOWN.with(|known| known.shanten[at].get())
+}
+
+/// [`shanten_of`] worked out afresh.
+fn shanten_from(most: &Most, melds: usize, tiles: usize) -> i8 {
+    let need = 4 - melds as i8;
     let mut best = i8::MAX;
     for p in 0..2 {
         for m in 0..5 {
-            let t = f.0[p][m];
+            let t = most[p][m];
             if t < 0 {
                 continue;
             }
@@ -263,7 +340,7 @@ pub fn orphans_shanten(concealed: &TileCounts) -> i8 {
 }
 
 /// The thirteen orphans by tile index: each suit's 1 and 9, then the honours.
-const ORPHANS: [usize; 13] = [0, 8, 9, 17, 18, 26, 27, 28, 29, 30, 31, 32, 33];
+pub(crate) const ORPHANS: [usize; 13] = [0, 8, 9, 17, 18, 26, 27, 28, 29, 30, 31, 32, 33];
 
 /// The smaller of standard and thirteen-orphans shanten.
 pub fn shanten(concealed: &TileCounts, melds: usize) -> i8 {
@@ -280,13 +357,38 @@ fn group_of(t: Tile) -> usize {
     (t.index() as usize / 9).min(3)
 }
 
-/// The frontier of group `g` of `hand` ([`group_of`]), any meld shapes.
-fn hand_group(hand: &TileCounts, g: usize) -> Frontier {
-    if g == 3 {
-        group_frontier(&hand.0[27..34], true, Structure::Any)
-    } else {
-        group_frontier(&hand.0[g * 9..g * 9 + 9], false, Structure::Any)
+/// The code of group `g` of `hand` ([`group_of`]).
+pub(crate) fn hand_code(hand: &TileCounts, g: usize) -> u32 {
+    code_of(&hand.0[g * 9..(g * 9 + 9).min(34)])
+}
+
+/// The frontier of group `g` by its code, any meld shapes.
+fn any_group(code: u32, g: usize) -> Frontier {
+    group_frontier(code, g == 3, Structure::Any)
+}
+
+/// What one copy of `t` adds to its group's code.
+fn step(t: Tile) -> u32 {
+    FIVES[t.index() as usize % 9]
+}
+
+/// The tiles (a bit for each tile index) that can add something to `hand`'s
+/// shape: a copy of theirs is held, or, for a suit's tile, one within two places
+/// of theirs. Any other joins no meld, pair or partial meld.
+pub(crate) fn touching(hand: &TileCounts) -> u64 {
+    let mut out = 0;
+    for g in 0..4 {
+        let from = g * 9;
+        let to = (from + 9).min(34);
+        let held = (from..to).fold(0u64, |m, i| m | ((hand.0[i] > 0) as u64) << (i - from));
+        let near = if g < 3 {
+            held << 2 | held << 1 | held >> 1 | held >> 2
+        } else {
+            0
+        };
+        out |= ((held | near) & 0x1FF) << from;
     }
+    out
 }
 
 /// [`shanten`] of one hand with a tile taken out and, perhaps, another put in,
@@ -297,6 +399,8 @@ fn hand_group(hand: &TileCounts, g: usize) -> Frontier {
 #[derive(Clone, Debug)]
 pub struct Swaps {
     hand: TileCounts,
+    /// Each group's code ([`code_of`]).
+    codes: [u32; 4],
     /// The hand's tiles, counted once.
     tiles: usize,
     melds: usize,
@@ -311,22 +415,24 @@ pub struct Swaps {
 impl Swaps {
     /// For `hand` with `melds` melds on the table.
     pub fn new(hand: &TileCounts, melds: usize) -> Swaps {
-        let groups: [Frontier; 4] = std::array::from_fn(|g| hand_group(hand, g));
+        let codes = std::array::from_fn(|g| hand_code(hand, g));
+        let groups: [Frontier; 4] = std::array::from_fn(|g| any_group(codes[g], g));
         let mut rest2 = [[Frontier::ZERO; 4]; 4];
         for a in 0..4 {
             for b in a + 1..4 {
                 let mut others = (0..4).filter(|&g| g != a && g != b);
                 let (c, d) = (others.next().expect("four"), others.next().expect("four"));
-                rest2[a][b] = groups[c].combine(&groups[d]);
+                rest2[a][b] = groups[c].combine(groups[d]);
                 rest2[b][a] = rest2[a][b];
             }
         }
         let rest3 = std::array::from_fn(|a| {
             let b = (a + 1) % 4;
-            groups[b].combine(&rest2[a][b])
+            groups[b].combine(rest2[a][b])
         });
         Swaps {
             hand: *hand,
+            codes,
             tiles: hand.total(),
             melds,
             rest3,
@@ -340,10 +446,17 @@ impl Swaps {
         let group = group_of(t);
         let mut hand = self.hand;
         hand.remove(t);
+        let code = self.codes[group] - step(t);
         Minus {
             group,
-            own: hand_group(&hand, group),
+            code,
+            own: any_group(code, group),
             with: [None; 4],
+            orphans: if self.melds == 0 {
+                orphans_shanten(&hand)
+            } else {
+                i8::MAX
+            },
             hand,
             swaps: self,
         }
@@ -354,46 +467,37 @@ impl Swaps {
 #[derive(Debug)]
 pub struct Minus<'s> {
     swaps: &'s mut Swaps,
-    /// The group of the tile taken out, and that group without it.
+    /// The group of the tile taken out, and that group's code and frontier
+    /// without it.
     group: usize,
+    code: u32,
     own: Frontier,
     /// `[b]`: `own` combined with the two groups other than `group` and `b`.
     with: [Option<Frontier>; 4],
+    /// Thirteen-orphans shanten of the hand less the tile (none with melds).
+    orphans: i8,
     /// The hand less the tile.
     hand: TileCounts,
 }
 
 impl Minus<'_> {
-    /// [`shanten`]'s end for the four groups' frontier `f` of `hand`.
-    fn finish(&self, f: &Frontier, hand: &TileCounts, tiles: usize) -> i8 {
-        debug_assert_eq!(tiles, hand.total());
-        let s = shanten_of(f, self.swaps.melds, tiles);
-        if self.swaps.melds == 0 {
-            s.min(orphans_shanten(hand))
-        } else {
-            s
-        }
-    }
-
     /// [`shanten`] of the hand less the tile.
     pub fn shanten(&self) -> i8 {
-        let f = self.own.combine(&self.swaps.rest3[self.group]);
-        self.finish(&f, &self.hand, self.swaps.tiles - 1)
+        let f = self.own.combine(self.swaps.rest3[self.group]);
+        shanten_of(f, self.swaps.melds, self.swaps.tiles - 1).min(self.orphans)
     }
 
     /// [`shanten`] of the hand less the tile and with one more copy of `x`
     /// (fewer than four held).
     pub fn shanten_with(&mut self, x: Tile) -> i8 {
         let b = group_of(x);
-        let mut hand = self.hand;
-        hand.add(x);
         let f = if b == self.group {
-            hand_group(&hand, b).combine(&self.swaps.rest3[b])
+            any_group(self.code + step(x), b).combine(self.swaps.rest3[b])
         } else {
             let with = match self.with[b] {
                 Some(f) => f,
                 None => {
-                    let f = self.own.combine(&self.swaps.rest2[self.group][b]);
+                    let f = self.own.combine(self.swaps.rest2[self.group][b]);
                     self.with[b] = Some(f);
                     f
                 }
@@ -401,19 +505,44 @@ impl Minus<'_> {
             // The tile taken out lies in another group, so `x`'s group is the
             // whole hand's with `x` added.
             let i = x.index() as usize;
-            let plus = match self.swaps.plus[i] {
-                Some(f) => f,
-                None => {
-                    let mut full = self.swaps.hand;
-                    full.add(x);
-                    let f = hand_group(&full, b);
-                    self.swaps.plus[i] = Some(f);
-                    f
-                }
-            };
-            with.combine(&plus)
+            let code = self.swaps.codes[b] + step(x);
+            let plus = *self.swaps.plus[i].get_or_insert_with(|| any_group(code, b));
+            with.combine(plus)
         };
-        self.finish(&f, &hand, self.swaps.tiles)
+        let s = shanten_of(f, self.swaps.melds, self.swaps.tiles);
+        // One more tile brings the orphans one nearer at the most.
+        if self.orphans > s {
+            return s;
+        }
+        let mut hand = self.hand;
+        hand.add(x);
+        s.min(orphans_shanten(&hand))
+    }
+
+    /// The tiles of `ask` (a bit for each tile index, fewer than four of it held)
+    /// that bring the hand less the tile below [`Minus::shanten`].
+    pub fn lowering(&mut self, ask: u64) -> u64 {
+        let base = self.shanten();
+        // A tile that touches nothing only adds a leftover tile (see
+        // `shanten_of`). Where that is enough, any tile is.
+        let f = self.own.combine(self.swaps.rest3[self.group]);
+        if shanten_of(f, self.swaps.melds, self.swaps.tiles) < base {
+            return ask;
+        }
+        let orphans = if self.orphans <= base {
+            ORPHANS.iter().fold(0, |m, &i| m | 1 << i)
+        } else {
+            0
+        };
+        let mut left = ask & (touching(&self.hand) | orphans);
+        let mut low = 0;
+        while left != 0 {
+            let i = left.trailing_zeros();
+            left &= left - 1;
+            let x = Tile::from_index(i as u8);
+            low |= ((self.shanten_with(x) < base) as u64) << i;
+        }
+        low
     }
 }
 
@@ -466,17 +595,89 @@ mod tests {
                 counts[i] = (counts[i] + 1).min(4);
             }
             for structure in [Structure::Any, Structure::AllPungs, Structure::AllChows] {
-                asks.push((counts, len, honours, structure));
+                asks.push((counts, honours, structure));
             }
         }
         assert!(asks.len() > 4 * FRONT_SLOTS, "{} asks", asks.len());
         let order: Vec<usize> = (0..asks.len()).chain((0..asks.len()).rev()).collect();
         for (n, &i) in order.iter().enumerate() {
-            let (counts, len, honours, structure) = asks[i];
-            let kept = group_frontier(&counts[..len], honours, structure);
-            let fresh = group_search(&counts[..len], honours, structure);
+            let (counts, honours, structure) = asks[i];
+            let kept = group_frontier(code_of(&counts), honours, structure);
+            let kept = KNOWN.with(|known| known.list.borrow()[kept.0 as usize]);
+            let fresh = group_search(&counts, honours, structure);
             assert_eq!(kept, fresh, "ask {n} (group {i})");
         }
+    }
+
+    /// Every group there is, any counts of up to four, and all that groups
+    /// combine to: few enough for the tables. Each group's frontier comes from
+    /// smaller groups' (one option taken off its first tile), as [`search`]
+    /// finds it.
+    #[test]
+    #[ignore = "slow in a debug build: cargo test --release -p mahjong-analysis frontiers -- --ignored"]
+    fn frontiers_are_few() {
+        use std::collections::HashSet;
+        let mut all: HashSet<Most> = HashSet::new();
+        for structure in [Structure::Any, Structure::AllPungs, Structure::AllChows] {
+            for honours in [false, true] {
+                let len = if honours { 7 } else { 9 };
+                let chows = !honours && structure != Structure::AllPungs;
+                let pungs = structure != Structure::AllChows;
+                let mut kept: Vec<Most> = vec![[[0, -1, -1, -1, -1], [-1; 5]]];
+                for code in 1..5u32.pow(len as u32) {
+                    let c = |k: usize| if k < len { code / FIVES[k] % 5 } else { 0 };
+                    let i = (0..len).find(|&k| c(k) > 0).expect("a tile");
+                    let mut out: Most = [[-1; 5]; 2];
+                    let mut take = |tiles: &[usize], m: u8, t: u8, p: u8| {
+                        let rest = code - tiles.iter().map(|&k| FIVES[k]).sum::<u32>();
+                        let from = kept[rest as usize];
+                        for (p0, row) in from.iter().enumerate().take(2 - p as usize) {
+                            for (m0, &t0) in row.iter().enumerate().filter(|x| *x.1 >= 0) {
+                                insert(&mut out, m0 as u8 + m, t0 as u8 + t, p0 as u8 + p);
+                            }
+                        }
+                    };
+                    take(&[i], 0, 0, 0);
+                    if pungs && c(i) >= 3 {
+                        take(&[i, i, i], 1, 0, 0);
+                    }
+                    if c(i) >= 2 {
+                        take(&[i, i], 0, 0, 1);
+                        if pungs {
+                            take(&[i, i], 0, 1, 0);
+                        }
+                    }
+                    if chows {
+                        for gap in [1, 2] {
+                            if c(i + gap) > 0 {
+                                take(&[i, i + gap], 0, 1, 0);
+                            }
+                        }
+                        if c(i + 1) > 0 && c(i + 2) > 0 {
+                            take(&[i, i + 1, i + 2], 1, 0, 0);
+                        }
+                    }
+                    if code % 997 == 0 && (0..len).map(c).sum::<u32>() <= 14 {
+                        let counts = std::array::from_fn(|k| c(k) as u8);
+                        assert_eq!(out, group_search(&counts, honours, structure), "{counts:?}");
+                    }
+                    kept.push(out);
+                }
+                all.extend(kept);
+            }
+        }
+        let ones: Vec<Most> = all.iter().copied().collect();
+        println!("{} frontiers of one group", ones.len());
+        let mut edge = ones.clone();
+        while !edge.is_empty() {
+            let pairs = edge.iter().flat_map(|a| ones.iter().map(move |b| (a, b)));
+            edge = pairs
+                .map(|(a, b)| combined(a, b))
+                .filter(|&f| all.insert(f))
+                .collect();
+        }
+        println!("{} in all", all.len());
+        assert!(all.len() <= LIMIT, "{}", all.len());
     }
 
     /// Thirteen-orphans shanten by the fixed list is that by every tile's own
@@ -523,13 +724,21 @@ mod tests {
                     shanten(&less, melds),
                     "hand {case}, less a tile"
                 );
+                let (mut ask, mut low) = (0u64, 0u64);
                 for x in Tile::all_kinds().filter(|&x| less[x] < 4) {
                     let mut more = less;
                     more.add(x);
                     let want = shanten(&more, melds);
                     assert_eq!(minus.shanten_with(x), want, "hand {case}, a tile swapped");
+                    ask |= 1 << x.index();
+                    low |= ((want < shanten(&less, melds)) as u64) << x.index();
                     asked += 1;
                 }
+                assert_eq!(
+                    minus.lowering(ask),
+                    low,
+                    "hand {case}, the tiles that lower it"
+                );
             }
         }
         assert!(asked > 300_000, "{asked} swaps checked");

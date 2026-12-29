@@ -67,6 +67,7 @@
 //! ended before their leaf, so they are lower bounds under `leaf=value`.
 
 use crate::bots::{best_discard, Bot, Fast, Metric, Value};
+use crate::cnn::Asked;
 use crate::net::{Mlp, ValueHead};
 use crate::view::SeatView;
 use crate::world::sample_world_from;
@@ -272,7 +273,7 @@ impl LeafValue {
             .collect();
         let refs: Vec<&[f32]> = xs.iter().map(Vec::as_slice).collect();
         self.net
-            .forward_batch(&refs)
+            .forward_asked(&refs, Asked::Value)
             .iter()
             .zip(items)
             .map(|(out, &(s, seat))| {

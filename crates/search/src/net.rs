@@ -38,7 +38,7 @@
 //! (hyper-parameter `history`). [`Mlp`] runs it through the same methods, so `net:` and
 //! `netpimc:` agents take v3 files unchanged.
 
-use crate::cnn::{SuitCnn, OUTPUT_LEN};
+use crate::cnn::{Asked, SuitCnn, OUTPUT_LEN};
 use crate::features::{encode_for, encode_passed_for, ORACLE_LEN, PASSED_LEN, STATE_LEN};
 use crate::features::{encode_history_for, encode_order_for, HISTORY_LEN, ORDER_LEN};
 use crate::features::{encode_suits_for, SUITS_LEN};
@@ -433,6 +433,12 @@ impl Mlp {
     /// The suit-shared CNN runs them as one batch ([`SuitCnn::forward_batch`]),
     /// which loads each weight once per few inputs instead of once per input.
     pub fn forward_batch(&self, features: &[&[f32]]) -> Vec<Vec<f32>> {
+        self.forward_asked(features, Asked::All)
+    }
+
+    /// [`Mlp::forward_batch`] for a caller that reads only the outputs `asked`:
+    /// the others may stand at zero.
+    pub fn forward_asked(&self, features: &[&[f32]], asked: Asked) -> Vec<Vec<f32>> {
         let Body::Cnn(c) = &self.body else {
             return features.iter().map(|f| self.forward(f)).collect();
         };
@@ -454,7 +460,7 @@ impl Mlp {
             .zip(&filled)
             .map(|(f, x)| x.as_deref().unwrap_or_else(|| &f[..need]))
             .collect();
-        c.forward_batch(&refs)
+        c.forward_asked(&refs, asked)
     }
 
     /// The suit-shared CNN itself (`None` for a dense network), for timing its
@@ -528,7 +534,7 @@ impl Mlp {
             .expect("a policy network (an MJNN v1 file or a v2 `policy` slice)");
         let inputs: Vec<Vec<f32>> = items.iter().map(|(s, _)| self.encode_input(s)).collect();
         let refs: Vec<&[f32]> = inputs.iter().map(Vec::as_slice).collect();
-        self.forward_batch(&refs)
+        self.forward_asked(&refs, Asked::Policy)
             .iter()
             .zip(items)
             .map(|(out, (_, legal))| {

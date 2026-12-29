@@ -40,18 +40,16 @@
 
 use mahjong_evcheck::carry::{parse_tables, Tables};
 use mahjong_evcheck::form::{
-    parse_stretches, Answer, Form, FormCfg, Hand, Nets, PassRun, Past, TableSource, STRETCHES,
+    parse_stretches, Form, FormCfg, Hand, Nets, Networks, PassRun, Past, TableSource, STRETCHES,
 };
 use mahjong_evcheck::positions::Position;
-use mahjong_evcheck::readings::{readings_json, round3, Row};
-use mahjong_evcheck::Model;
+use mahjong_evcheck::readings::{readings_json, Row};
 use mahjong_hk::{Action, RuleSet};
-use mahjong_search::{EvNet, EvRule, HandModel, LeafValue, Mlp, PairNet};
+use mahjong_search::{EvNet, HandModel, Mlp, PairNet};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
 use std::time::Instant;
 
 // ----- command line and helpers (copied from `src/bin/evgrid.rs`) ------------------------
@@ -159,13 +157,8 @@ fn codes(actions: &[Action]) -> Vec<u16> {
 
 /// The networks and tables the command line names.
 struct Loaded {
-    player: Model,
-    pricer: Model,
-    value: Arc<Mlp>,
-    leaf: LeafValue,
+    networks: Networks,
     tables: Option<Tables>,
-    hand_model: Option<HandModel>,
-    early: Option<EvRule>,
 }
 
 impl Loaded {
@@ -174,47 +167,34 @@ impl Loaded {
         if given("tables") && given("hand_model") {
             fail("tables= and hand_model= both state the tables: give one of them");
         }
-        let player = Model::new(Arc::new(load(args, "player", |p| Mlp::load(p))));
-        let pair = load(args, "pair", |p| PairNet::load(p));
-        let value = Arc::new(load(args, "value", |p| Mlp::load(p)));
-        Loaded {
-            // (the hands are the same as the plain way's, bit for bit)
-            pricer: player.with_pair(pair).with_lean(2),
-            player,
-            // (the depth is the leaf search's own: a reading here takes none)
-            leaf: LeafValue::new(Arc::clone(&value), 1)
-                .unwrap_or_else(|e| fail(&format!("value: {e}"))),
-            tables: given("tables").then(|| {
-                load(args, "tables", |p| {
-                    parse_tables(&std::fs::read_to_string(p).map_err(|e| e.to_string())?)
-                })
-            }),
-            hand_model: given("hand_model")
-                .then(|| load(args, "hand_model", |p| HandModel::load(p))),
-            early: given("early").then(|| {
-                let ev = Arc::new(load(args, "early", |p| EvNet::load(p)));
-                EvRule::new(Arc::clone(&value), ev, 0.0)
-                    .unwrap_or_else(|e| fail(&format!("early: {e}")))
-            }),
-            value,
+        let mut networks = Networks::new(
+            load(args, "player", |p| Mlp::load(p)),
+            load(args, "pair", |p| PairNet::load(p)),
+            load(args, "value", |p| Mlp::load(p)),
+        )
+        .unwrap_or_else(|e| fail(&format!("value: {e}")));
+        if given("hand_model") {
+            let model = load(args, "hand_model", |p| HandModel::load(p));
+            networks
+                .set_hand_model(model)
+                .unwrap_or_else(|e| fail(&format!("hand_model: {e}")));
         }
+        if given("early") {
+            let ev = load(args, "early", |p| EvNet::load(p));
+            networks
+                .set_early(ev)
+                .unwrap_or_else(|e| fail(&format!("early: {e}")));
+        }
+        let tables = given("tables").then(|| {
+            load(args, "tables", |p| {
+                parse_tables(&std::fs::read_to_string(p).map_err(|e| e.to_string())?)
+            })
+        });
+        Loaded { networks, tables }
     }
 
     fn nets(&self) -> Nets<'_> {
-        Nets {
-            pricer: &self.pricer,
-            player: &self.player,
-            leaf: &self.leaf,
-            tables: match (&self.tables, &self.hand_model) {
-                (Some(t), _) => TableSource::Stored(t),
-                (None, Some(model)) => TableSource::Engine {
-                    model,
-                    net: &self.value,
-                },
-                (None, None) => TableSource::None,
-            },
-            early: self.early.as_ref(),
-        }
+        self.networks.nets(self.tables.as_ref())
     }
 }
 
@@ -277,25 +257,7 @@ fn whole_hand(p: &Position, nets: Nets<'_>, cfg: &FormCfg) -> Value {
         Err(e) => return json!({ "id": p.id, "discards": p.discards, "error": e }),
     };
     let runs = passes(&form);
-    let decisions: Vec<Value> = form
-        .answers(&runs)
-        .into_iter()
-        .map(|(i, answer)| {
-            let d = &form.decisions[i];
-            let mut v = json!({
-                "actions": d.actions, "discards": d.discards, "moves": codes(&d.moves),
-                "stretch": d.stretch,
-            });
-            match answer {
-                Answer::Figures(x) => {
-                    v["figures"] = json!(x.into_iter().map(round3).collect::<Vec<f64>>())
-                }
-                Answer::Win => v["win_legal"] = json!(true),
-                Answer::Failed(why) => v["error"] = json!(why),
-            }
-            v
-        })
-        .collect();
+    let decisions = form.json(&form.answers(&runs));
     let runs: Vec<Value> = runs
         .iter()
         .map(|r| {
@@ -305,7 +267,7 @@ fn whole_hand(p: &Position, nets: Nets<'_>, cfg: &FormCfg) -> Value {
                 .filter_map(|(_, read)| read.as_ref().ok().map(|x| x.cost.json()))
                 .collect();
             json!({
-                "stretch": r.stretch, "number": r.number, "seconds": r.seconds,
+                "stretch": r.stretch, "number": r.number, "seconds": r.seconds(),
                 "calls": r.pass.calls, "decisions": r.pass.cuts.len(), "play": costs,
             })
         })
@@ -344,6 +306,7 @@ fn own_decision(p: &Position, nets: Nets<'_>, cfg: &FormCfg, play: &str) -> (Val
     let mut rows: Vec<Row> = Vec::new();
     for run in passes(&form) {
         let mut h = run.pass.report(tables);
+        h.insert("seconds".into(), json!(run.seconds()));
         let (_, read) = run.reads.into_iter().last().expect("one asked decision");
         let read = match read {
             Ok(r) => r,
@@ -356,7 +319,6 @@ fn own_decision(p: &Position, nets: Nets<'_>, cfg: &FormCfg, play: &str) -> (Val
         h.insert("triples".into(), json!(read.joined.triples));
         h.insert("checked".into(), json!(0));
         h.insert("play".into(), read.cost.json());
-        h.insert("seconds".into(), json!(run.seconds));
         halves.push(Value::Object(h));
         rows.extend(read.rows);
     }
@@ -398,6 +360,8 @@ fn table_lines(p: &Position, model: &HandModel, net: &Mlp) -> Vec<String> {
 }
 
 fn main() {
+    // (the same outputs in less time, bit for bit)
+    mahjong_search::cnn::skip_zeros(true);
     let args = Args::parse();
     let cmd = args.text("cmd");
     let positions = load_positions(&args);
