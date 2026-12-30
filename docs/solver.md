@@ -332,6 +332,8 @@ calls it. `docs/study-results/2026-12-23-move-ev.md` holds its accuracy and its 
   `form=12:2x64@12,24:4x64@12,36:5x96@12,48:9x96`. From the 12th discard that means 2 sets of
   64 guessed deals. The gaps between moves there are read after 12 discards of a play-out.
   The next three parts give the sizes from the 24th, the 36th and the 48th discard on.
+  Smaller sizes were judged too: `form=12:2x64@12,24:3x48@12,36:3x64@12,48:5x128`. They take
+  60 to 65 % of the time.
 * **WebAssembly**: `form_init`, `form_jobs`, `form_pass` and `form_figures` in
   `crates/search-wasm`. `experiments/form_phone_timing.mjs` times whole hands in Node.
   `experiments/form_phone_times.py` turns those times into a phone's.

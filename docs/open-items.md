@@ -119,8 +119,9 @@ with their defaults.
   `crates/evcheck` (13 minutes: `tests/hands.rs` 373 s, `tests/sampler.rs` 175 s, the `evgrid`
   unit tests 162 s). Making these two faster is left for later.
 - Follow-ups of the whole-hand EV form (plan Tasks 103 to 108, 2026-12-30). None is started.
-  - Time a hand on a real phone. The stated times are the lab's rule: three times the time in
-    Node, over the load factor.
+  - Time a hand on a real phone (plan Task 109). The stated times are the lab's rule: three
+    times the time in Node, over the load factor. It leaves out what six threads cost side by
+    side.
   - Test smaller number formats for its five networks. They are 45.3 MB in 32-bit floats.
   - Try many small sets of guessed hands in place of a few large ones. A decision would wait
     less for its figures at the same cost.
