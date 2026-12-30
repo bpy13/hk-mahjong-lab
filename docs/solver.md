@@ -320,7 +320,7 @@ The app's `expert` level plays this rule at margin 2 once it is given the EV mod
 ## 7. The whole-hand form (plan 2026-11-16 Tasks 103 to 108)
 
 A slower review of one seat's decisions in a finished hand. It states a figure in points for
-every legal move at each decision. From the 24th discard on it guesses the other hands. It
+every legal move at each decision. From the 12th discard on it guesses the other hands. It
 carries the guesses to the seat's next decision and plays each guessed deal to the end.
 Before that discard it states the per-move EV model's figures (section 6). Nothing in the app
 calls it. `docs/study-results/2026-12-23-move-ev.md` holds its accuracy and its time.
@@ -328,9 +328,10 @@ calls it. `docs/study-results/2026-12-23-move-ev.md` holds its accuracy and its 
 * **Code**, in `crates/evcheck/src`: `form.rs` is the routine. `carry.rs` takes the guessed
   hands from one decision to the next. `readings.rs` plays every legal move out.
 * **Program**: `evform` (`crates/evcheck/src/bin/evform.rs`, whose header lists the options).
-  The sizes judged in plan Task 107 are `form=24:4x64@12,36:5x96@12,48:12x96`. From the 24th
-  discard that means 4 sets of 64 guessed deals. The gaps between moves there are read after
-  12 discards. The next two parts say the same for the 36th and the 48th discard on.
+  The sizes judged in plan Tasks 107 and 108 are
+  `form=12:2x64@12,24:4x64@12,36:5x96@12,48:9x96`. From the 12th discard that means 2 sets of
+  64 guessed deals. The gaps between moves there are read after 12 discards of a play-out.
+  The next three parts give the sizes from the 24th, the 36th and the 48th discard on.
 * **WebAssembly**: `form_init`, `form_jobs`, `form_pass` and `form_figures` in
   `crates/search-wasm`. `experiments/form_phone_timing.mjs` times whole hands in Node.
   `experiments/form_phone_times.py` turns those times into a phone's.

@@ -118,7 +118,7 @@ with their defaults.
   of the time: `crates/app-api` (15 minutes: `tests/api.rs` 494 s, its unit tests 333 s) and
   `crates/evcheck` (13 minutes: `tests/hands.rs` 373 s, `tests/sampler.rs` 175 s, the `evgrid`
   unit tests 162 s). Making these two faster is left for later.
-- Follow-ups of the whole-hand EV form (plan Tasks 103 to 107, 2026-12-30). None is started.
+- Follow-ups of the whole-hand EV form (plan Tasks 103 to 108, 2026-12-30). None is started.
   - Time a hand on a real phone. The stated times are the lab's rule: three times the time in
     Node, over the load factor.
   - Test smaller number formats for its five networks. They are 45.3 MB in 32-bit floats.
